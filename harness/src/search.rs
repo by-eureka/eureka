@@ -31,6 +31,11 @@ use tokio_util::sync::CancellationToken;
 use worktrees::{Error, Frozen, PublishOutcome, Published, Task, Verified};
 
 /// Everything the attempts of one run share. Per-attempt state is in tools::Ctx.
+/// The project's compiled modules travel as one archive in the workspace root.
+const BUILD_ARCHIVE: &str = "eureka-build-cache.tgz";
+/// A pod returns files of at most 4 MiB; a larger build is simply not cached.
+const BUILD_ARCHIVE_LIMIT: u64 = 4 * 1024 * 1024 - 1;
+
 pub struct Harness {
     pub task: Task,
     pub client: Client,
@@ -42,6 +47,8 @@ pub struct Harness {
     pub guides: Arc<Guides>,
     pub shell: bool,
     pub shell_timeout: Duration,
+    /// Directory holding this project's compiled modules from an earlier attempt's clean build.
+    pub build_cache: Option<PathBuf>,
     pub stop: CancellationToken,
     /// Total across all leads and helpers.
     pub usage: Mutex<Usage>,
@@ -236,8 +243,16 @@ impl Harness {
             let mut note = None;
             // Errors in here still fall through to the cleanup below.
             let mut outcome = match async {
+                // Startup phases are timed in the trace: where an attempt waits before
+                // its first model request (sandbox, project build, Lean) is otherwise invisible.
+                let phase = std::time::Instant::now();
                 let s = Arc::new(Sandbox::create(&self.sandbox, &id, &root).await?);
                 sandbox = Some(s.clone());
+                self.trace.event(
+                    &id,
+                    "sandbox_ready",
+                    json!({"ms": phase.elapsed().as_millis(), "backend": if self.sandbox.tapis.is_some() { "tapis" } else { "docker" }}),
+                );
                 if root.join("proof-files.json").is_file() {
                     // Cold workspaces have no local .oleans for Beam to import.
                     // A seed with a proof error can still be repaired by the model.
@@ -256,10 +271,59 @@ impl Harness {
                         .collect();
                     let mut args = vec!["lake", "build"];
                     args.extend(modules.iter().map(String::as_str));
+                    let building = std::time::Instant::now();
+                    // Compiled modules from an earlier clean build of this project come back
+                    // first. Lake checks every input hash and rebuilds whatever no longer
+                    // matches, so a stale or foreign cache costs time and never correctness;
+                    // verification builds from the trusted template regardless.
+                    let cache = self.build_cache.as_ref().map(|dir| dir.join("build.tgz"));
+                    let archive = worktrees::RelPath::new(BUILD_ARCHIVE)?;
+                    let mut restored = false;
+                    if let Some(bytes) = cache.as_ref().and_then(|file| std::fs::read(file).ok())
+                        && s.write_file(&root, &archive, &bytes).await.is_ok()
+                    {
+                        let unpack = format!(
+                            "mkdir -p .lake && tar -xzf {BUILD_ARCHIVE} -C .lake; status=$?; rm -f {BUILD_ARCHIVE}; exit $status"
+                        );
+                        restored = s
+                            .timed_command(&["sh", "-c", &unpack], Duration::from_secs(120))
+                            .await?
+                            .ends_with("--- exit status: 0 ---");
+                    }
                     let build = s.timed_command(&args, self.shell_timeout).await?;
-                    self.trace
-                        .event(&id, "initial_build", json!({"output": build}));
+                    self.trace.event(
+                        &id,
+                        "initial_build",
+                        json!({"ms": building.elapsed().as_millis(), "cache": restored, "output": build}),
+                    );
+                    // Keep this build for the next attempt on the project. It is taken now,
+                    // before any command chosen by the model has run in the sandbox.
+                    if let Some(file) = &cache
+                        && build.ends_with("--- exit status: 0 ---")
+                        && (!restored || build.contains("Built "))
+                    {
+                        let pack = format!("tar -czf {BUILD_ARCHIVE} -C .lake build");
+                        let packed = s
+                            .timed_command(&["sh", "-c", &pack], Duration::from_secs(120))
+                            .await?
+                            .ends_with("--- exit status: 0 ---");
+                        if packed
+                            && let Ok(bytes) = s.read_file(&root, &archive, BUILD_ARCHIVE_LIMIT).await
+                            && let Some(dir) = file.parent()
+                            && std::fs::create_dir_all(dir).is_ok()
+                        {
+                            // Publish whole files only: another attempt may be reading.
+                            let scratch = dir.join(format!(".build-{id}.tmp"));
+                            if std::fs::write(&scratch, &bytes).is_ok() {
+                                let _ = std::fs::rename(&scratch, file);
+                            }
+                        }
+                        let remove = format!("rm -f {BUILD_ARCHIVE}");
+                        s.timed_command(&["sh", "-c", &remove], Duration::from_secs(30))
+                            .await?;
+                    }
                 }
+                let loading = std::time::Instant::now();
                 let beam = tokio::time::timeout(
                     Duration::from_secs(30),
                     Beam::spawn(runtime::mcp(&s), WORK),
@@ -282,6 +346,11 @@ impl Harness {
                         json!({"error":format!("{error:#}")}),
                     );
                 }
+                self.trace.event(
+                    &id,
+                    "lean_ready",
+                    json!({"ms": loading.elapsed().as_millis(), "startup_ms": phase.elapsed().as_millis()}),
+                );
                 let ctx = Ctx {
                     id: id.clone(),
                     role,

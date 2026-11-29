@@ -15,6 +15,7 @@
 #   NETWORK                defaults to none; retrieval uses RETRIEVAL_NETWORK
 #   RETRIEVAL=1            add the tools from setup-retrieval.sh; defaults IMAGE to
 #                          AGENT_IMAGE, eureka-agent:dev (a custom IMAGE must include the retrieval client)
+#   BUILD_CACHE            directory that keeps a multi-file project's compiled modules between runs
 #   LOGPROBS=false         explicitly allow missing token probabilities (default: require them)
 # Requests, responses, reasoning and stream events are captured for every attempt.
 # Run `harness/target/debug/harness --help` for the other flags.
@@ -45,6 +46,9 @@ args=(
 )
 if [ -n "${BASE_URL:-}" ]; then
     args+=(--base-url "$BASE_URL")
+fi
+if [ -n "${BUILD_CACHE:-}" ]; then
+    args+=(--build-cache "$BUILD_CACHE")
 fi
 
 configure_auth() {

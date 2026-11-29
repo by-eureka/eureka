@@ -98,6 +98,10 @@ struct Cli {
     /// Extra stdio MCP server JSON config (name, command, args); runs in each sandbox.
     #[arg(long)]
     mcp: Vec<PathBuf>,
+    /// Keep the project's compiled modules here between runs (restored before the initial
+    /// build of a multi-file template, saved after it). Off unless given.
+    #[arg(long)]
+    build_cache: Option<PathBuf>,
     /// Seed each lead with a saved target file or multi-file candidate directory, keeping the trusted template unchanged.
     #[arg(long)]
     seed: Option<PathBuf>,
@@ -311,6 +315,7 @@ async fn main() -> Result<()> {
         guides,
         shell: !cli.no_shell,
         shell_timeout: Duration::from_secs(300),
+        build_cache: cli.build_cache,
         stop: CancellationToken::new(),
         artifacts,
         next_id: AtomicU64::new(1),
