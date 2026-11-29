@@ -228,6 +228,8 @@ def delete(state):
 
 def create(state, root, image, memory, cpus):
     deadline = time.monotonic() + int(os.getenv("TAPIS_START_TIMEOUT", "900"))
+    if adopt_warm(state, root, image, memory, cpus):
+        return
     ident = claim_certified_name() or "eur" + secrets.token_hex(8)
     try:
         create_once(state, root, image, memory, cpus, deadline, ident, allow_replacement=True)
@@ -239,13 +241,160 @@ def create(state, root, image, memory, cpus):
         create_once(state, root, image, memory, cpus, deadline, error.replacement, allow_replacement=False)
 
 
+def stage(state, root, ident, image, expected, started, *, warm):
+    """Give a verified pod its attempt's template and record what it runs."""
+    # The remote operands are encoded argv. No SSH shell sees model text.
+    with tempfile.TemporaryFile() as archive:
+        subprocess.run(["tar", "-C", str(root), "--exclude=.lake", "--exclude=.beam", "-cf", "-", "."],
+                       stdout=archive, check=True)
+        archive.seek(0)
+        subprocess.run(ssh(state, ["stage"]), stdin=archive, check=True, timeout=120)
+    manifest = read_startup_probe(state, ["cat", "/project/lake-manifest.json"], 20)
+    if json.loads(manifest).get("packages") != json.loads((root/"lake-manifest.json").read_text()).get("packages"):
+        raise RuntimeError("prepared pod dependencies differ from trusted manifest")
+    runtime = read_startup_probe(state, ["/opt/lean/bin/lean-beam", "--version"], 25)
+    architecture = read_startup_probe(state, ["uname", "-m"], 25)
+    (state / "runtime.json").write_text(json.dumps({
+        "pod_id": ident, "status": "AVAILABLE", "image": image, "ready_seconds": round(time.monotonic()-started, 2),
+        "compiler": expected.decode(), "beam": runtime.decode().strip(),
+        "architecture": architecture.decode().strip(), "warm": warm
+    }, indent=2) + "\n")
+    print(ident, flush=True)
+
+
+# -- Warm pods -------------------------------------------------------------------------------
+# A pod takes about a minute to schedule and start, and its first import of Mathlib reads
+# several gigabytes from a cold disk. With EUREKA_WARM_PODS set to a pool directory kept by
+# `tapis-pod.py pool`, an attempt adopts a pod that is already up and has loaded its
+# libraries once. A warm pod has its own SSH key pair from the moment it is created, has run
+# nothing but the compiler on a fixed input, is adopted by exactly one attempt (an atomic
+# rename of its state directory) and is deleted with it, as any attempt's pod is. Without
+# EUREKA_WARM_PODS nothing here runs.
+
+WARM_UP = ["/bin/sh", "-c", "cd /project && printf 'import Mathlib\\n' > /tmp/warm.lean && lake env lean /tmp/warm.lean"]
+
+
+def warm_up(state):
+    """Load the prepared libraries once, so their files are in the node's cache."""
+    try:
+        subprocess.run(ssh(state, ["exec", *WARM_UP]), capture_output=True, timeout=600)
+    except subprocess.TimeoutExpired:
+        pass  # A pod that is slow to warm is still a pod that is up.
+
+
+def adopt_warm(state, root, image, memory, cpus):
+    """Adopt a matching pod from the warm pool for this attempt. False when there is none."""
+    pool = os.getenv("EUREKA_WARM_PODS")
+    if not pool:
+        return False
+    need = int(os.getenv("TAPIS_TIME_TO_STOP", "3600")) + 120
+    selector = (root / "lean-toolchain").read_text().strip()
+    started = time.monotonic()
+    for candidate in sorted((Path(pool) / "ready").glob("*")):
+        try:
+            meta = json.loads((candidate / "warm.json").read_text())
+        except (OSError, ValueError):
+            continue
+        if ((meta.get("image"), meta.get("memory"), meta.get("cpus"), meta.get("toolchain")) != (image, memory, cpus, selector)
+                or meta.get("expires", 0) - time.time() < need):
+            continue
+        state.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            os.rename(candidate, state)  # One attempt wins; the others see the directory gone.
+        except OSError:
+            continue
+        try:
+            # The pod may have been lost while it waited: look before trusting it.
+            test = subprocess.run(ssh(state, ["exec", "/opt/lean/bin/lean", "--githash"]), capture_output=True, timeout=30)
+            if test.returncode != 0 or test.stdout.strip().decode() != meta.get("compiler"):
+                raise RuntimeError("warm pod no longer answers")
+            stage(state, root, meta["pod_id"], image, meta["compiler"].encode(), started, warm=True)
+            return True
+        except BaseException as error:
+            try:
+                delete(state)
+            except Exception as cleanup:
+                print(f"Tapis cleanup pending for {state}: {cleanup}", file=sys.stderr)
+            if not isinstance(error, (RuntimeError, subprocess.SubprocessError, OSError)):
+                raise
+            # Fall back to a fresh pod; keep the failed one's records beside the attempt.
+            state.rename(state.with_name(state.name + "-warm-lost"))
+    return False
+
+
+def pool(directory, size, image, memory, cpus, toolchain, idle_seconds):
+    """Keep `size` warm pods ready in `directory` while there has been activity (the mtime of
+    directory/activity) within `idle_seconds`; none otherwise. Pods near the end of their
+    lifetime are replaced. On exit every pod still in the pool is deleted."""
+    import shutil
+    import signal
+    ready, starting = directory / "ready", directory / "starting"
+    for folder in (ready, starting):
+        folder.mkdir(parents=True, exist_ok=True)
+    lifetime = int(os.getenv("TAPIS_WARM_LIFETIME", "21600"))
+    keep_for = int(os.getenv("TAPIS_TIME_TO_STOP", "3600")) + 600   # useless to an attempt below this
+
+    def remove(state):
+        try:
+            if (state / "pod.json").is_file():
+                delete(state)
+            shutil.rmtree(state, ignore_errors=True)
+        except Exception as error:
+            print(f"warm pool: could not remove {state.name}: {error}", file=sys.stderr, flush=True)
+
+    def stop(*_):
+        raise SystemExit(0)
+    signal.signal(signal.SIGTERM, stop)
+    for leftover in starting.glob("*"):   # a pool that died while provisioning
+        remove(leftover)
+    try:
+        while True:
+            usable = []
+            for state in sorted(ready.glob("*")):
+                try:
+                    meta = json.loads((state / "warm.json").read_text())
+                except (OSError, ValueError):
+                    continue   # being adopted right now
+                if meta.get("expires", 0) - time.time() < keep_for or (meta.get("image"), meta.get("memory"), meta.get("cpus")) != (image, memory, cpus):
+                    remove(state)
+                else:
+                    usable.append(state)
+            try:
+                active = idle_seconds <= 0 or time.time() - (directory / "activity").stat().st_mtime < idle_seconds
+            except OSError:
+                active = idle_seconds <= 0
+            target = size if active else 0
+            for extra in usable[target:]:
+                remove(extra)
+            if len(usable) < target:
+                state = starting / secrets.token_hex(6)
+                try:
+                    with startup_slot():
+                        create_once(state, None, image, memory, cpus, time.monotonic() + int(os.getenv("TAPIS_START_TIMEOUT", "900")),
+                                    "eur" + secrets.token_hex(8), allow_replacement=False, toolchain=toolchain, lifetime=lifetime)
+                    os.rename(state, ready / state.name)
+                    print(f"warm pool: {state.name} ready ({len(usable) + 1} of {target})", flush=True)
+                    continue   # top up further without waiting
+                except Exception as error:
+                    print(f"warm pool: provisioning failed: {error}", file=sys.stderr, flush=True)
+                    shutil.rmtree(state, ignore_errors=True)
+                    time.sleep(30)
+            time.sleep(10)
+    finally:
+        for state in list(ready.glob("*")) + list(starting.glob("*")):
+            remove(state)
+
+
 def default_ingress_certificate(test):
     return (test is not None and test.returncode == 255
             and b"TRAEFIK DEFAULT CERT" in test.stderr
             and b"self-signed certificate" in test.stderr)
 
 
-def create_once(state, root, image, memory, cpus, deadline, ident, *, allow_replacement):
+def create_once(state, root, image, memory, cpus, deadline, ident, *, allow_replacement, toolchain=None, lifetime=None):
+    # With `root` this is one attempt's pod, staged with its template. Without it (root is
+    # None, `toolchain` given) the pod is provisioned for the warm pool: verified, its Lean
+    # libraries loaded once, and left for an attempt to adopt.
     if not re.fullmatch(r"debganguly/infinilean:[A-Za-z0-9_.-]+", image) or image.endswith(":latest"):
         raise ValueError("expected a versioned debganguly/infinilean image tag")
     state.mkdir(mode=0o700)
@@ -263,7 +412,7 @@ def create_once(state, root, image, memory, cpus, deadline, ident, *, allow_repl
                     "config_permissions": "0444", "config_update_mode": "once"}},
                 "resources": resources,
                 "networking": {"default": {"protocol": "tcp", "port": 2222}},
-                "time_to_stop_default": int(os.getenv("TAPIS_TIME_TO_STOP", "3600"))}
+                "time_to_stop_default": lifetime or int(os.getenv("TAPIS_TIME_TO_STOP", "3600"))}
     path = "/" + ident
     started = time.monotonic()
     last_status = None
@@ -320,26 +469,18 @@ def create_once(state, root, image, memory, cpus, deadline, ident, *, allow_repl
             backoff(deadline, 5)
         else:
             raise RuntimeError(f"{ident} exceeded startup deadline; see {state}/startup.jsonl")
-        expected = subprocess.check_output(["elan", "run", (root/"lean-toolchain").read_text().strip(), "lean", "--githash"]).strip()
+        selector = toolchain or (root/"lean-toolchain").read_text().strip()
+        expected = subprocess.check_output(["elan", "run", selector, "lean", "--githash"]).strip()
         if not re.fullmatch(rb"[0-9a-f]{40}", expected) or test.stdout.strip() != expected:
             raise RuntimeError("pod and local verifier compiler revisions differ")
-        # The remote operands are encoded argv. No SSH shell sees model text.
-        with tempfile.TemporaryFile() as archive:
-            subprocess.run(["tar", "-C", str(root), "--exclude=.lake", "--exclude=.beam", "-cf", "-", "."],
-                           stdout=archive, check=True)
-            archive.seek(0)
-            subprocess.run(ssh(state, ["stage"]), stdin=archive, check=True, timeout=120)
-        manifest = read_startup_probe(state, ["cat", "/project/lake-manifest.json"], 20)
-        if json.loads(manifest).get("packages") != json.loads((root/"lake-manifest.json").read_text()).get("packages"):
-            raise RuntimeError("prepared pod dependencies differ from trusted manifest")
-        runtime = read_startup_probe(state, ["/opt/lean/bin/lean-beam", "--version"], 25)
-        architecture = read_startup_probe(state, ["uname", "-m"], 25)
-        (state / "runtime.json").write_text(json.dumps({
-            "pod_id": ident, "status": status, "image": image, "ready_seconds": round(time.monotonic()-started, 2),
-            "compiler": expected.decode(), "beam": runtime.decode().strip(),
-            "architecture": architecture.decode().strip()
-        }, indent=2) + "\n")
-        print(ident, flush=True)
+        if root is None:
+            warm_up(state)
+            (state / "warm.json").write_text(json.dumps({
+                "pod_id": ident, "image": image, "memory": memory, "cpus": cpus, "toolchain": selector,
+                "compiler": expected.decode(), "expires": time.time() + template["time_to_stop_default"] - (time.monotonic() - started),
+                "provision_seconds": round(time.monotonic() - started, 2)}) + "\n")
+            return
+        stage(state, root, ident, image, expected, started, warm=False)
     except BaseException:
         try:
             delete(state)
@@ -350,7 +491,7 @@ def create_once(state, root, image, memory, cpus, deadline, ident, *, allow_repl
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("action", choices=["create", "exec", "read", "write", "delete"])
+    p.add_argument("action", choices=["create", "exec", "read", "write", "delete", "pool"])
     p.add_argument("state", type=Path)
     p.add_argument("arguments", nargs=argparse.REMAINDER)
     a = p.parse_args()
@@ -359,6 +500,10 @@ def main():
         root, image, memory, cpus = a.arguments
         with startup_slot():
             create(state, Path(root), image, int(memory), int(cpus))
+    elif a.action == "pool":
+        # pool DIRECTORY SIZE IMAGE MEMORY_MIB MILLICPUS TOOLCHAIN [IDLE_SECONDS]
+        size, image, memory, cpus, toolchain, *idle = a.arguments
+        pool(state, int(size), image, int(memory), int(cpus), toolchain, int(idle[0]) if idle else 0)
     elif a.action == "delete":
         delete(state)
     else:
