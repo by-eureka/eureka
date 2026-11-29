@@ -317,7 +317,7 @@ def create_once(state, root, image, memory, cpus, deadline, ident, *, allow_repl
                                 raise IngressCertificateUnavailable(ident, replacement)
                     else:
                         missing_since = None
-            backoff(deadline, 7)
+            backoff(deadline, 5)
         else:
             raise RuntimeError(f"{ident} exceeded startup deadline; see {state}/startup.jsonl")
         expected = subprocess.check_output(["elan", "run", (root/"lean-toolchain").read_text().strip(), "lean", "--githash"]).strip()

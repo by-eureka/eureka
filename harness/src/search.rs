@@ -236,8 +236,16 @@ impl Harness {
             let mut note = None;
             // Errors in here still fall through to the cleanup below.
             let mut outcome = match async {
+                // Startup phases are timed in the trace: where an attempt waits before
+                // its first model request (sandbox, project build, Lean) is otherwise invisible.
+                let phase = std::time::Instant::now();
                 let s = Arc::new(Sandbox::create(&self.sandbox, &id, &root).await?);
                 sandbox = Some(s.clone());
+                self.trace.event(
+                    &id,
+                    "sandbox_ready",
+                    json!({"ms": phase.elapsed().as_millis(), "backend": if self.sandbox.tapis.is_some() { "tapis" } else { "docker" }}),
+                );
                 if root.join("proof-files.json").is_file() {
                     // Cold workspaces have no local .oleans for Beam to import.
                     // A seed with a proof error can still be repaired by the model.
@@ -256,10 +264,15 @@ impl Harness {
                         .collect();
                     let mut args = vec!["lake", "build"];
                     args.extend(modules.iter().map(String::as_str));
+                    let building = std::time::Instant::now();
                     let build = s.timed_command(&args, self.shell_timeout).await?;
-                    self.trace
-                        .event(&id, "initial_build", json!({"output": build}));
+                    self.trace.event(
+                        &id,
+                        "initial_build",
+                        json!({"ms": building.elapsed().as_millis(), "output": build}),
+                    );
                 }
+                let loading = std::time::Instant::now();
                 let beam = tokio::time::timeout(
                     Duration::from_secs(30),
                     Beam::spawn(runtime::mcp(&s), WORK),
@@ -282,6 +295,11 @@ impl Harness {
                         json!({"error":format!("{error:#}")}),
                     );
                 }
+                self.trace.event(
+                    &id,
+                    "lean_ready",
+                    json!({"ms": loading.elapsed().as_millis(), "startup_ms": phase.elapsed().as_millis()}),
+                );
                 let ctx = Ctx {
                     id: id.clone(),
                     role,
