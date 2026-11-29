@@ -150,4 +150,21 @@ HARNESS_PACKAGES="$PWD/lean-packages-dev" HARNESS_IMAGE="$IMAGE" \
   python3 harness/tests/lifecycle.py Lifecycle.test_tapis_multi_file_patch_and_helper_handoff -v
 ```
 
+### Faster starts
+
+Each attempt's trace records `sandbox_ready`, `initial_build` (with its duration and whether a build cache was restored) and `lean_ready`, on both backends, so the wait before the first model request can be measured.
+
+One CPU throttles Lean and Lake while they load Mathlib; a pod with `--cpus 4 --memory-mib 12288` reached its first model request in about 2 minutes where one with `--cpus 1` took over 5.
+
+**Warm pods.** A new pod takes about a minute to schedule and start. `scripts/tapis-pod.py pool` keeps pods running ahead of need, each with its own key pair and with Mathlib loaded once:
+
+```bash
+export TAPIS_TOKEN_FILE=/private/path/tacc-access.token TAPIS_SCRATCH_MIB=4096
+scripts/tapis-pod.py pool /private/path/warm 2 "$IMAGE" 12288 4000 "$(cat examples/simple/lean-toolchain)" 1800
+```
+
+The arguments are the pool directory, the number of pods, the image, memory in MiB, CPU in millicores, the toolchain, and optionally the seconds of inactivity after which the pool empties (activity is the modification time of `activity` in the pool directory; touch it when work arrives). Run attempts with `EUREKA_WARM_PODS=/private/path/warm` and the same image, memory and CPU: an attempt adopts a matching pod by renaming its state directory, so one pod serves exactly one attempt and is deleted with it. A pod with too little lifetime left, or that no longer answers, is not used, and the attempt creates its own as before. The pool replaces pods near the end of `TAPIS_WARM_LIFETIME` (default 6 hours) and deletes all of its pods when it exits. The pool directory must be on the same filesystem as the run stores. Without `EUREKA_WARM_PODS` nothing changes.
+
+**Compiled modules.** A multi-file template is built in the sandbox before the first model request. With `BUILD_CACHE=/path/per/project` (`--build-cache`), that build is saved before any command chosen by the model has run and restored before the next attempt's build. Lake checks every input, so only changed modules and their importers are rebuilt, and verification still builds from the trusted template. Give each project its own directory and remove directories you no longer need; builds over 4 MiB are not cached.
+
 Each attempt records its pod ID and runtime identity under its host artifact directory in `tapis/`. The controller captures the candidate, deletes the pod, and verifies the captured bytes against a fresh trusted template. Helpers return their candidate to the lead. If deletion fails after capture, the controller records `pod_cleanup_deferred`, verifies the private host copy, and retries cleanup before the run exits. A `deleted` marker records confirmed absence. A final cleanup failure makes the run exit with an error and leaves the attempt artifacts available for recovery. If the controller is lost, `TAPIS_TIME_TO_STOP` bounds the pod lifetime from startup (default 3600 seconds). Remove an orphan from its recorded attempt directory with `scripts/tapis-pod.py delete /path/to/attempt/tapis`. An expired TACC token must be refreshed for cleanup. A pod timeout or loss of its ephemeral storage can lose edits that have not yet been returned.
