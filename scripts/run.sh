@@ -14,7 +14,9 @@
 #   IMAGE                  sandbox image (default: BEAM_IMAGE, eureka-lean:dev)
 #   NETWORK                defaults to none; retrieval uses RETRIEVAL_NETWORK
 #   RETRIEVAL=1            add the tools from setup-retrieval.sh; defaults IMAGE to
-#                          AGENT_IMAGE, eureka-agent:dev (a custom IMAGE must include the retrieval client)
+#                          AGENT_IMAGE, eureka-agent:dev (a custom IMAGE must include the retrieval client).
+#                          With --tapis-backend the tools run on this machine in AGENT_IMAGE
+#                          containers, since a pod has no network; IMAGE stays the pod image
 #   BUILD_CACHE            directory that keeps a multi-file project's compiled modules between runs
 #   LOGPROBS=false         explicitly allow missing token probabilities (default: require them)
 # Requests, responses, reasoning and stream events are captured for every attempt.
@@ -67,7 +69,15 @@ configure_auth() {
     fi
 }
 configure_auth "$@"
-if [ "${RETRIEVAL:-0}" = 1 ]; then
+pods=false
+for arg in "$@"; do
+    [[ "$arg" != --tapis-backend && "$arg" != --tapis-backend=* ]] || pods=true
+done
+if [ "${RETRIEVAL:-0}" = 1 ] && $pods; then
+    # A pod has no network: its retrieval tools run here, beside the retrieval service.
+    args+=(--image "${IMAGE:-$BEAM_IMAGE}" --network none --mcp "$ROOT/tools/retrieval/mcp.json"
+           --tools-image "$AGENT_IMAGE" --tools-network "$RETRIEVAL_NETWORK")
+elif [ "${RETRIEVAL:-0}" = 1 ]; then
     args+=(--image "${IMAGE:-$AGENT_IMAGE}" --network "${NETWORK:-$RETRIEVAL_NETWORK}" --mcp "$ROOT/tools/retrieval/mcp.json")
 else
     args+=(--image "${IMAGE:-$BEAM_IMAGE}" --network "${NETWORK:-none}")

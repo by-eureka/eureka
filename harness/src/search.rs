@@ -370,7 +370,20 @@ impl Harness {
                     let server = Arc::new(
                         tokio::time::timeout(
                             Duration::from_secs(30),
-                            Beam::connect(s.command(&config.command, &args), None),
+                            Beam::connect(
+                                // Pods have no network: their extra servers run on the controller.
+                                match Sandbox::controller_tool(
+                                    &self.sandbox,
+                                    &id,
+                                    &root,
+                                    &config.command,
+                                    &args,
+                                )? {
+                                    Some(command) => command,
+                                    None => s.command(&config.command, &args),
+                                },
+                                None,
+                            ),
                         )
                         .await
                         .context("extra MCP startup timeout")??,
