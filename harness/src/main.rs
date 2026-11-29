@@ -102,6 +102,13 @@ struct Cli {
     /// build of a multi-file template, saved after it). Off unless given.
     #[arg(long)]
     build_cache: Option<PathBuf>,
+    /// With --tapis-backend: run the extra MCP servers (--mcp) on this machine, in containers
+    /// of this image on the internal Docker network --tools-network. A pod has no network.
+    #[arg(long, requires_all = ["tapis_backend", "tools_network"])]
+    tools_image: Option<String>,
+    /// Internal Docker network for --tools-image (the one the retrieval service is on).
+    #[arg(long, requires = "tools_image")]
+    tools_network: Option<String>,
     /// Seed each lead with a saved target file or multi-file candidate directory, keeping the trusted template unchanged.
     #[arg(long)]
     seed: Option<PathBuf>,
@@ -265,6 +272,10 @@ async fn main() -> Result<()> {
             })
         })
         .transpose()?;
+    anyhow::ensure!(
+        tapis.is_none() || cli.mcp.is_empty() || cli.tools_image.is_some(),
+        "a pod has no network for --mcp servers; give --tools-image and --tools-network to run them on the controller"
+    );
     let image = if tapis.is_some() {
         cli.image.clone()
     } else {
@@ -290,6 +301,7 @@ async fn main() -> Result<()> {
             cpus: cli.cpus,
             pids: 512,
             env: runtime::env(),
+            tools: cli.tools_image.clone().zip(cli.tools_network.clone()),
         },
         trace: Arc::new(trace::Trace::open(&cli.trace)?),
         agent: AgentConfig {
