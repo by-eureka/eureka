@@ -198,6 +198,10 @@ class Eureka implements vscode.Disposable, vscode.WebviewViewProvider {
     await fs.access(settings.packagesPath || path.join(settings.harnessPath, 'lean-packages-dev'));
     if (root) await checkProjectPackages(root, settings);
     const env = controllerEnv(undefined);
+    if (settings.maxTurns === 0) {
+      const help = await runCommand(path.join(settings.harnessPath, 'harness/target/debug/harness'), ['--help'], { env, timeout: 15000 });
+      if (!help.stdout.includes('--unlimited-turns')) throw new Error('This harness predates unlimited turns. Update it with “Eureka: Set Up Local Runtime”, or select a newer checkout before using eureka.maxTurns = 0.');
+    }
     for (const [cmd, args] of [['elan', ['--version']], ['bwrap', ['--version']], ['systemd-run', ['--user', '--wait', '--pipe', '--quiet', 'true']], ['docker', ['info', '--format', '{{.ServerVersion}}']]] as [string, string[]][]) {
       try { await runCommand(cmd, args, { env, timeout: 15000 }); } catch { throw new Error(`${cmd} is unavailable or not ready on this extension host. See the runtime setup guide.`); }
     }

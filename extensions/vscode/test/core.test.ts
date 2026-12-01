@@ -51,6 +51,15 @@ test('reasoning extraction handles raw text and provider summaries without expos
 });
 
 const settings: RunSettings = { harnessPath: '/harness path', packagesPath: '/packages', image: 'eureka-lean:dev', baseUrl: 'https://api.example/v1', model: 'model', noBearerAuth: false, logprobs: true, maxTurns: 20, maxOutputTokens: 100, agents: 1, memoryMiB: 512, cpus: 1, effort: 'high' };
+test('unlimited turns use an explicit harness capability and retain the per-response reasoning allowance', () => {
+  const args = buildInvocation({ ...settings, maxTurns: 0, maxOutputTokens: 300000, effort: 'max' }, '/run', 'autoprove', 'Prove').args;
+  assert.ok(args.includes('--unlimited-turns')); assert.ok(!args.includes('--max-turns'));
+  assert.equal(args[args.indexOf('--max-output-tokens') + 1], '300000');
+  assert.equal(args[args.indexOf('--effort') + 1], 'max'); assert.ok(args.includes('--dont-give-up'));
+  const bounded = buildInvocation(settings, '/run', 'autoprove', 'Prove').args;
+  assert.equal(bounded[bounded.indexOf('--max-turns') + 1], '20'); assert.ok(!bounded.includes('--unlimited-turns'));
+  for (const maxTurns of [-1, 1.5, Infinity, Number.MAX_SAFE_INTEGER + 1]) assert.throws(() => buildInvocation({ ...settings, maxTurns }, '/run', 'autoprove', 'Prove'), /maxTurns/);
+});
 test('credentials are endpoint-scoped and controller-only; invocation preserves literal shell characters', () => {
   const prompt = 'prove `x`; $(touch /tmp/must-not-exist)', invocation = buildInvocation(settings, '/run path', 'prove', prompt);
   assert.ok(invocation.args.includes(prompt)); assert.ok(invocation.args.includes('--logprobs=true'));

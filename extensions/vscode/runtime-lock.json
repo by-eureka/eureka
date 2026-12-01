@@ -1,5 +1,5 @@
 {
-  "harnessRevision": "2bb92fe5ed1a0744076cc28cff1616210a0fbb47",
+  "harnessRevision": "1c607f78fe1d33ae7b7c830975cda2fdf1f1b41a",
   "rustToolchain": "1.91.0",
   "leanToolchain": "leanprover/lean4:v4.35.0",
   "packages": [

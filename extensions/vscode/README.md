@@ -175,6 +175,17 @@ The preview does not yet expose the CLI's custom authentication headers.
 
 ## Work on an existing project
 
+For long runs, set `eureka.maxTurns` to `0` (unlimited), `eureka.effort` to
+`max`, and `eureka.maxOutputTokens` to the per-response allowance supported by
+your provider. DeepSeek's Responses API supports a combined output cap including
+reasoning; for example `300000`, not a separate reasoning-only token budget.
+There is no cumulative token cap or overall run deadline. Context compactions
+have no lifetime count limit and preserve the original task and sandbox files.
+Individual API idle, tool and verification timeouts still detect stuck work.
+Stop remains available, and extension shutdown still requests cancellation.
+Unlimited turns require the updated harness; older checkouts are rejected with
+setup guidance before a model call.
+
 Open the Lake project and save its files. Run
 **Eureka: Configure Project Proof Targets** and select editable Lean files plus
 fully qualified theorem names. Review the resulting `.eureka/project.json`:

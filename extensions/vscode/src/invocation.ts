@@ -16,7 +16,9 @@ export function keyId(baseUrl: string): string { return `eureka.apiKey:${endpoin
 export function buildInvocation(settings: RunSettings, runDir: string, workflow: Workflow, prompt: string, refute?: string) {
   const baseUrl = endpoint(settings.baseUrl);
   if (!settings.harnessPath || !settings.model.trim() || !settings.image.trim()) throw new Error('Configure the harness path, model and runtime image.');
-  for (const [name, value] of Object.entries({ maxTurns: settings.maxTurns, maxOutputTokens: settings.maxOutputTokens, agents: settings.agents, memoryMiB: settings.memoryMiB, cpus: settings.cpus })) {
+  if (!Number.isSafeInteger(settings.maxTurns) || settings.maxTurns < 0) throw new Error('Invalid maxTurns; use 0 for unlimited or a positive integer.');
+  if (settings.maxOutputTokens > 4294967295) throw new Error('maxOutputTokens exceeds the harness limit.');
+  for (const [name, value] of Object.entries({ maxOutputTokens: settings.maxOutputTokens, agents: settings.agents, memoryMiB: settings.memoryMiB, cpus: settings.cpus })) {
     if (!Number.isFinite(value) || value <= 0 || (name !== 'cpus' && !Number.isInteger(value))) throw new Error(`Invalid ${name}.`);
   }
   if (!['low', 'high', 'max'].includes(settings.effort)) throw new Error('Invalid reasoning effort.');
@@ -29,7 +31,8 @@ export function buildInvocation(settings: RunSettings, runDir: string, workflow:
       '--beam-skill', path.join(settings.harnessPath, 'lean-beam/skills/lean-beam'),
       '--image', settings.image, '--network', 'none', '--base-url', baseUrl, '--model', settings.model,
       '--workflow', workflow, '--prompt', prompt, '--trace', path.join(runDir, 'trace.jsonl'),
-      '--max-turns', String(settings.maxTurns), '--max-output-tokens', String(settings.maxOutputTokens),
+      ...(settings.maxTurns === 0 ? ['--unlimited-turns'] : ['--max-turns', String(settings.maxTurns)]),
+      '--max-output-tokens', String(settings.maxOutputTokens),
       '--agents', String(settings.agents), '--memory-mib', String(settings.memoryMiB), '--cpus', String(settings.cpus),
       '--effort', settings.effort, `--logprobs=${settings.logprobs}`, '--capture-requests', '--dont-give-up',
       ...(settings.noBearerAuth ? ['--no-bearer-auth'] : []), ...(refute ? ['--refute', refute] : []),
