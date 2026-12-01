@@ -122,3 +122,27 @@ test('history search filters the full collection and background updates preserve
   assert.equal(doc.getElementById('history-empty')!.hidden, false); assert.equal(doc.getElementById('history-empty-title')!.textContent, 'No matching runs');
   dom.window.close();
 });
+
+test('home explains proof scope and offers explicit navigation without starting a model call', () => {
+  const { dom, messages, post } = harness('home'), state = workbenchState(1), doc = dom.window.document;
+  state.home = { projects: [{ root: '/demo', files: ['Demo.lean'] }, { root: '/demo/datasets/stochbench/q38', files: ['Proofs/Solution.lean'] }], project: { root: '/demo', name: 'demo', file: 'datasets/stochbench/Q38.lean', files: ['Demo.lean'], toolchain: 'v4.35.0', configured: false }, recent: [{ id: 'last', title: '<img src=x> Prove q38', project: 'q38', started: 1, status: 'running', active: true }] };
+  post(state);
+  assert.equal(doc.getElementById('home-view')!.hidden, false); assert.equal(doc.getElementById('composer')!.hidden, true);
+  assert.match(doc.getElementById('home-project-hint')!.textContent!, /outside the proof scope/);
+  assert.match(doc.getElementById('home-runtime-status')!.textContent!, /Configured/); assert.ok(!doc.getElementById('home-runtime-status')!.textContent!.includes('Verified'));
+  assert.equal(doc.querySelectorAll('.home-workflow').length, 6); assert.equal(doc.querySelectorAll('img').length, 0);
+  doc.getElementById('home-choose-file')!.click(); assert.equal(messages.at(-1).command, 'openProofFile');
+  doc.querySelector<HTMLButtonElement>('.home-workflow[data-workflow="autoprove"]')!.click(); assert.equal(messages.at(-1).type, 'composeWorkflow'); assert.ok(!messages.some(m => m.type === 'startTask'));
+  doc.querySelector<HTMLButtonElement>('.home-recent-run')!.click(); assert.equal(messages.at(-1).type, 'select'); assert.equal(messages.at(-1).id, 'last');
+  post({ type: 'scopeMismatch', message: 'Open the configured solution.' }); doc.getElementById('error-open-proof')!.click(); assert.equal(messages.at(-1).command, 'openProofFile');
+  dom.window.close();
+});
+test('home workflow drafts preserve existing instructions and untrusted setup controls are disabled', () => {
+  const { dom, messages, post } = harness('home'), state = workbenchState(1), doc = dom.window.document;
+  state.selected = null; delete state.run; state.context.trusted = false; post(state);
+  assert.equal(doc.querySelector<HTMLButtonElement>('#home-choose-file')!.disabled, true); assert.equal(doc.querySelector<HTMLButtonElement>('.home-workflow')!.disabled, true);
+  const prompt = doc.getElementById('prompt') as HTMLTextAreaElement; prompt.value = 'Keep my argument';
+  post({ type: 'composeWorkflow', workflow: 'formalize' }); assert.equal(prompt.value, 'Keep my argument'); assert.equal(doc.getElementById('task-view')!.hidden, false); assert.equal(doc.activeElement, prompt);
+  assert.ok(!messages.some(m => m.type === 'startTask'));
+  dom.window.close();
+});

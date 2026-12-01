@@ -3,10 +3,11 @@
   const vscode = acquireVsCodeApi();
   const remembered = vscode.getState?.() || {};
   const sidebar = document.body.dataset.layout === 'sidebar';
-  const ui = { tab: remembered.tab || document.body.dataset.initialTab || 'task', query: '', kind: 'all', expanded: new Set(), follow: true, selectedTurn: '', detail: null, pending: false, continueFrom: false };
+  const ui = { tab: remembered.tab || document.body.dataset.initialTab || 'home', query: '', kind: 'all', expanded: new Set(), follow: true, selectedTurn: '', detail: null, pending: false, continueFrom: false };
   const checkedRuns = new Set();
   let historyTimer, historySignature = '', projectSignature = '';
   const historyFilter = { query: '', status: 'all', project: '', sort: 'newest', page: 0 };
+  let homeSignature = '';
   let state = null, taskSignature = '', traceSignature = '', reviewSignature = '', detailRequest = 0;
   const send = (type, fields = {}) => vscode.postMessage({ type, ...fields });
   const el = (tag, text, cls) => { const n = document.createElement(tag); if (text != null) n.textContent = String(text); if (cls) n.className = cls; return n; };
@@ -16,7 +17,7 @@
   const compact = value => Number(value || 0) >= 1000 ? `${(Number(value) / 1000).toFixed(1)}k` : number(value);
   const time = value => new Date(value).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
   const persist = () => vscode.setState?.({ tab: ui.tab, draft: $('prompt').value, workflow: $('workflow').value, scope: $('scope').value });
-  const iconPaths = { plus: 'M8 2v12M2 8h12', arrow: 'M8 13V3M3.5 7.5 8 3l4.5 4.5', close: 'm4 4 8 8M12 4l-8 8', expand: 'm3 6 5 5 5-5', right: 'm6 3 5 5-5 5', check: 'm3 8 3 3 7-7', stop: 'M4 4h8v8H4z', search: 'M11 7a4 4 0 1 1-8 0 4 4 0 0 1 8 0Zm-1 3 4 4', external: 'M9 2h5v5M14 2 7 9M6 3H2v11h11v-4', refresh: 'M13 6a5 5 0 1 0 0 5M13 2v4H9', trash: 'M3 4h10M6 4V2h4v2M4 4l1 10h6l1-10M7 6v6M9 6v6', rename: 'm3 10 7-7 3 3-7 7-4 1 1-4ZM9 4l3 3' };
+  const iconPaths = { home: 'M2 7 8 2l6 5M4 6v8h3v-4h2v4h3V6', book: 'M2 3h5l1 1 1-1h5v10H9l-1 1-1-1H2V3ZM8 4v10', sparkle: 'M8 1 6 6 1 8l5 2 2 5 2-5 5-2-5-2-2-5Z', code: 'm5 4-4 4 4 4M11 4l4 4-4 4M9 2 7 14', plus: 'M8 2v12M2 8h12', arrow: 'M8 13V3M3.5 7.5 8 3l4.5 4.5', close: 'm4 4 8 8M12 4l-8 8', expand: 'm3 6 5 5 5-5', right: 'm6 3 5 5-5 5', check: 'm3 8 3 3 7-7', stop: 'M4 4h8v8H4z', search: 'M11 7a4 4 0 1 1-8 0 4 4 0 0 1 8 0Zm-1 3 4 4', external: 'M9 2h5v5M14 2 7 9M6 3H2v11h11v-4', refresh: 'M13 6a5 5 0 1 0 0 5M13 2v4H9', trash: 'M3 4h10M6 4V2h4v2M4 4l1 10h6l1-10M7 6v6M9 6v6', rename: 'm3 10 7-7 3 3-7 7-4 1 1-4ZM9 4l3 3' };
   function icon(name) {
     const ns = 'http://www.w3.org/2000/svg', svg = document.createElementNS(ns, 'svg'), p = document.createElementNS(ns, 'path');
     svg.setAttribute('viewBox', '0 0 16 16'); svg.setAttribute('aria-hidden', 'true'); svg.classList.add('icon');
@@ -31,7 +32,7 @@
     d.addEventListener('toggle', () => d.open ? ui.expanded.add(key) : ui.expanded.delete(key)); return d;
   }
   function chooseTab(tab) {
-    if (!['runs', 'task', 'trace', 'changes'].includes(tab)) return;
+    if (!['home', 'runs', 'task', 'trace', 'changes'].includes(tab)) return;
     ui.tab = tab; persist(); taskSignature = ''; traceSignature = ''; reviewSignature = '';
     render();
   }
@@ -39,11 +40,19 @@
   const app = $('app') || document.body.appendChild(el('div')); app.id = 'app';
   // This template is static. Runtime data is assigned with textContent below.
   app.innerHTML = `<div class="workbench">
-    <header class="session-bar"><span class="brand-mark" aria-hidden="true">ε</span><button id="browse-runs" class="text-button history-toggle" title="Browse saved runs">Runs <span id="history-count"></span></button><span id="session-label" class="session-label">New task</span><button id="new-task" class="icon-button" aria-label="New task" title="New task"></button><details class="menu"><summary aria-label="More Eureka actions" title="More actions">···</summary><div class="menu-items"><button data-command="setup">Set up runtime</button><button data-command="configureModel">Configure model</button><button data-command="autoformalizeNotes">Autoformalize notes…</button><button data-command="prepareProject">Project proof targets</button><button data-command="openTrace">Open saved trajectory</button><button data-command="settings">Settings</button></div></details></header>
+    <header class="session-bar"><button id="home-brand" class="brand-mark" aria-label="Eureka home" title="Eureka home">ε</button><button id="browse-runs" class="text-button history-toggle" title="Browse saved runs">Runs <span id="history-count"></span></button><span id="session-label" class="session-label">New task</span><button id="new-task" class="icon-button" aria-label="New task" title="New task"></button><details class="menu"><summary aria-label="More Eureka actions" title="More actions">···</summary><div class="menu-items"><button data-command="setup">Set up runtime</button><button data-command="configureModel">Configure model</button><button data-command="autoformalizeNotes">Autoformalize notes…</button><button data-command="prepareProject">Project proof targets</button><button data-command="openTrace">Open saved trajectory</button><button data-command="settings">Settings</button></div></details></header>
     <div class="task-heading"><div class="heading-copy"><h1 id="task-title">New task</h1><div id="task-meta" class="muted"></div></div><span id="run-status" class="badge"></span><button id="stop-task" class="icon-button" aria-label="Stop and save progress" title="Stop and save progress"></button></div>
-    <nav class="tabs" role="tablist" aria-label="Eureka views"><button data-tab="runs" role="tab" aria-controls="runs-view">Runs</button><button data-tab="task" role="tab" aria-controls="task-view">Task</button><button data-tab="trace" role="tab" aria-controls="trace-view">Trace <span id="trace-count"></span></button><button data-tab="changes" role="tab" aria-controls="changes-view">Changes <span id="changes-count"></span></button><button id="expand-editor" class="icon-button tab-action" aria-label="Open in editor" title="Open in editor"></button></nav>
-    <div id="error-banner" class="error-banner" role="alert" hidden><span id="error-text"></span><button id="dismiss-error" class="icon-button" aria-label="Dismiss error">×</button></div>
+    <nav class="tabs" role="tablist" aria-label="Eureka views"><button data-tab="home" role="tab" aria-controls="home-view">Home</button><button data-tab="runs" role="tab" aria-controls="runs-view">Runs</button><button data-tab="task" role="tab" aria-controls="task-view">Task</button><button data-tab="trace" role="tab" aria-controls="trace-view">Trace <span id="trace-count"></span></button><button data-tab="changes" role="tab" aria-controls="changes-view">Changes <span id="changes-count"></span></button><button id="expand-editor" class="icon-button tab-action" aria-label="Open in editor" title="Open in editor"></button></nav>
+    <div id="error-banner" class="error-banner" role="alert" hidden><span id="error-text"></span><button id="error-open-proof" class="text-button" hidden>Choose proof file</button><button id="dismiss-error" class="icon-button" aria-label="Dismiss error">×</button></div>
     <div class="views">
+      <section id="home-view" class="view" hidden><div id="home-scroll" class="scroll home-scroll"><div class="home-content">
+        <header class="home-hero"><span class="home-mark" aria-hidden="true">ε</span><div><h1>Eureka</h1><p>Explore an idea. Build a proof.</p></div><button id="home-active" class="text-button home-active" hidden></button></header>
+        <section class="home-project" aria-label="Current project"><div class="home-section-heading"><h2>Your workspace</h2><button id="home-choose-file" class="text-button">Choose proof file…</button></div><div class="home-project-line"><strong id="home-project-name">Open a Lean project</strong><span id="home-toolchain" class="badge" hidden></span></div><p id="home-project-file" class="muted"></p><p id="home-project-hint" class="home-project-hint"></p><div id="home-proof-files" class="home-proof-files"></div><div id="home-project-count" class="muted"></div></section>
+        <div class="home-columns"><section class="home-start" aria-labelledby="home-start-heading"><div class="home-section-heading"><h2 id="home-start-heading">What would you like to do?</h2></div><div id="home-workflows" class="home-workflows"></div><button id="home-custom-task" class="text-button home-custom-task">Write your own task →</button></section>
+        <section class="home-recent" aria-labelledby="home-recent-heading"><div class="home-section-heading"><h2 id="home-recent-heading">Pick up where you left off</h2><button id="home-all-runs" class="text-button">All runs →</button></div><div id="home-recent-runs"></div></section></div>
+        <section class="home-setup" aria-labelledby="home-setup-heading"><div class="home-section-heading"><h2 id="home-setup-heading">Your setup</h2><button id="home-check-setup" class="text-button">Check runtime</button></div><div class="home-setup-items"><button id="home-model" class="home-setup-item"><span class="home-setup-dot" aria-hidden="true"></span><span><strong>Model</strong><span id="home-model-status"></span></span><span aria-hidden="true">›</span></button><button id="home-runtime" class="home-setup-item"><span class="home-setup-dot" aria-hidden="true"></span><span><strong>Runtime</strong><span id="home-runtime-status"></span></span><span aria-hidden="true">›</span></button></div><p id="home-trust" class="muted" hidden>Trust this workspace to run workflows or open configured proof files.</p></section>
+        <footer class="home-footer">Your machine · Your model · Changes reviewed by you</footer>
+      </div></div></section>
       <section id="runs-view" class="view" hidden>
         <header class="history-heading"><div><h2>Run history</h2><p class="muted">Find a task, pick up a result, or clear old runs.</p></div><button id="history-switch" class="text-button" title="Search runs with VS Code Quick Pick">Quick switch…</button></header>
         <div class="history-toolbar"><label class="search-box history-search"><span id="history-search-icon"></span><input id="history-search" type="search" maxlength="200" placeholder="Search tasks, files, projects…" aria-label="Search all saved runs"></label><div class="history-filters"><select id="history-project" aria-label="Filter runs by project"><option value="">All projects</option></select><select id="history-status" aria-label="Filter runs by status"><option value="all">All runs</option><option value="active">Running</option><option value="pinned">Pinned</option><option value="completed">Completed</option><option value="unfinished">Unfinished</option><option value="failed">Failed</option><option value="stopped">Stopped</option><option value="controller unavailable">Controller unavailable</option><option value="imported">Imported</option></select><select id="history-sort" aria-label="Sort runs"><option value="newest">Newest first</option><option value="oldest">Oldest first</option></select></div></div>
@@ -65,6 +74,7 @@
     <div id="announcement" class="visually-hidden" role="status" aria-live="polite"></div>
   </div>`;
   $('new-task').append(icon('plus')); $('stop-task').append(icon('stop')); $('expand-editor').append(icon('external')); $('send-task').append(icon('arrow')); $('search-icon').append(icon('search'));
+  $('home-brand').onclick = () => chooseTab('home');
   $('new-task').onclick = () => send('command', { command: 'newTask' });
   $('browse-runs').onclick = () => { chooseTab('runs'); $('history-search').focus(); };
   $('history-switch').onclick = () => send('command', { command: 'switchRun' });
@@ -78,6 +88,7 @@
   };
   $('stop-task').onclick = () => send('stop');
   $('expand-editor').onclick = () => send(ui.tab === 'changes' ? 'review' : 'openEditor', { tab: ui.tab });
+  $('error-open-proof').onclick = () => { $('error-banner').hidden = true; send('command', { command: 'openProofFile' }); };
   $('dismiss-error').onclick = () => { $('error-banner').hidden = true; };
   $('model-config').onclick = () => send('command', { command: 'configureModel' });
   $('workflow').onchange = persist; $('scope').onchange = () => { updateComposer(); persist(); };
@@ -129,6 +140,55 @@
     $('send-task').disabled = ui.pending || (!owned && context.runtimeReady && context.connected && (!$('prompt').value.trim() || (!ui.continueFrom && ['file', 'selection'].includes($('scope').value) && !context.file)));
     $('followup-row').hidden = !state?.run || !!state.run.noteSources || owned || !(state.agents || []).some(a => a.hasCandidate);
     $('composer').classList.toggle('pending', ui.pending);
+  }
+  $('home-choose-file').onclick = () => send('command', { command: 'openProofFile' });
+  $('home-custom-task').onclick = () => send('command', { command: 'newTask' });
+  $('home-active').onclick = () => { chooseTab('runs'); $('history-status').value = 'active'; queryHistory(); };
+  $('home-all-runs').onclick = () => chooseTab('runs');
+  $('home-model').onclick = () => send('command', { command: 'configureModel' });
+  $('home-runtime').onclick = () => send('command', { command: 'setup' });
+  $('home-check-setup').onclick = () => send('command', { command: 'checkSetup' });
+  const homeWorkflows = [
+    ['Prove', 'Fill the proof holes', 'autoprove', 'check'],
+    ['Formalize', 'Turn a claim into Lean', 'formalize', 'sparkle'],
+    ['Draft', 'Shape a new argument', 'draft', 'rename'],
+    ['Refactor', 'Improve an existing proof', 'refactor', 'code'],
+    ['Explain', 'Understand the mathematics', 'learn', 'book'],
+    ['Notes to Lean', 'Markdown, text & LaTeX', 'notes', 'book'],
+  ];
+  for (const [title, description, workflow, glyph] of homeWorkflows) {
+    const tile = button('', () => workflow === 'notes' ? send('command', { command: 'autoformalizeNotes' }) : send('composeWorkflow', { workflow }), 'home-workflow');
+    tile.dataset.workflow = workflow; tile.append(icon(glyph), el('strong', title), el('span', description)); $('home-workflows').append(tile);
+  }
+  function renderHome() {
+    const h = state.home || {}, c = state.context || {}, p = h.project;
+    const sig = JSON.stringify([h, c]); if (homeSignature === sig) return; homeSignature = sig;
+    const focus = document.activeElement?.dataset.homeFocus;
+    $('home-active').hidden = !h.activeCount; text('home-active', `${h.activeCount || 0} running`);
+    text('home-project-name', p?.name || 'Open a Lean project');
+    text('home-project-file', p?.file || c.file || 'Choose a configured proof file to get started.');
+    text('home-toolchain', p?.toolchain || ''); $('home-toolchain').hidden = !p?.toolchain;
+    text('home-project-hint', p ? p.configured ? 'This file is a configured proof target. Use CodeLens in the editor, or start below.' : p.files?.length ? 'This file is outside the proof scope. Open one of the configured files below, or choose another project.' : 'Configure this project’s proof targets before running a workflow.' : 'Use the file picker to find prepared projects in this workspace.');
+    $('home-project-hint').classList.toggle('warning', !!p && !p.configured);
+    const files = $('home-proof-files'); files.replaceChildren();
+    if (p && !p.configured) {
+      for (const file of (p.files || []).slice(0, 3)) { const b = button(`Open ${file} ↗`, () => send('openProofFile', { root: p.root, file }), 'text-button'); b.dataset.homeFocus = file; b.disabled = !c.trusted; files.append(b); }
+      if (!p.files?.length) files.append(button('Configure proof targets…', () => send('command', { command: 'prepareProject' }), 'text-button'));
+    }
+    text('home-project-count', h.projects?.length ? `${h.projects.length} configured ${h.projects.length === 1 ? 'project' : 'projects'} available in the file picker` : '');
+    text('home-model-status', c.connected ? c.model : 'Connect a model'); $('home-model').classList.toggle('configured', !!c.connected);
+    text('home-runtime-status', c.runtimeReady ? 'Configured · checked before each run' : 'Set up the local runtime'); $('home-runtime').classList.toggle('configured', !!c.runtimeReady);
+    $('home-trust').hidden = c.trusted !== false;
+    for (const id of ['home-choose-file', 'home-check-setup', 'home-runtime']) $(id).disabled = c.trusted === false;
+    document.querySelectorAll('.home-workflow').forEach(b => { b.disabled = c.trusted === false; });
+    const recent = $('home-recent-runs'); recent.replaceChildren();
+    for (const r of h.recent || []) {
+      const row = button('', () => send('select', { id: r.id }), 'home-recent-run'); row.dataset.homeFocus = r.id;
+      const copy = el('span', null, 'home-recent-copy'); copy.append(el('strong', r.title), el('span', `${r.project} · ${new Date(r.started).toLocaleDateString([], { month: 'short', day: 'numeric' })}`));
+      row.append(el('span', r.active ? '●' : '○', r.active ? 'home-run-dot running' : 'home-run-dot'), copy, el('span', r.active ? 'Running' : r.status, 'home-run-status')); recent.append(row);
+    }
+    if (!h.recent?.length) { const empty = el('div', null, 'home-empty'); empty.append(el('strong', 'Your next idea starts here.'), el('p', 'Tasks, progress, and results will appear here as you work.')); recent.append(empty); }
+    if (focus) [...document.querySelectorAll('[data-home-focus]')].find(n => n.dataset.homeFocus === focus)?.focus({ preventScroll: true });
   }
   function queryHistory(reset = true) {
     clearTimeout(historyTimer);
@@ -380,8 +440,8 @@
   }
   function render() {
     if (!state) return;
-    renderHistory();
-    document.querySelector('.task-heading').hidden = ui.tab === 'runs';
+    renderHistory(); renderHome();
+    document.querySelector('.task-heading').hidden = ['home', 'runs'].includes(ui.tab);
     text('session-label', state.run?.title || state.run?.workflow || 'New task');
     const run = state.run;
     text('task-title', run ? (run.title || run.prompt || run.workflow).replace(/\s+/g, ' ').slice(0, 120) : 'New task');
@@ -392,12 +452,12 @@
     $('stop-task').hidden = !run?.owned; $('expand-editor').hidden = !sidebar;
     text('trace-count', state.tools || ''); text('changes-count', state.review?.files?.filter(f => f.status === 'pending').length || '');
     document.querySelectorAll('[data-tab]').forEach(b => { b.classList.toggle('active', b.dataset.tab === ui.tab); b.setAttribute('aria-selected', String(b.dataset.tab === ui.tab)); b.tabIndex = b.dataset.tab === ui.tab ? 0 : -1; });
-    for (const tab of ['runs', 'task', 'trace', 'changes']) $(`${tab}-view`).hidden = tab !== ui.tab;
+    for (const tab of ['home', 'runs', 'task', 'trace', 'changes']) $(`${tab}-view`).hidden = tab !== ui.tab;
     if (!$('workflow').options.length) {
       for (const w of state.workflows || []) { const option = el('option', w.name); option.value = w.name; option.title = w.description; $('workflow').append(option); }
       $('workflow').value = remembered.workflow || 'autoprove'; $('scope').value = remembered.scope || 'file';
     }
-    $('composer').hidden = ui.tab === 'runs' || (ui.tab !== 'task' && !sidebar);
+    $('composer').hidden = ['home', 'runs'].includes(ui.tab) || (ui.tab !== 'task' && !sidebar);
     renderTask(); renderTrace(); renderReview(); updateComposer();
     const phase = state.agents?.find(a => !a.parent)?.phase || run?.status || 'Ready'; text('announcement', phase);
   }
@@ -410,8 +470,15 @@
       state = message; render();
     } else if (message?.type === 'historyDeleted') { for (const id of message.ids || []) checkedRuns.delete(id); historySignature = ''; renderHistory();
     } else if (message?.type === 'navigate') chooseTab(message.tab);
+    else if (message?.type === 'composeWorkflow') {
+      const prompts = { autoprove: 'Complete the proof holes in this file without changing the theorem statements.', formalize: 'Formalize the following mathematical claim: ', draft: 'Draft Lean declarations for the following mathematical argument: ', refactor: 'Improve this proof while preserving the theorem statements.', learn: 'Explain this Lean file and its main proof ideas.' };
+      $('workflow').value = message.workflow;
+      if (!$('prompt').value.trim()) $('prompt').value = prompts[message.workflow] || '';
+      chooseTab('task'); $('prompt').focus(); updateComposer(); persist();
+    }
+    else if (message?.type === 'scopeMismatch') { ui.pending = false; text('error-text', message.message); $('error-open-proof').hidden = false; $('error-banner').hidden = false; updateComposer(); }
     else if (message?.type === 'taskReady') { ui.pending = false; updateComposer(); }
-    else if (message?.type === 'error') { ui.pending = false; text('error-text', message.message); $('error-banner').hidden = false; updateComposer(); }
+    else if (message?.type === 'error') { $('error-open-proof').hidden = true; ui.pending = false; text('error-text', message.message); $('error-banner').hidden = false; updateComposer(); }
     else if (message?.type === 'detail' && message.requestId === detailRequest && message.runId === state?.selected) {
       text('inspector-title', message.title); $('inspector-body').replaceChildren(el('pre', message.text, 'detail-text'));
       if (message.truncated) $('inspector-body').append(el('p', 'Preview abbreviated.', 'muted'), button('Open full record ↗', () => send('record', { seq: message.seq }), 'text-button'));

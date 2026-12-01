@@ -12,6 +12,13 @@ Lean to finish loading imports.
 | LeetCode add-digits | `datasets/leetcode/add-digits/Specs.lean` | `AegisSpec.AddDigits.spec_4` | Lean 4.36 / Aeneas |
 | LeetCode reverse-integer | `datasets/leetcode/reverse-integer/Specs.lean` | `AegisSpec.Reverse.spec_12` | Lean 4.36 / Aeneas |
 
+From **Eureka → Home → Choose proof file…**, search `q38` or `q57` and open
+`Proofs/Solution.lean`. The older `datasets/stochbench/Q38.lean` and `Q57.lean`
+convenience copies belong to the root demo, whose configured proof scope is only
+`Demo.lean`; trying a workflow on those copies causes the scope warning. Keep
+using the separate project files above. Opening the `.code-workspace` file is
+optional: nested project discovery also works with the demo folder open directly.
+
 Click **Eureka: Prove**, **Explain**, or **Refactor** above a declaration. Each
 project has `.eureka/project.json`; the LeetCode starters each verify one named
 obligation, not every theorem in the dataset. Change that configuration when you

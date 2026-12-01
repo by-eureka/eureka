@@ -1,6 +1,6 @@
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
-import { moduleName, readBeneath, relativeLeanPath } from './paths';
+import { inside, moduleName, readBeneath, relativeLeanPath } from './paths';
 
 export interface VerificationConfig {
   challenge_module: string;
@@ -28,20 +28,23 @@ export function validateVerification(value: unknown): VerificationConfig {
 export async function exists(file: string): Promise<boolean> {
   try { await fs.access(file); return true; } catch { return false; }
 }
-export async function projectSpec(root: string): Promise<ProjectSpec | undefined> {
+function proofFiles(value: unknown): string[] {
+  if (!Array.isArray(value) || !value.length || value.length > 512 || value.some(f => typeof f !== 'string' || f.length > 1024) || value.join('').length > 65536) throw new Error('Configure 1–512 proof files, with at most 64 KiB of file names.');
+  return value.map(relativeLeanPath);
+}
+export async function projectSpec(root: string, boundary = root): Promise<ProjectSpec | undefined> {
+  if (root !== boundary && !inside(boundary, root)) throw new Error('Project configuration is outside the workspace.');
+  const read = async (file: string) => JSON.parse((await readBeneath(boundary, path.join(path.relative(boundary, root), file), 256 * 1024)).toString('utf8'));
   if (await exists(path.join(root, '.eureka/project.json'))) {
-    const c = JSON.parse(await fs.readFile(path.join(root, '.eureka/project.json'), 'utf8'));
-    if (!Array.isArray(c.proof_files) || !c.proof_files.length) throw new Error('project.json needs a nonempty proof_files array.');
-    return { files: c.proof_files.map(relativeLeanPath), verification: validateVerification(c.verification), prepared: false };
+    const c = await read('.eureka/project.json');
+    return { files: proofFiles(c.proof_files), verification: validateVerification(c.verification), prepared: false };
   }
   if (await exists(path.join(root, 'config.json'))) {
-    const config = JSON.parse(await fs.readFile(path.join(root, 'config.json'), 'utf8'));
+    const config = await read('config.json');
     if (!config || typeof config !== 'object' || (!Object.hasOwn(config, 'challenge_module') && !Object.hasOwn(config, 'solution_module'))) return undefined;
     const verification = validateVerification(config);
-    const manifest = path.join(root, 'proof-files.json');
-    const files = await exists(manifest) ? JSON.parse(await fs.readFile(manifest, 'utf8')) : ['Proofs/Solution.lean'];
-    if (!Array.isArray(files) || !files.length) throw new Error('proof-files.json must be a nonempty array.');
-    return { files: files.map(relativeLeanPath), verification, prepared: true };
+    const files = await exists(path.join(root, 'proof-files.json')) ? await read('proof-files.json') : ['Proofs/Solution.lean'];
+    return { files: proofFiles(files), verification, prepared: true };
   }
   return undefined;
 }

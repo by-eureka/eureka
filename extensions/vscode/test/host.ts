@@ -13,8 +13,9 @@ export async function run() {
   await extension.activate();
   assert.ok(extension.isActive, 'Extension activates');
   const commands = await vscode.commands.getCommands(true);
-  for (const command of ['setup', 'runFile', 'runSelection', 'runFiles', 'runProject', 'configureModel', 'openDashboard', 'openTrace', 'stop', 'checkSetup', 'openAssistant', 'browseRuns', 'switchRun', 'deleteRuns', 'newTask', 'reviewChanges', 'applyReviewedChanges', 'undoReviewedChanges', 'discardReviewedChanges', 'openFullComparison', 'runFolder', 'showFindings']) assert.ok(commands.includes(`eureka.${command}`), `Command ${command} is registered`);
+  for (const command of ['setup', 'runFile', 'runSelection', 'runFiles', 'runProject', 'configureModel', 'openDashboard', 'openTrace', 'stop', 'checkSetup', 'openAssistant', 'openHome', 'openProofFile', 'browseRuns', 'switchRun', 'deleteRuns', 'newTask', 'reviewChanges', 'applyReviewedChanges', 'undoReviewedChanges', 'discardReviewedChanges', 'openFullComparison', 'runFolder', 'showFindings']) assert.ok(commands.includes(`eureka.${command}`), `Command ${command} is registered`);
   await vscode.commands.executeCommand('eureka.openAssistant');
+  await vscode.commands.executeCommand('eureka.openHome');
   await vscode.commands.executeCommand('eureka.browseRuns');
   await vscode.commands.executeCommand('eureka.openDashboard');
   for (let n = 0; n < 100 && !vscode.window.tabGroups.all.flatMap(g => g.tabs).some(tab => tab.label === 'Eureka · Lean workflows'); n++) await new Promise(resolve => setTimeout(resolve, 50));
@@ -45,6 +46,17 @@ async function reviewLifecycle(extensionUri: vscode.Uri, root: string) {
   } as unknown as vscode.ExtensionContext;
   activate(context);
   try {
+    const nested = path.join(root, 'datasets/stochbench/q38');
+    await fs.mkdir(path.join(nested, '.eureka'), { recursive: true }); await fs.mkdir(path.join(nested, 'Proofs'));
+    await fs.writeFile(path.join(nested, 'lean-toolchain'), 'leanprover/lean4:v4.35.0');
+    await fs.writeFile(path.join(nested, 'Proofs/Solution.lean'), before);
+    await fs.writeFile(path.join(nested, '.eureka/project.json'), JSON.stringify({ proof_files: ['Proofs/Solution.lean'], verification: { challenge_module: 'Challenge', solution_module: 'Solution', theorem_names: ['demo'], permitted_axioms: [] } }));
+    const configs = await vscode.workspace.findFiles('**/{.eureka/project.json,config.json}', '**/{.git,.lake,node_modules,target,runs,store}/**', 200);
+    assert.ok(configs.some(uri => uri.fsPath === path.join(nested, '.eureka/project.json')), 'Project picker discovers nested hidden Eureka configurations');
+    await vscode.commands.executeCommand('eureka.openProofFile', nested, 'Proofs/Solution.lean');
+    assert.equal(vscode.window.activeTextEditor?.document.uri.fsPath, path.join(nested, 'Proofs/Solution.lean'), 'Configured proof file navigation opens the nested project');
+    await vscode.commands.executeCommand('eureka.openProofFile', nested, '../Demo.lean');
+    assert.equal(vscode.window.activeTextEditor?.document.uri.fsPath, path.join(nested, 'Proofs/Solution.lean'), 'Picker refuses files outside configured scope');
     let doc = await vscode.workspace.openTextDocument(original); await vscode.window.showTextDocument(doc, { preview: false });
     const range = new vscode.Range(0, 0, 1, 7);
     const provider = vscode.languages.registerDocumentSymbolProvider({ scheme: 'file', pattern: '**/*.lean' }, { provideDocumentSymbols: () => [new vscode.DocumentSymbol('demo', 'True', vscode.SymbolKind.Function, range, new vscode.Range(0, 8, 0, 12))] });

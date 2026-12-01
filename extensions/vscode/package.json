@@ -46,6 +46,16 @@
         "icon": "$(comment-discussion)"
       },
       {
+        "command": "eureka.openHome",
+        "title": "Eureka: Open Home",
+        "icon": "$(home)"
+      },
+      {
+        "command": "eureka.openProofFile",
+        "title": "Eureka: Open Configured Proof File",
+        "icon": "$(go-to-file)"
+      },
+      {
         "command": "eureka.newTask",
         "title": "Eureka: New Task",
         "icon": "$(add)"
@@ -180,6 +190,11 @@
         }
       ],
       "view/title": [
+        {
+          "command": "eureka.openHome",
+          "when": "view == eureka.assistant",
+          "group": "navigation@0"
+        },
         {
           "command": "eureka.newTask",
           "when": "view == eureka.assistant",

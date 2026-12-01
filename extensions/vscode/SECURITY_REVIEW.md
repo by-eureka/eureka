@@ -78,6 +78,19 @@ Recovered records are bounded and validated before use. Regression tests use
 only temporary synthetic runs, including live PID checks, symlink targets,
 malformed records, history beyond 100 entries and stale-window recovery.
 
+## Home and project discovery review
+
+The home screen adds automatic project discovery, including in untrusted
+workspaces. Review identified that the old configuration reader followed links
+and read without size limits, and lexical workspace membership alone allowed a
+nested symlink to point at an external project. Configuration reads now use
+bounded descriptors with symlink/special-file rejection, metadata and target-count
+limits, and the workspace as the containment boundary. Project selection checks
+canonical workspace containment before opening a configured proof file. An
+explicitly opened workspace may itself be a symlink alias. Home workflow cards
+only compose instructions; model execution still requires Send and existing
+workspace trust, scope, runtime and credential checks.
+
 ## Trust boundaries and remaining limits
 
 - Applying source is an explicit acceptance action into a trusted Lean project.

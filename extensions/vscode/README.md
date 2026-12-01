@@ -271,6 +271,25 @@ in the new modules to start a proof workflow.
 [Dataset playground instructions](examples/datasets.md) cover StochBench, the
 LeetCode/Aeneas examples, notes inputs and their different runtime requirements.
 
+## Eureka home
+
+The sidebar starts on **Home**. Use the Home tab, the ε button, or **Eureka: Open
+Home** to return. Workflow cards prepare a draft for Prove, Formalize, Draft,
+Refactor or Explain; review the instructions and send when ready. Existing draft
+text is preserved. **Notes to Lean** opens the notes selection flow. Recent runs
+open directly, and the running count leads to active runs in the browser.
+
+**Choose proof file…** lists configured files across Lake projects in the open
+workspace, including nested projects. The current project card shows the compiler,
+file, and whether it is a proof target. Setup links show the configured model and
+runtime; **Check runtime** performs the actual preflight checks.
+
+If a file is outside the proof scope, Eureka names the allowed files and offers
+the picker before checking the runtime. It does not silently add files to the
+scope or change verification targets. Discovery reads bounded configuration files,
+rejects symlinks outside the workspace, and considers up to 200 configuration
+files and 2,000 proof targets. Each project supports up to 512 configured files.
+
 ## Browse and delete runs
 
 Open **Runs** in the Eureka sidebar, its history icon, or **Eureka: Browse Runs**

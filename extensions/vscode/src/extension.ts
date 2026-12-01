@@ -15,6 +15,7 @@ import { publicReview, ReviewSession, reviewDiff, reviewStatus, unchangedSinceRe
 import { leanLemmaRanges } from './leanLenses';
 import { projectRuntime, checkProjectPackages } from './runtime';
 import { HistoryRun, HistoryFilter, defaultHistoryFilter, historyPage, runTitle, recoverRuns, writeRunMetadata, checkRunDeletion, deleteRunFiles, deletedRunIds, rememberRunDeletion, validHistoryRun } from './runHistory';
+import { lakeProjectRoot, workspaceProject, WorkspaceProject } from './workspaceProjects';
 import { collectNotes, NotesPlan, notesPrompt, writeNotesInput } from './notes';
 import { compatibleProject, installProfile, RuntimeLock, setupPlatform } from './setup';
 
@@ -55,6 +56,7 @@ class Eureka implements vscode.Disposable, vscode.WebviewViewProvider {
   private saveQueue: Promise<void> = Promise.resolve();
   private metadataSnapshots = new Map<string, string>();
   private deletingRuns = false;
+  private projectCatalog?: { expires: number; projects: WorkspaceProject[] };
   constructor(private context: vscode.ExtensionContext) {
     this.runs = context.globalState.get<Run[]>('runs', []).filter(validHistoryRun).map(r => ({ ...r, status: ['running', 'starting', 'stopping'].includes(r.status) ? 'controller unavailable' : r.status }));
     this.selected = this.runs[0]?.id;
@@ -80,6 +82,8 @@ class Eureka implements vscode.Disposable, vscode.WebviewViewProvider {
     register('clearKey', async () => { await context.secrets.delete(keyId(this.settings().baseUrl)); void vscode.window.showInformationMessage('Removed the saved API key for this endpoint.'); });
     register('openDashboard', () => this.dashboard('trace'));
     register('openAssistant', () => vscode.commands.executeCommand('eureka.assistant.focus'));
+    register('openHome', async () => { await vscode.commands.executeCommand('eureka.assistant.focus'); this.navigate('home'); await this.refresh(); });
+    register('openProofFile', (root?: string, file?: string) => this.openProofFile(root, file));
     register('newTask', async () => { this.selected = undefined; this.reviewSession = undefined; await vscode.commands.executeCommand('eureka.assistant.focus'); this.navigate('task'); await this.refresh(); });
     register('browseRuns', async () => { await vscode.commands.executeCommand('eureka.assistant.focus'); this.navigate('runs'); await this.refresh(); });
     register('switchRun', () => this.switchRun());
@@ -221,12 +225,53 @@ class Eureka implements vscode.Disposable, vscode.WebviewViewProvider {
     if (!uri || uri.scheme !== 'file') throw new Error('Open a local Lake project first.');
     const folder = vscode.workspace.getWorkspaceFolder(uri);
     if (!folder) throw new Error('Choose files inside an open workspace folder.');
-    let dir = (await fs.stat(uri.fsPath)).isDirectory() ? uri.fsPath : path.dirname(uri.fsPath);
-    while (dir === folder.uri.fsPath || inside(folder.uri.fsPath, dir)) {
-      if (await exists(path.join(dir, 'lean-toolchain'))) return dir;
-      const parent = path.dirname(dir); if (parent === dir) break; dir = parent;
-    }
+    const root = await lakeProjectRoot(uri.fsPath, folder.uri.fsPath);
+    if (root) return root;
     throw new Error('No lean-toolchain found above the selected file inside this workspace.');
+  }
+  private async projects(): Promise<WorkspaceProject[]> {
+    if (this.projectCatalog && this.projectCatalog.expires > Date.now()) return this.projectCatalog.projects;
+    const configs = await vscode.workspace.findFiles('**/{.eureka/project.json,config.json}', '**/{.git,.lake,.beam,node_modules,target,runs,store,lean-packages,lean-packages-dev}/**', 200);
+    const roots = [...new Set(configs.map(uri => uri.fsPath.endsWith(path.join('.eureka', 'project.json')) ? path.dirname(path.dirname(uri.fsPath)) : path.dirname(uri.fsPath)))];
+    const projects: WorkspaceProject[] = []; let targets = 0;
+    for (const root of roots) {
+      try {
+        const folder = vscode.workspace.getWorkspaceFolder(vscode.Uri.file(root)); if (!folder) continue;
+        const project = await workspaceProject(root, folder.uri.fsPath);
+        if (project) { if (targets + project.files.length > 2000) break; targets += project.files.length; projects.push(project); }
+      } catch { /* One malformed project must not hide other usable projects. */ }
+    }
+    projects.sort((a, b) => a.root.localeCompare(b.root));
+    this.projectCatalog = { expires: Date.now() + 5000, projects }; return projects;
+  }
+  private async openProofFile(root?: string, file?: string): Promise<boolean> {
+    this.trusted();
+    if (root === undefined || file === undefined) {
+      this.projectCatalog = undefined;
+      const projects = await this.projects();
+      const selected = await vscode.window.showQuickPick(projects.flatMap(p => p.files.map(file => ({ label: `${p.name} · ${file}`, description: p.toolchain, detail: p.root, root: p.root, file }))), { title: 'Eureka: Open a Configured Proof File', placeHolder: 'Search projects or proof files', matchOnDescription: true, matchOnDetail: true });
+      if (!selected) return false; root = selected.root; file = selected.file;
+    }
+    const folder = vscode.workspace.getWorkspaceFolder(vscode.Uri.file(root));
+    if (!folder || !path.isAbsolute(root) || await lakeProjectRoot(root, folder.uri.fsPath) !== root) throw new Error('Choose a Lake project inside the open workspace.');
+    const spec = await projectSpec(root, folder.uri.fsPath);
+    if (!spec?.files.includes(file)) throw new Error('This file is no longer a configured proof target. Refresh the project picker.');
+    const uri = vscode.Uri.file(await sourceTarget(root, file, false));
+    this.lastLeanEditor = await vscode.window.showTextDocument(uri, { preview: false });
+    await this.refresh(); return true;
+  }
+  private async homeContext() {
+    const projects = await this.projects(), editor = this.leanEditor();
+    let root: string | undefined, error: string | undefined;
+    if (editor) {
+      const folder = vscode.workspace.getWorkspaceFolder(editor.document.uri);
+      try { if (folder) root = await lakeProjectRoot(editor.document.uri.fsPath, folder.uri.fsPath); } catch (e) { error = String(e); }
+    }
+    const project = projects.find(p => p.root === root);
+    const file = root && editor ? path.relative(root, editor.document.uri.fsPath).split(path.sep).join('/') : undefined;
+    return { projects: projects.map(({ root, name, toolchain, files }) => ({ root, name, toolchain, fileCount: files.length })), project: root ? { root, name: path.basename(root), toolchain: project?.toolchain, files: project?.files ?? [], file, configured: !!file && !!project?.files.includes(file) } : undefined, error,
+      recent: [...this.runs].sort((a, b) => Number(this.processes.has(b.id)) - Number(this.processes.has(a.id)) || b.started - a.started).slice(0, 4).map(r => ({ id: r.id, title: runTitle(r), project: r.root ? path.basename(r.root) : 'Imported trace', status: r.status, active: this.processes.has(r.id), started: r.started })),
+      activeCount: this.processes.size };
   }
   private async prepare(root?: string): Promise<ProjectSpec | undefined> {
     this.trusted();
@@ -255,6 +300,7 @@ class Eureka implements vscode.Disposable, vscode.WebviewViewProvider {
     // Reject symlink configuration files before writing into the workspace.
     if ((await fs.lstat(dir)).isSymbolicLink() || (await exists(destination) && (await fs.lstat(destination)).isSymbolicLink())) throw new Error('Project configuration must be a regular file inside the workspace.');
     await fs.writeFile(destination, JSON.stringify({ proof_files: spec.files, verification: spec.verification }, null, 2) + '\n');
+    this.projectCatalog = undefined;
     await vscode.window.showTextDocument(vscode.Uri.file(destination));
     return spec;
   }
@@ -397,7 +443,6 @@ class Eureka implements vscode.Disposable, vscode.WebviewViewProvider {
       const root = await this.root(parent?.root ? [vscode.Uri.file(parent.root)] : uris); if (!root) return;
       if (!this.settings(root).harnessPath && !(await this.setup())) return;
       const settings = this.settings(root);
-      await vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title: 'Checking Eureka runtime' }, () => this.runtime(settings, root));
       const workflow = input ? { label: input.workflow } : await vscode.window.showQuickPick(workflows.map(([label, description]) => ({ label, description })), { title: 'Eureka: choose a workflow' });
       if (!workflow) return;
       const notes = input?.notes;
@@ -417,7 +462,17 @@ class Eureka implements vscode.Disposable, vscode.WebviewViewProvider {
         if (!editor || editor.document.uri.scheme !== 'file' || !editor.document.fileName.endsWith('.lean')) throw new Error('Open a configured Lean proof file first.');
         files = [path.relative(root, editor.document.fileName).split(path.sep).join('/')];
       }
-      if (files.some(f => !spec.files.includes(f))) throw new Error('The selected files are outside the configured proof scope. Use “Eureka: Configure Project Proof Targets”.');
+      if (files.some(f => !spec.files.includes(f))) {
+        const outside = files.filter(f => !spec!.files.includes(f));
+        const message = `${outside.join(', ')} is outside the proof scope of ${path.basename(root)}. Configured proof files: ${spec.files.join(', ')}. Open the exercise's own project file, or configure this project's proof targets.`;
+        for (const view of this.webviews()) void view.postMessage({ type: 'scopeMismatch', message });
+        if (this.sidebar?.visible || this.panel?.visible) return;
+        const action = await vscode.window.showWarningMessage(message, 'Choose proof file', 'Configure proof targets');
+        if (action === 'Choose proof file') await this.openProofFile();
+        if (action === 'Configure proof targets') await this.prepare(root);
+        return;
+      }
+      await vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title: 'Checking Eureka runtime' }, () => this.runtime(settings, root));
       let refute: string | undefined;
       if (workflow.label === 'disprove') {
         refute = await vscode.window.showQuickPick(spec.verification.theorem_names, { title: 'Eureka: theorem to refute' });
@@ -506,7 +561,7 @@ class Eureka implements vscode.Disposable, vscode.WebviewViewProvider {
   private webviewHtml(webview: vscode.Webview, layout: string) {
     const nonce = randomUUID().replaceAll('-', '');
     const resource = (name: string) => webview.asWebviewUri(vscode.Uri.joinPath(this.context.extensionUri, 'media', name));
-    return `<!doctype html><html><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src ${webview.cspSource}; script-src 'nonce-${nonce}';"><link rel="stylesheet" href="${resource('dashboard.css')}"></head><body data-layout="${layout}" data-initial-tab="${layout === 'sidebar' ? 'task' : this.panelTab}"><div id="app"></div><script nonce="${nonce}" src="${resource('dashboard.js')}"></script></body></html>`;
+    return `<!doctype html><html><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src ${webview.cspSource}; script-src 'nonce-${nonce}';"><link rel="stylesheet" href="${resource('dashboard.css')}"></head><body data-layout="${layout}" data-initial-tab="${layout === 'sidebar' ? 'home' : this.panelTab}"><div id="app"></div><script nonce="${nonce}" src="${resource('dashboard.js')}"></script></body></html>`;
   }
   private dashboard(tab = 'trace') {
     this.panelTab = tab;
@@ -520,6 +575,17 @@ class Eureka implements vscode.Disposable, vscode.WebviewViewProvider {
   private async message(m: Data, origin?: vscode.Webview) {
     if (!m || typeof m !== 'object') return;
     if (m.type === 'ready') return this.refresh();
+    if (m.type === 'openProofFile') {
+      if (typeof m.root !== 'string' || typeof m.file !== 'string') throw new Error('Choose a configured proof file.');
+      return this.openProofFile(m.root, m.file);
+    }
+    if (m.type === 'composeWorkflow') {
+      if (!isWorkflow(m.workflow)) throw new Error('Choose a supported workflow.');
+      this.selected = undefined; this.reviewSession = undefined; await this.refresh();
+      this.navigate('task');
+      for (const view of this.webviews()) void view.postMessage({ type: 'composeWorkflow', workflow: m.workflow });
+      return;
+    }
     if (m.type === 'select' && typeof m.id === 'string') return this.selectRun(m.id);
     if (m.type === 'historyQuery') {
       if (typeof m.query !== 'string' || m.query.length > 200 || typeof m.project !== 'string' || m.project.length > 4096 || !['all', 'active', 'pinned', 'completed', 'unfinished', 'failed', 'stopped', 'controller unavailable', 'imported'].includes(m.status) || !['newest', 'oldest'].includes(m.sort) || !Number.isSafeInteger(m.page) || m.page < 0) throw new Error('Invalid run history filter.');
@@ -546,7 +612,7 @@ class Eureka implements vscode.Disposable, vscode.WebviewViewProvider {
     if (m.type === 'openReviewedFile') return this.openReviewedFile(m.reviewId);
     if (m.type === 'discardReview' && this.reviewSession?.id === m.reviewId) { this.reviewSession = undefined; this.navigate('task'); return this.refresh(); }
     if (m.type === 'detail') return this.detail(m, origin);
-    if (m.type === 'openEditor' && ['runs', 'task', 'trace', 'changes'].includes(m.tab)) return this.dashboard(m.tab);
+    if (m.type === 'openEditor' && ['home', 'runs', 'task', 'trace', 'changes'].includes(m.tab)) return this.dashboard(m.tab);
     if (m.type === 'source') return this.openSource(m.file, m.line);
     if (m.type === 'problems') return this.showProblems();
     if (m.type === 'startTask') {
@@ -556,7 +622,7 @@ class Eureka implements vscode.Disposable, vscode.WebviewViewProvider {
       return;
     }
     if (m.type === 'command') {
-      if (['runFile', 'runProject', 'configureModel', 'openTrace', 'checkSetup', 'prepareProject', 'setup', 'openAssistant', 'newTask', 'openDashboard', 'autoformalizeNotes', 'browseRuns', 'switchRun'].includes(m.command)) return vscode.commands.executeCommand(`eureka.${m.command}`);
+      if (['runFile', 'runProject', 'configureModel', 'openTrace', 'checkSetup', 'prepareProject', 'setup', 'openAssistant', 'newTask', 'openDashboard', 'autoformalizeNotes', 'browseRuns', 'switchRun', 'openHome', 'openProofFile'].includes(m.command)) return vscode.commands.executeCommand(`eureka.${m.command}`);
       if (m.command === 'settings') return vscode.commands.executeCommand('workbench.action.openSettings', 'eureka');
     }
     const run = this.getRun(); if (!run) return;
@@ -822,7 +888,7 @@ class Eureka implements vscode.Disposable, vscode.WebviewViewProvider {
       const run = this.getRun(), editor = this.leanEditor(), settings = this.settings(), keyEndpoint = keyId(settings.baseUrl);
       if (this.keyStatus?.endpoint !== keyEndpoint || this.keyStatus.noBearerAuth !== settings.noBearerAuth) this.keyStatus = { endpoint: keyEndpoint, noBearerAuth: settings.noBearerAuth, configured: settings.noBearerAuth || !!(await this.context.secrets.get(keyEndpoint)) };
       const base = {
-        type: 'state', selected: run?.id ?? null,
+        type: 'state', selected: run?.id ?? null, home: await this.homeContext(),
         context: { file: editor ? vscode.workspace.asRelativePath(editor.document.uri) : undefined, selection: editor && !editor.selection.isEmpty ? `${editor.selection.start.line + 1}–${editor.selection.end.line + 1}` : undefined, model: settings.model, connected: this.keyStatus.configured, runtimeReady: !!settings.harnessPath, trusted: vscode.workspace.isTrusted },
         workflows: workflows.map(([name, description]) => ({ name, description })),
       };
