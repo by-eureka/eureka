@@ -12,23 +12,28 @@ It reuses the trajectory logic from [eureka-web](https://github.com/by-eureka/eu
 ## Install
 
 Preview packages are built under the `by-eureka/eureka` GitHub repository.
+The extension stays at `0.1.0` during unreleased development. Identify preview
+builds by their source commit and checksum in `build-info.json` and `SHA256SUMS`;
+building or installing a VSIX does not publish a release.
 Open the pull request's **tests → vscode** workflow job and download the
 `eureka-vscode-linux-<commit>` artifact. It contains:
 
-- `eureka-lean-0.3.0-linux-x64.vsix` for ordinary Intel/AMD Linux machines.
-- `eureka-lean-0.3.0-linux-arm64.vsix` for ARM64 Linux machines, including GB10.
+- `eureka-lean-0.1.0-linux-x64.vsix` for ordinary Intel/AMD Linux machines.
+- `eureka-lean-0.1.0-linux-arm64.vsix` for ARM64 Linux machines, including GB10.
 - `SHA256SUMS` and `build-info.json` identifying the source commit and package hashes.
 
 Extract the artifact and check it on the Linux machine:
 
 ```sh
 sha256sum --check SHA256SUMS
-code --install-extension eureka-lean-0.3.0-linux-arm64.vsix
+code --install-extension eureka-lean-0.1.0-linux-arm64.vsix --force
 ```
 
 Use the `linux-x64` filename for an x64 machine. The VS Code GUI equivalent is
 **Extensions: Install from VSIX…**. These packages target Linux; installing them
 into a local macOS VS Code profile does not provide a native Mac runtime.
+Use `--force` when replacing an earlier preview with the same version, then
+reload the window when ready to activate the new build.
 
 For a Mac with an existing Linux box, connect with **Remote-SSH: Connect to
 Host…**, open the project there, and install Eureka in the **SSH: host** extension

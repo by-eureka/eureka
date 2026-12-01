@@ -18,7 +18,7 @@ arguments, and the existing Docker environment boundary prevent straightforward
 trace/script injection. Controller and setup environments now use an allowlist
 instead of inheriting unrelated tokens and interpreter startup hooks.
 
-## v0.2 interaction review
+## Interaction review
 
 The follow-up review examined sidebar messages, inline diffs, acceptance, saving,
 and Undo. It found two regressions: Undo did not revalidate its destination path,
@@ -35,7 +35,7 @@ Discard dismisses the proposal in history and preserves workspace files and
 artifacts. Native host tests exercise real saves, asynchronous save participants,
 source-path replacement, filesystem aliases, newer edits and discard.
 
-## v0.3 notes, CodeLens and project runtime review
+## Notes, CodeLens and project runtime review
 
 The independent follow-up review found no blocking regression. It identified
 a notes collector that re-rooted reads below the selected directory and a notes
