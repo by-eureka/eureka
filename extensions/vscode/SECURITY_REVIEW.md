@@ -49,7 +49,11 @@ A real Linux ARM64 test with an existing Lean 4.35 runtime used the extension's
 snapshot/invocation/controller/trace code and a scripted loopback Responses API.
 It independently verified two Lean proofs, saved a candidate on SIGTERM, confirmed
 that both runs' containers were removed, and left workspace source unchanged.
-No paid model or model API credential was used.
+That scripted check used no paid model or API credential. A subsequent bounded
+real-model test used DeepSeek V4.1 Flash in the demo project: five turns, 363
+output tokens, and both configured proofs independently verified. Its key was
+provided through private stdin and passed only in the controller environment,
+not saved to project files or logs.
 
 Still required before a general release: a clean Ubuntu 24.04 bootstrap from
 missing tools, end-user permission/relogin flows, and a real user-driven review

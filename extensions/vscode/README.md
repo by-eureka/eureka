@@ -256,3 +256,9 @@ F5 configuration. No publishing or installation into your default profile is
 performed by the build scripts. An opt-in real-runtime check is available as
 `node test/runtime-e2e.cjs` with the four `EUREKA_TEST_*` variables documented
 at the top of that script; it reuses an existing runtime and uses no paid API.
+
+For a bounded paid-model check on the Linux execution host,
+`node test/model-e2e.cjs` reads the key from private stdin and uses the
+`eureka-local-demo` project. It permits at most six model turns and 2,048 output
+tokens per turn, then requires independent verification. Do not place API keys
+in shell command arguments or project files.
