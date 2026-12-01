@@ -35,6 +35,31 @@ Discard dismisses the proposal in history and preserves workspace files and
 artifacts. Native host tests exercise real saves, asynchronous save participants,
 source-path replacement, filesystem aliases, newer edits and discard.
 
+## v0.3 notes, CodeLens and project runtime review
+
+The independent follow-up review found no blocking regression. It identified
+a notes collector that re-rooted reads below the selected directory and a notes
+file limit larger than the harness could read; both are fixed. Selected roots
+remain pinned for bounded reads, and each file is limited to 4 MiB. New output
+files stay private until acceptance, use createFile with overwrite disabled,
+and Undo deletes them only if their accepted bytes remain unchanged. Native
+host tests also cover multi-file creation, a substituted symlink parent and
+preserving newer edits before batch Undo.
+
+Runtime profiles are machine-scoped and override only image and package paths.
+Rust retains its exact compiler and revision checks. Mathlib lemma candidates
+need confirmation from Lean’s definition provider; document-version and
+cancellation checks discard stale symbol/folding ranges. The reviewer caught
+and verified the fix for a stale-range exception during concurrent edits.
+
+Real Lean 0.0.244 extension tests on Linux ARM64 covered Mathlib and Tau Ceti
+on Lean 4.37.0-rc1, Aeneas on 4.36.0, and the dataset demos on 4.35/4.36.
+These are representative editor integrations, not a claim that every package
+or whole-project harness workflow is supported. Scripted real Docker/Beam
+runs checked StochBench and both LeetCode examples with their separate runtime
+profiles, plus a two-note translation/report workflow. No paid API was used
+for these checks.
+
 ## Trust boundaries and remaining limits
 
 - Applying source is an explicit acceptance action into a trusted Lean project.

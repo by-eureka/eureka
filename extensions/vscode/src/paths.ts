@@ -59,3 +59,20 @@ export async function readArtifact(root: string, file: string, maxBytes = 16 * 1
 export function moduleName(file: string): string {
   return relativeLeanPath(file).slice(0, -5).split('/').map(p => `«${p}»`).join('.');
 }
+/** Resolve an output beneath a trusted project, rejecting symlink parents and leaves. */
+export async function sourceTarget(root: string, file: string, allowMissing = false): Promise<string> {
+  relativeLeanPath(file);
+  const base = await fs.realpath(root); let current = base;
+  const parts = file.split('/');
+  for (let i = 0; i < parts.length; i++) {
+    current = path.join(current, parts[i]);
+    try {
+      const stat = await fs.lstat(current);
+      if (stat.isSymbolicLink() || (i < parts.length - 1 ? !stat.isDirectory() : !stat.isFile())) throw new Error('Source path is a symlink or special file.');
+    } catch (error) {
+      if (allowMissing && (error as NodeJS.ErrnoException).code === 'ENOENT') return path.join(base, file);
+      throw error;
+    }
+  }
+  return current;
+}

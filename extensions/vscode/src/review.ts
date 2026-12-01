@@ -4,7 +4,7 @@ import { CandidateSource, sourceHash } from './candidate';
 export type ReviewStatus = 'pending' | 'accepted' | 'unsaved' | 'conflict' | 'unchanged';
 export interface DiffRow { kind: 'context' | 'add' | 'remove' | 'gap'; text: string; oldLine?: number; newLine?: number; omitted?: number }
 export interface ReviewFile extends CandidateSource {
-  original: string; before: string; baseline: string; status: ReviewStatus; acceptedHere?: boolean;
+  original: string; before: string; baseline: string; status: ReviewStatus; acceptedHere?: boolean; isNew?: boolean;
   added: number; removed: number; rows: DiffRow[]; truncated: boolean;
 }
 export interface ReviewSession {

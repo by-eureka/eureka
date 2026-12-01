@@ -12,4 +12,6 @@ build-info.json
 scripts/package.cjs
 examples/**
 scripts/test-host.cjs
+scripts/test-lean-host.cjs
+scripts/prepare-demo-datasets.py
 .vscode-test/**

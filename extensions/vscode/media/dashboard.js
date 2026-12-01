@@ -36,7 +36,7 @@
   const app = $('app') || document.body.appendChild(el('div')); app.id = 'app';
   // This template is static. Runtime data is assigned with textContent below.
   app.innerHTML = `<div class="workbench">
-    <header class="session-bar"><span class="brand-mark" aria-hidden="true">ε</span><select id="sessions" aria-label="Task history"><option value="">New task</option></select><button id="new-task" class="icon-button" aria-label="New task" title="New task"></button><details class="menu"><summary aria-label="More Eureka actions" title="More actions">···</summary><div class="menu-items"><button data-command="setup">Set up runtime</button><button data-command="configureModel">Configure model</button><button data-command="prepareProject">Project proof targets</button><button data-command="openTrace">Open saved trajectory</button><button data-command="settings">Settings</button></div></details></header>
+    <header class="session-bar"><span class="brand-mark" aria-hidden="true">ε</span><select id="sessions" aria-label="Task history"><option value="">New task</option></select><button id="new-task" class="icon-button" aria-label="New task" title="New task"></button><details class="menu"><summary aria-label="More Eureka actions" title="More actions">···</summary><div class="menu-items"><button data-command="setup">Set up runtime</button><button data-command="configureModel">Configure model</button><button data-command="autoformalizeNotes">Autoformalize notes…</button><button data-command="prepareProject">Project proof targets</button><button data-command="openTrace">Open saved trajectory</button><button data-command="settings">Settings</button></div></details></header>
     <div class="task-heading"><div class="heading-copy"><h1 id="task-title">New task</h1><div id="task-meta" class="muted"></div></div><span id="run-status" class="badge"></span><button id="stop-task" class="icon-button" aria-label="Stop and save progress" title="Stop and save progress"></button></div>
     <nav class="tabs" role="tablist" aria-label="Eureka views"><button data-tab="task" role="tab" aria-controls="task-view">Task</button><button data-tab="trace" role="tab" aria-controls="trace-view">Trace <span id="trace-count"></span></button><button data-tab="changes" role="tab" aria-controls="changes-view">Changes <span id="changes-count"></span></button><button id="expand-editor" class="icon-button tab-action" aria-label="Open in editor" title="Open in editor"></button></nav>
     <div id="error-banner" class="error-banner" role="alert" hidden><span id="error-text"></span><button id="dismiss-error" class="icon-button" aria-label="Dismiss error">×</button></div>
@@ -116,7 +116,7 @@
     $('send-task').replaceChildren(icon(owned ? 'stop' : 'arrow'));
     $('send-task').setAttribute('aria-label', owned ? 'Stop and save progress' : 'Send task');
     $('send-task').disabled = ui.pending || (!owned && context.runtimeReady && context.connected && (!$('prompt').value.trim() || (!ui.continueFrom && ['file', 'selection'].includes($('scope').value) && !context.file)));
-    $('followup-row').hidden = !state?.run || owned || !(state.agents || []).some(a => a.hasCandidate);
+    $('followup-row').hidden = !state?.run || !!state.run.noteSources || owned || !(state.agents || []).some(a => a.hasCandidate);
     $('composer').classList.toggle('pending', ui.pending);
   }
   function renderSessions() {
@@ -168,6 +168,7 @@
       for (const [title, description, workflow, prompt] of [['Prove', 'Complete the proof holes', 'autoprove', 'Complete the proof holes in this file without changing the theorem statements.'], ['Explain', 'Understand a proof', 'learn', 'Explain this Lean file and its main proof ideas.'], ['Formalize', 'Turn a claim into Lean', 'formalize', 'Formalize the following mathematical claim: ']]) {
         const b = button('', () => ask(workflow, prompt), 'suggestion'); b.append(el('strong', title), el('span', description, 'muted'), el('span', '↗', 'suggestion-arrow')); suggestions.append(b);
       }
+      suggestions.append(button('Autoformalize a collection of notes…', () => send('command', { command: 'autoformalizeNotes' }), 'button secondary'));
       welcome.append(suggestions); content.append(welcome); return;
     }
     const prompt = state.run.prompt || `Run ${state.run.workflow} on ${(state.run.files || []).join(', ') || 'the saved trajectory'}.`;
@@ -175,6 +176,7 @@
     if (state.run.parentRun) user.append(button('↶ Previous task', () => send('select', { id: state.run.parentRun }), 'text-button'));
     user.append(el('span', 'You', 'message-author'), el('div', prompt, 'user-text')); content.append(user);
     const assistant = el('div', null, 'assistant-message'); assistant.append(el('div', 'ε  Eureka', 'message-author'));
+    if (state.run.noteSources) assistant.append(el('p', `${state.run.noteSources.length} source notes · ${state.run.files.length} proposed modules. Inspect the coverage report for skipped claims and unresolved proofs.`, 'muted'));
     const agents = state.agents || [], verified = agents.some(a => a.status === 'verified'), hasCandidate = agents.some(a => a.hasCandidate);
     const lead = agents.find(a => !a.parent && a.role?.toLowerCase() !== 'subagent') || agents[0];
     if (state.run.owned) {
@@ -282,7 +284,7 @@
     const accepted = review.files.filter(f => f.status === 'accepted').length, pending = review.files.filter(f => ['pending', 'unsaved'].includes(f.status)), conflicts = review.files.filter(f => f.status === 'conflict').length;
     text('review-title', accepted === review.files.length ? 'Changes accepted' : 'Review changes');
     text('review-description', accepted === review.files.length ? `${accepted} file${accepted === 1 ? '' : 's'} saved to your project.` : `${review.files.length} file${review.files.length === 1 ? '' : 's'} · ${accepted} accepted${conflicts ? ` · ${conflicts} changed in your workspace` : ''}`);
-    text('review-verdict', review.verified ? 'Verified candidate' : 'Not certified'); $('review-verdict').className = `badge ${review.verified ? 'success' : 'warning'}`;
+    text('review-verdict', state.run?.noteSources ? 'Translation proposal' : review.verified ? 'Verified candidate' : 'Not certified'); $('review-verdict').className = `badge ${review.verified ? 'success' : 'warning'}`;
     const fileList = $('review-files'); fileList.replaceChildren();
     for (const f of review.files) {
       const b = button('', () => reviewAction('reviewFile', { file: f.file }), `review-file ${review.selectedFile === f.file ? 'active' : ''}`);

@@ -98,5 +98,49 @@ async function reviewLifecycle(extensionUri: vscode.Uri, root: string) {
     await vscode.commands.executeCommand('eureka.reviewChanges'); await vscode.commands.executeCommand('eureka.discardReviewedChanges');
     assert.equal(await fs.readFile(original, 'utf8'), before, 'Discard preserves source');
     assert.equal((storage.get('runs') as { dismissed?: boolean }[])[0].dismissed, true, 'Discard is recorded in task history');
+    // New modules from notes remain absent until accepted and Undo removes only
+    // the unmodified files created by this review.
+    await deactivate();
+    const generated = 'Demo/Notes/NewModule.lean';
+    const noteRun = { id: 'notes-test', directory, root, files: [generated], newFiles: [generated], workflow: 'autoformalize', noteSources: [{ name: 'notes.md', hash: 'test', output: generated }], started: Date.now(), status: 'completed', receipts: { 'attempt-000001': candidateReceipt('reported', [{ file: generated, text: after }]) } };
+    storage.set('runs', [noteRun]); activate(context);
+    await vscode.commands.executeCommand('eureka.reviewChanges');
+    assert.equal(await fs.stat(path.join(root, generated)).catch(() => null), null, 'New module is absent during review');
+    await vscode.commands.executeCommand('eureka.applyReviewedChanges');
+    assert.equal(await fs.readFile(path.join(root, generated), 'utf8'), after, 'Accept creates and saves new module');
+    await vscode.commands.executeCommand('eureka.undoReviewedChanges');
+    assert.equal(await fs.stat(path.join(root, generated)).catch(() => null), null, 'Undo removes only the accepted new module');
+    await fs.writeFile(path.join(root, generated), '-- newly created user file\n');
+    await vscode.commands.executeCommand('eureka.applyReviewedChanges');
+    assert.equal(await fs.readFile(path.join(root, generated), 'utf8'), '-- newly created user file\n', 'A new user file cannot be overwritten by an old review');
+    // Multi-note acceptance is one workspace edit. Reject redirected parents
+    // before creating either file, then exercise creation and newer-edit Undo.
+    await deactivate();
+    const batchFiles = ['Batch/One.lean', 'Batch/Two.lean'], batchCandidate = path.join(directory, 'batch');
+    await fs.mkdir(path.join(batchCandidate, 'Batch'), { recursive: true });
+    for (const file of batchFiles) await fs.writeFile(path.join(batchCandidate, file), after);
+    await fs.writeFile(path.join(directory, 'trace.jsonl'), [
+      { event: 'attempt_start', attempt: 'attempt-000001', role: 'Lead', label: 'Notes batch' },
+      { event: 'attempt_end', attempt: 'attempt-000001', status: 'reported', candidate: batchCandidate },
+    ].map(e => JSON.stringify({ ts_ms: Date.now(), ...e })).join('\n') + '\n');
+    storage.set('runs', [{ ...noteRun, id: 'batch-test', files: batchFiles, newFiles: batchFiles, receipts: { 'attempt-000001': candidateReceipt('reported', batchFiles.map(file => ({ file, text: after }))) } }]);
+    activate(context); await vscode.commands.executeCommand('eureka.reviewChanges');
+    const outsideDir = path.join(path.dirname(root), 'outside-notes'); await fs.mkdir(outsideDir);
+    await fs.symlink(outsideDir, path.join(root, 'Batch'));
+    try {
+      await vscode.commands.executeCommand('eureka.applyReviewedChanges');
+      assert.deepEqual(await fs.readdir(outsideDir), [], 'Accept refuses a new symlink parent for the whole batch');
+    } finally { await fs.unlink(path.join(root, 'Batch')); }
+    await vscode.commands.executeCommand('eureka.applyReviewedChanges');
+    for (const file of batchFiles) assert.equal(await fs.readFile(path.join(root, file), 'utf8'), after, 'Batch acceptance creates each module');
+    const edited = await vscode.workspace.openTextDocument(path.join(root, batchFiles[1]));
+    const newerEdit = new vscode.WorkspaceEdit(); newerEdit.insert(edited.uri, edited.positionAt(edited.getText().length), '-- user edit\n');
+    await vscode.workspace.applyEdit(newerEdit); await edited.save();
+    await vscode.commands.executeCommand('eureka.undoReviewedChanges');
+    assert.equal(await fs.readFile(path.join(root, batchFiles[0]), 'utf8'), after, 'Batch Undo aborts before deleting any file when another changed');
+    assert.equal(await fs.readFile(path.join(root, batchFiles[1]), 'utf8'), after + '-- user edit\n', 'Batch Undo preserves newer source');
+    const resetBatch = new vscode.WorkspaceEdit(); resetBatch.replace(edited.uri, new vscode.Range(edited.positionAt(0), edited.positionAt(edited.getText().length)), after);
+    await vscode.workspace.applyEdit(resetBatch); await edited.save(); await vscode.commands.executeCommand('eureka.undoReviewedChanges');
+    for (const file of batchFiles) assert.equal(await fs.stat(path.join(root, file)).catch(() => null), null, 'Unmodified batch can be undone');
   } finally { await deactivate(); secretChange.dispose(); }
 }

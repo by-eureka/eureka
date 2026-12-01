@@ -60,7 +60,7 @@ export async function leanFiles(root: string): Promise<string[]> {
 }
 
 /** Capture source and build inputs only. No caches, credentials, symlinks or run artifacts. */
-export async function snapshotProject(root: string, destination: string, spec: ProjectSpec, files: string[]): Promise<void> {
+export async function snapshotProject(root: string, destination: string, spec: ProjectSpec, files: string[], generated: Record<string, string> = {}): Promise<void> {
   files = files.map(relativeLeanPath);
   if (!files.length || new Set(files).size !== files.length || files.some(f => !spec.files.includes(f))) throw new Error('Choose distinct files from the configured proof scope.');
   const challengePath = spec.verification.challenge_module.replaceAll('.', '/') + '.lean';
@@ -90,6 +90,13 @@ export async function snapshotProject(root: string, destination: string, spec: P
     }
   }
   await walk(root);
+  for (const [file, text] of Object.entries(generated)) {
+    relativeLeanPath(file);
+    if (!files.includes(file)) throw new Error('Generated source is outside the editable scope.');
+    const dest = path.join(destination, file);
+    await fs.mkdir(path.dirname(dest), { recursive: true, mode: 0o700 });
+    await fs.writeFile(dest, text, { mode: 0o600, flag: 'wx' });
+  }
   for (const file of files) {
     if (!(await exists(path.join(destination, file)))) throw new Error(`Missing source: ${file}`);
   }

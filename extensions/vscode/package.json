@@ -2,7 +2,7 @@
   "name": "eureka-lean",
   "displayName": "Eureka for Lean",
   "description": "Run local Linux Eureka Lean workflows with your model endpoint and inspect their trajectories.",
-  "version": "0.2.1",
+  "version": "0.3.0",
   "publisher": "by-eureka",
   "license": "UNLICENSED",
   "engines": {
@@ -129,6 +129,11 @@
       {
         "command": "eureka.showFindings",
         "title": "Eureka: Show Findings in Problems"
+      },
+      {
+        "command": "eureka.autoformalizeNotes",
+        "title": "Eureka: Autoformalize Notes into Lean",
+        "icon": "$(notebook)"
       }
     ],
     "menus": {
@@ -154,6 +159,11 @@
           "command": "eureka.runFolder",
           "when": "explorerResourceIsFolder && isWorkspaceTrusted",
           "group": "eureka@2"
+        },
+        {
+          "command": "eureka.autoformalizeNotes",
+          "when": "isWorkspaceTrusted && (explorerResourceIsFolder || resourceExtname == .md || resourceExtname == .txt || resourceExtname == .tex || resourceExtname == .markdown)",
+          "group": "eureka@3"
         }
       ],
       "view/title": [
@@ -256,6 +266,28 @@
             "max"
           ],
           "default": "high"
+        },
+        "eureka.projectRuntimes": {
+          "type": "object",
+          "default": {},
+          "scope": "machine",
+          "description": "Host-owned runtime overrides keyed by absolute Lake project root. Each profile supplies image and packagesPath; projects keep their exact compiler and dependency pins.",
+          "additionalProperties": {
+            "type": "object",
+            "required": [
+              "image",
+              "packagesPath"
+            ],
+            "properties": {
+              "image": {
+                "type": "string"
+              },
+              "packagesPath": {
+                "type": "string"
+              }
+            },
+            "additionalProperties": false
+          }
         }
       }
     },
@@ -340,7 +372,8 @@
     "vscode:prepublish": "npm run compile",
     "package": "node scripts/package.cjs",
     "check-package": "vsce ls",
-    "test:host": "npm run compile && node scripts/test-host.cjs"
+    "test:host": "npm run compile && node scripts/test-host.cjs",
+    "test:lean-host": "npm run compile && node scripts/test-lean-host.cjs"
   },
   "devDependencies": {
     "@types/jsdom": "^30.0.0",

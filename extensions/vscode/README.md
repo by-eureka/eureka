@@ -15,15 +15,15 @@ Preview packages are built under the `by-eureka/eureka` GitHub repository.
 Open the pull request's **tests → vscode** workflow job and download the
 `eureka-vscode-linux-<commit>` artifact. It contains:
 
-- `eureka-lean-0.2.1-linux-x64.vsix` for ordinary Intel/AMD Linux machines.
-- `eureka-lean-0.2.1-linux-arm64.vsix` for ARM64 Linux machines, including GB10.
+- `eureka-lean-0.3.0-linux-x64.vsix` for ordinary Intel/AMD Linux machines.
+- `eureka-lean-0.3.0-linux-arm64.vsix` for ARM64 Linux machines, including GB10.
 - `SHA256SUMS` and `build-info.json` identifying the source commit and package hashes.
 
 Extract the artifact and check it on the Linux machine:
 
 ```sh
 sha256sum --check SHA256SUMS
-code --install-extension eureka-lean-0.2.1-linux-arm64.vsix
+code --install-extension eureka-lean-0.3.0-linux-arm64.vsix
 ```
 
 Use the `linux-x64` filename for an x64 machine. The VS Code GUI equivalent is
@@ -57,14 +57,14 @@ See [security review and remaining limits](SECURITY_REVIEW.md).
 
 ## Runtime setup
 
-v0.2 runs **locally on Linux**, with Ubuntu 24.04 as the automatic system-install
+The preview runs **locally on Linux**, with Ubuntu 24.04 as the automatic system-install
 target. Install the extension in VS Code on your Linux machine. The project,
 harness, Docker containers, model API requests and verification all run on that
 same machine. In a Remote SSH window, that machine is the SSH host. There is no separate execution-host service to configure.
 
 Running requires Docker, Rust-built Eureka,
 elan with the project's toolchain installed, Bubblewrap, and a working systemd
-user session. macOS and Windows execution are outside the v0.2 scope.
+user session. macOS and Windows execution are outside the preview scope.
 
 Run **Eureka: Set Up Local Runtime**, also available in the dashboard and the
 extension's Getting Started walkthrough. The managed setup:
@@ -107,7 +107,34 @@ its `lean-beam` submodule. Set these VS Code user settings:
 }
 ```
 
-Run **Eureka: Check Runtime Setup**. This checks installation paths, Docker,
+For projects with different dependencies or compilers, add host-owned profiles
+keyed by the absolute project folder in **Remote Settings (JSON)**:
+
+```json
+{
+  "eureka.projectRuntimes": {
+    "/home/me/math-project": {
+      "image": "eureka-lean:mathlib-435",
+      "packagesPath": "/home/me/runtimes/mathlib-435/packages"
+    },
+    "/home/me/rust-proofs": {
+      "image": "eureka-lean:aeneas-436",
+      "packagesPath": "/home/me/runtimes/aeneas-436/packages"
+    }
+  }
+}
+```
+
+Each image must contain a Beam build compatible with its Lean compiler. The
+Rust controller receives the selected image and prepared dependencies per run;
+each attempt gets a separate container. Global defaults apply when the exact
+project path has no profile. Use the path under which you open the project;
+symlink aliases need their own entry. Profiles never change an active run.
+The bundled installer prepares only its pinned Mathlib runtime; arbitrary
+project-specific runtime builds are not automated yet.
+
+Run **Eureka: Check Runtime Setup** from a Lean file. This checks the selected
+project’s required package directories, installation paths, Docker,
 the selected image, elan, Bubblewrap and the systemd user session. The harness
 then checks the **exact compiler identity and package git revisions** before a
 model request. It pins the image to its immutable ID for each run.
@@ -178,7 +205,10 @@ The model button opens endpoint configuration; setup is available from the menu.
 Native entry points also include:
 
 - **CodeLens** above declarations: Prove, Explain, and Refactor. These use the
-  Lean extension's document symbols, so they appear when that provider is ready.
+  Lean extension's document symbols. Mathlib `lemma` macros omitted from those
+  symbols are confirmed through Lean’s definition provider and bounded with its
+  folding ranges. Actions appear after Lean has processed the declaration.
+  Enable **Editor: Code Lens** if they are hidden.
 - **Code Actions** for Lean selections and lines, plus editor context actions.
 - **Explorer** actions on selected Lean files or a folder of configured files.
 - **Command Palette** actions for the current file, a selection, files, or project.
@@ -199,6 +229,31 @@ to negate. Informalization is not currently a named harness workflow; use a
 Only the selected files are editable; every configured obligation remains in
 scope for verification. A run narrowed to one file can therefore fail verification
 if other required proofs still have holes. Use the project scope for those tasks.
+
+## Autoformalize notes
+
+With a destination Lean project open, run **Eureka: Autoformalize Notes into
+Lean**, or select notes in Explorer and use its context action. Choose Markdown
+(`.md`, `.markdown`), plain text (`.txt`), LaTeX (`.tex`), or a folder containing
+them. The preview accepts up to 128 UTF-8 files, 4 MiB per file and 64 MiB total.
+PDF and TeX execution are not supported.
+
+Choose a new output folder under a declared Lean library and enter any priorities
+or conventions. Each note gets a proposed Lean module. The agent receives the
+selected text in a private snapshot, with a manifest mapping inputs to outputs;
+it is asked to report coverage, assumptions and remaining proof holes. Your
+notes and workspace remain unchanged until **Accept & save** creates the modules.
+Review translations as mathematical proposals: Lean type checking does not
+establish that the translation faithfully captures the notes. These runs are
+report workflows, not independently certified proofs.
+
+Review or discard each file, or **Accept all & save**. Undo removes newly created
+modules only while their accepted contents remain unchanged. Existing files are
+never overwritten as new note outputs. After accepting, configure proof targets
+in the new modules to start a proof workflow.
+
+[Dataset playground instructions](examples/datasets.md) cover StochBench, the
+LeetCode/Aeneas examples, notes inputs and their different runtime requirements.
 
 ## Follow and review a run
 
@@ -308,3 +363,25 @@ source-path replacement and protection of newer edits. It seeds history with an
 in-memory ExtensionContext and uses real VS Code APIs for editor and save
 operations. The lower-level `test/host.ts` also accepts `EUREKA_SMOKE_WORKSPACE`
 and `EUREKA_SMOKE_RESULT` when invoked directly by `--extensionTestsPath`.
+
+For a real Lean integration check, set `EUREKA_LEAN_PROJECT` to a prepared Lake
+project, `EUREKA_LEAN_EXTENSION` to an installed `leanprover.lean4` directory,
+and `EUREKA_LEAN_FIXTURE` to a JSON file, then run `npm run test:lean-host`
+(under `xvfb-run -a` on headless Linux). Example fixture:
+
+```json
+{
+  "label": "mathlib",
+  "file": "/home/me/mathlib/Mathlib/Data/Nat/Basic.lean",
+  "declarations": ["div_right_comm"],
+  "lemmas": ["succ_injective", "leRecOn_injective"]
+}
+```
+
+This uses an isolated VS Code profile with the actual Lean extension, checks
+CodeLens/Code Actions and compiler diagnostics, and retains a JSON report.
+The pure/native mock-provider tests remain fast CI checks. `test/package-runtime.cjs`
+checks an existing configured project in the real Docker/Beam runtime;
+`test/notes-runtime.cjs` checks notes capture, multi-file output and reporting.
+Both use a scripted loopback endpoint, leave original sources untouched, and
+make no paid API calls.
