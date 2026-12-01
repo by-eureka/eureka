@@ -8,7 +8,7 @@
 #   DEEPSEEK_API_KEY       prompted for if neither it nor OPENAI_API_KEY is set
 #   API_KEY_FILE           read the API key from this file instead
 #   NO_BEARER_AUTH=true    skip the provider bearer key (also accepts --no-bearer-auth)
-#   MAX_TURNS              default 200
+#   MAX_TURNS              default 200; 0 means unlimited
 #   MAX_OUTPUT_TOKENS      default 200000, reasoning included; input plus output
 #                          must fit the server's context window
 #   IMAGE                  sandbox image (default: BEAM_IMAGE, eureka-lean:dev)

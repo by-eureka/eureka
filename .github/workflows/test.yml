@@ -6,6 +6,34 @@ on:
 permissions:
   contents: read
 jobs:
+  vscode:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: extensions/vscode/package-lock.json
+      - run: npm ci
+        working-directory: extensions/vscode
+      - run: npm test
+        working-directory: extensions/vscode
+      - name: Check native VS Code interactions
+        run: xvfb-run -a npm run test:host
+        working-directory: extensions/vscode
+      - run: npm run package
+        working-directory: extensions/vscode
+      - name: Upload Linux extension preview
+        uses: actions/upload-artifact@v4
+        with:
+          name: eureka-vscode-linux-${{ github.sha }}
+          path: |
+            extensions/vscode/*-linux-*.vsix
+            extensions/vscode/SHA256SUMS
+            extensions/vscode/build-info.json
+          if-no-files-found: error
+          retention-days: 30
   regression:
     runs-on: ubuntu-24.04
     steps:
@@ -94,7 +122,7 @@ jobs:
             Lifecycle.test_formalization_across_an_import Lifecycle.test_review_detects_source_changes_before_reporting
   checks:
     if: always()
-    needs: [regression, native-beam, nix]
+    needs: [regression, native-beam, nix, vscode]
     runs-on: ubuntu-24.04
     steps:
       - name: Require every test job to pass
@@ -102,4 +130,5 @@ jobs:
           REGRESSION: ${{ needs.regression.result }}
           NIX: ${{ needs.nix.result }}
           NATIVE_BEAM: ${{ needs.native-beam.result }}
-        run: test "$REGRESSION" = success && test "$NATIVE_BEAM" = success && test "$NIX" = success
+          VSCODE: ${{ needs.vscode.result }}
+        run: test "$REGRESSION" = success && test "$NATIVE_BEAM" = success && test "$NIX" = success && test "$VSCODE" = success

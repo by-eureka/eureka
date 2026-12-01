@@ -1,0 +1,4 @@
+name = "eureka_local_demo"
+
+[[lean_lib]]
+name = "Demo"

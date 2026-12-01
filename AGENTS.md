@@ -13,3 +13,5 @@
   `dev`. Do not bypass branch protection or enable auto-merge.
 - Write issues, commit messages, PR descriptions and project updates in my voice.
   Do not add assistant attribution. Keep credentials out of commits and logs.
+- Keep the unreleased VS Code extension at `0.1.0`. Identify preview builds by
+  commit and checksum; do not bump its version for development iterations.

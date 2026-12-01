@@ -1,0 +1,10 @@
+{
+  "proof_files": ["Demo.lean"],
+  "verification": {
+    "challenge_module": "EurekaVSCode.Challenge",
+    "solution_module": "EurekaVSCode.Solution",
+    "theorem_names": ["Demo.add_comm_nat", "Demo.two_mul_eq"],
+    "definition_names": [],
+    "permitted_axioms": ["propext", "Quot.sound", "Classical.choice"]
+  }
+}

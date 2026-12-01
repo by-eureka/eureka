@@ -596,7 +596,7 @@ class Lifecycle(unittest.TestCase):
 
     def test_long_lived_agent_compacts_twenty_times_and_does_not_give_up(self):
         # Real HTTP, filesystem snapshots, sandbox and final Lake verifier check.
-        # Summaries do not reset the lifetime turn budget, file or tool state.
+        # Unlimited turns retain file/tool state across repeated compactions.
         normal, summaries, overflow = 0, 0, False
         original = None
         def respond(body):
@@ -607,6 +607,8 @@ class Lifecycle(unittest.TestCase):
                 if summaries > 1:
                     self.assertIn(f'handoff-{summaries - 1}', json.dumps(body['input']))
                 return [message(f'handoff-{summaries}: the saved file contains the proof.')]
+            self.assertEqual(body['max_output_tokens'], 300000)
+            self.assertEqual(body['reasoning']['effort'], 'max')
             if overflow:
                 overflow = False
                 return context_error()
@@ -626,8 +628,10 @@ class Lifecycle(unittest.TestCase):
                 return [call('submit', {'note': 'complete after twenty compactions'})]
             return [message('I need to continue working.')]
         self.server.respond = respond
-        self.args[self.args.index('--max-turns') + 1] = '2001'
-        result = self.run_harness('--dont-give-up')
+        index = self.args.index('--max-turns')
+        del self.args[index:index + 2]
+        result = self.run_harness('--unlimited-turns', '--dont-give-up',
+                                  '--max-output-tokens', '300000', '--effort', 'max')
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual((normal, summaries), (2001, 20))
         row, = self.records()
@@ -708,6 +712,9 @@ class Lifecycle(unittest.TestCase):
         self.assertIn('logprobs requested', row['detail'])
 
     def test_stopping_during_compaction_saves_the_current_proof(self):
+        index = self.args.index('--max-turns')
+        del self.args[index:index + 2]
+        self.args.append('--unlimited-turns')
         waiting, release = threading.Event(), threading.Event()
         normal = 0
         def respond(body):

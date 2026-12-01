@@ -1,0 +1,426 @@
+{
+  "name": "eureka-lean",
+  "displayName": "Eureka for Lean",
+  "description": "Run local Linux Eureka Lean workflows with your model endpoint and inspect their trajectories.",
+  "version": "0.1.0",
+  "publisher": "by-eureka",
+  "license": "UNLICENSED",
+  "engines": {
+    "vscode": "^1.95.0"
+  },
+  "categories": [
+    "Programming Languages",
+    "Other"
+  ],
+  "keywords": [
+    "lean",
+    "lean4",
+    "proof",
+    "eureka"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/by-eureka/eureka.git",
+    "directory": "extensions/vscode"
+  },
+  "main": "./dist/src/extension.js",
+  "extensionKind": [
+    "workspace"
+  ],
+  "activationEvents": [
+    "onLanguage:lean4",
+    "onLanguage:lean"
+  ],
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": "limited",
+      "description": "Trajectory viewing is available. Running the harness and applying candidates require a trusted workspace."
+    },
+    "virtualWorkspaces": false
+  },
+  "contributes": {
+    "commands": [
+      {
+        "command": "eureka.openAssistant",
+        "title": "Eureka: Open Assistant",
+        "icon": "$(comment-discussion)"
+      },
+      {
+        "command": "eureka.openHome",
+        "title": "Eureka: Open Home",
+        "icon": "$(home)"
+      },
+      {
+        "command": "eureka.openProofFile",
+        "title": "Eureka: Open Configured Proof File",
+        "icon": "$(go-to-file)"
+      },
+      {
+        "command": "eureka.newTask",
+        "title": "Eureka: New Task",
+        "icon": "$(add)"
+      },
+      {
+        "command": "eureka.browseRuns",
+        "title": "Eureka: Browse Runs",
+        "icon": "$(history)"
+      },
+      {
+        "command": "eureka.switchRun",
+        "title": "Eureka: Switch Run"
+      },
+      {
+        "command": "eureka.deleteRuns",
+        "title": "Eureka: Delete Saved Runs"
+      },
+      {
+        "command": "eureka.reviewChanges",
+        "title": "Eureka: Review Changes",
+        "icon": "$(diff)"
+      },
+      {
+        "command": "eureka.openFullComparison",
+        "title": "Eureka: Open Full Read-Only Comparison"
+      },
+      {
+        "command": "eureka.applyReviewedChanges",
+        "title": "Eureka: Accept Reviewed Changes and Save",
+        "shortTitle": "Accept & save",
+        "icon": "$(check)"
+      },
+      {
+        "command": "eureka.undoReviewedChanges",
+        "title": "Eureka: Undo Accepted Changes",
+        "icon": "$(discard)"
+      },
+      {
+        "command": "eureka.discardReviewedChanges",
+        "title": "Eureka: Discard Reviewed Changes"
+      },
+      {
+        "command": "eureka.setup",
+        "title": "Eureka: Set Up Local Runtime"
+      },
+      {
+        "command": "eureka.runFile",
+        "title": "Eureka: Run Workflow on Current File"
+      },
+      {
+        "command": "eureka.runSelection",
+        "title": "Eureka: Ask about Selection"
+      },
+      {
+        "command": "eureka.runFiles",
+        "title": "Eureka: Run Workflow on Selected Files"
+      },
+      {
+        "command": "eureka.runProject",
+        "title": "Eureka: Run Workflow on Project"
+      },
+      {
+        "command": "eureka.prepareProject",
+        "title": "Eureka: Configure Project Proof Targets"
+      },
+      {
+        "command": "eureka.configureModel",
+        "title": "Eureka: Configure Model and API Key"
+      },
+      {
+        "command": "eureka.clearKey",
+        "title": "Eureka: Remove Saved API Key"
+      },
+      {
+        "command": "eureka.openDashboard",
+        "title": "Eureka: Show Runs and Trajectory"
+      },
+      {
+        "command": "eureka.openTrace",
+        "title": "Eureka: Open JSONL Trajectory"
+      },
+      {
+        "command": "eureka.stop",
+        "title": "Eureka: Stop Run and Save Candidate"
+      },
+      {
+        "command": "eureka.checkSetup",
+        "title": "Eureka: Check Runtime Setup"
+      },
+      {
+        "command": "eureka.runFolder",
+        "title": "Eureka: Run Workflow on Folder"
+      },
+      {
+        "command": "eureka.showFindings",
+        "title": "Eureka: Show Findings in Problems"
+      },
+      {
+        "command": "eureka.autoformalizeNotes",
+        "title": "Eureka: Autoformalize Notes into Lean",
+        "icon": "$(notebook)"
+      }
+    ],
+    "menus": {
+      "editor/context": [
+        {
+          "command": "eureka.runSelection",
+          "when": "resourceExtname == .lean && editorHasSelection && isWorkspaceTrusted",
+          "group": "eureka@1"
+        },
+        {
+          "command": "eureka.runFile",
+          "when": "resourceExtname == .lean && isWorkspaceTrusted",
+          "group": "eureka@2"
+        }
+      ],
+      "explorer/context": [
+        {
+          "command": "eureka.runFiles",
+          "when": "resourceExtname == .lean && isWorkspaceTrusted",
+          "group": "eureka@1"
+        },
+        {
+          "command": "eureka.runFolder",
+          "when": "explorerResourceIsFolder && isWorkspaceTrusted",
+          "group": "eureka@2"
+        },
+        {
+          "command": "eureka.autoformalizeNotes",
+          "when": "isWorkspaceTrusted && (explorerResourceIsFolder || resourceExtname == .md || resourceExtname == .txt || resourceExtname == .tex || resourceExtname == .markdown)",
+          "group": "eureka@3"
+        }
+      ],
+      "view/title": [
+        {
+          "command": "eureka.openHome",
+          "when": "view == eureka.assistant",
+          "group": "navigation@0"
+        },
+        {
+          "command": "eureka.newTask",
+          "when": "view == eureka.assistant",
+          "group": "navigation@1"
+        },
+        {
+          "command": "eureka.browseRuns",
+          "when": "view == eureka.assistant",
+          "group": "navigation@2"
+        },
+        {
+          "command": "eureka.openDashboard",
+          "when": "view == eureka.assistant",
+          "group": "navigation@3"
+        }
+      ],
+      "editor/title": [
+        {
+          "command": "eureka.applyReviewedChanges",
+          "when": "eureka.reviewReady && (activeWebviewPanelId == 'eureka.trajectory' || resourceScheme == eureka-record)",
+          "group": "navigation@1"
+        }
+      ]
+    },
+    "configuration": {
+      "title": "Eureka",
+      "properties": {
+        "eureka.harnessPath": {
+          "type": "string",
+          "default": "",
+          "scope": "machine",
+          "description": "Absolute path to a separate Eureka dev checkout, built with its submodules."
+        },
+        "eureka.packagesPath": {
+          "type": "string",
+          "default": "",
+          "scope": "machine",
+          "description": "Prepared dependencies matching the project. Defaults to lean-packages-dev in the harness checkout."
+        },
+        "eureka.image": {
+          "type": "string",
+          "default": "eureka-lean:dev",
+          "scope": "machine",
+          "description": "Docker image matching this project's exact Lean compiler."
+        },
+        "eureka.baseUrl": {
+          "type": "string",
+          "default": "https://api.deepseek.com",
+          "scope": "machine",
+          "description": "Model API base. Eureka appends /responses. Native Messages and Chat Completions APIs need a gateway."
+        },
+        "eureka.model": {
+          "type": "string",
+          "default": "deepseek-flash",
+          "scope": "machine",
+          "description": "Model identifier served by the endpoint."
+        },
+        "eureka.noBearerAuth": {
+          "type": "boolean",
+          "default": false,
+          "scope": "machine",
+          "description": "Use an unauthenticated endpoint. API keys are otherwise stored in SecretStorage."
+        },
+        "eureka.logprobs": {
+          "type": "boolean",
+          "default": true,
+          "scope": "machine",
+          "description": "Require output token logprobs. Disable explicitly for providers that omit them."
+        },
+        "eureka.maxTurns": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991,
+          "default": 200,
+          "description": "Maximum model turns per agent. Set 0 for unlimited turns, until completion, Stop, or an error. Compactions have no count limit."
+        },
+        "eureka.maxOutputTokens": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 4294967295,
+          "default": 32768,
+          "description": "Output token allowance per model response, including reasoning. Provider limits still apply; this is not a cumulative run budget."
+        },
+        "eureka.agents": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 8,
+          "default": 1
+        },
+        "eureka.memoryMiB": {
+          "type": "integer",
+          "minimum": 512,
+          "default": 12288
+        },
+        "eureka.cpus": {
+          "type": "number",
+          "minimum": 0.1,
+          "default": 2
+        },
+        "eureka.effort": {
+          "type": "string",
+          "enum": [
+            "low",
+            "high",
+            "max"
+          ],
+          "default": "high"
+        },
+        "eureka.projectRuntimes": {
+          "type": "object",
+          "default": {},
+          "scope": "machine",
+          "description": "Host-owned runtime overrides keyed by absolute Lake project root. Each profile supplies image and packagesPath; projects keep their exact compiler and dependency pins.",
+          "additionalProperties": {
+            "type": "object",
+            "required": [
+              "image",
+              "packagesPath"
+            ],
+            "properties": {
+              "image": {
+                "type": "string"
+              },
+              "packagesPath": {
+                "type": "string"
+              }
+            },
+            "additionalProperties": false
+          }
+        }
+      }
+    },
+    "walkthroughs": [
+      {
+        "id": "eureka.getStarted",
+        "title": "Set up Eureka for Lean",
+        "description": "Prepare the runtime, choose your model, and run a workflow.",
+        "steps": [
+          {
+            "id": "runtime",
+            "title": "Set up the runtime",
+            "description": "[Set up or check the local runtime](command:eureka.setup)",
+            "completionEvents": [
+              "onCommand:eureka.checkSetup"
+            ]
+          },
+          {
+            "id": "model",
+            "title": "Choose your model and API key",
+            "description": "[Configure a Responses-compatible model endpoint](command:eureka.configureModel)",
+            "completionEvents": [
+              "onCommand:eureka.configureModel"
+            ]
+          },
+          {
+            "id": "targets",
+            "title": "Choose the project\u2019s proof targets",
+            "description": "[Configure proof files and required declarations](command:eureka.prepareProject)",
+            "completionEvents": [
+              "onCommand:eureka.prepareProject"
+            ]
+          },
+          {
+            "id": "run",
+            "title": "Run a Lean workflow",
+            "description": "[Choose a workflow for the current Lean file](command:eureka.runFile)",
+            "completionEvents": [
+              "onCommand:eureka.runFile"
+            ]
+          }
+        ]
+      }
+    ],
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "eureka",
+          "title": "Eureka",
+          "icon": "media/eureka.svg"
+        }
+      ]
+    },
+    "views": {
+      "eureka": [
+        {
+          "type": "webview",
+          "id": "eureka.assistant",
+          "name": "Eureka",
+          "contextualTitle": "Eureka \u00b7 Lean assistant"
+        }
+      ]
+    },
+    "keybindings": [
+      {
+        "command": "eureka.openAssistant",
+        "key": "ctrl+alt+e",
+        "mac": "cmd+alt+e"
+      },
+      {
+        "command": "eureka.runSelection",
+        "key": "ctrl+alt+enter",
+        "mac": "cmd+alt+enter",
+        "when": "resourceExtname == .lean && editorHasSelection && isWorkspaceTrusted"
+      }
+    ]
+  },
+  "scripts": {
+    "compile": "tsc -p .",
+    "watch": "tsc -p . --watch",
+    "test": "npm run compile && node --test dist/test/*.test.js",
+    "vscode:prepublish": "npm run compile",
+    "package": "node scripts/package.cjs",
+    "check-package": "vsce ls",
+    "test:host": "npm run compile && node scripts/test-host.cjs",
+    "test:lean-host": "npm run compile && node scripts/test-lean-host.cjs"
+  },
+  "devDependencies": {
+    "@types/jsdom": "^30.0.0",
+    "@types/node": "^22.0.0",
+    "@types/vscode": "~1.95.0",
+    "@vscode/test-electron": "^3.1.0",
+    "@vscode/vsce": "^3.0.0",
+    "jsdom": "^29.1.1",
+    "typescript": "^5.7.0"
+  },
+  "dependencies": {
+    "diff": "^9.0.0"
+  }
+}

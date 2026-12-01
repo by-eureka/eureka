@@ -52,7 +52,11 @@ It defaults to `attempt-000001`; pass another attempt ID as the third argument t
 
 Full contexts compact automatically. The prover writes a handoff and continues with the same files and tools.
 Each compaction saves its history, proof snapshot and summary under the attempt directory. Original instructions and verification stay fixed.
-`--dont-give-up` continues text-only replies. Use `MAX_TURNS=10000 scripts/run.sh ...` for longer runs. Compactions do not reset that limit or have a count limit.
+`--dont-give-up` continues text-only replies. Use `MAX_TURNS=0 scripts/run.sh ...`
+or the CLI's `--unlimited-turns` for no turn limit. Runs continue until completion,
+cancellation or error. Compactions have no count limit and do not reset a finite
+turn limit. `--max-output-tokens 300000 --effort max` allows up to 300,000 output
+tokens per model turn, including reasoning, when supported by the provider.
 
 ## Setup
 
@@ -67,6 +71,15 @@ cargo build --locked --manifest-path harness/Cargo.toml
 ```
 
 ## Lean workflows
+
+An installable VS Code preview is in [`extensions/vscode`](extensions/vscode/README.md).
+It runs file or project workflows through a separate local dev harness, stores
+model keys in VS Code SecretStorage, and displays live JSONL trajectories using
+logic from `eureka-web`. The first version runs locally on Linux: install it in
+VS Code on the same machine as the project, harness and Docker runtime. A guided
+installer can prepare the pinned dev runtime, with optional Ubuntu 24.04
+system-package setup. The image and packages must match the project's existing
+toolchain. macOS and Windows execution are outside the Linux preview scope.
 
 Ordinary runs use `autoprove`. Select another workflow with `--workflow` and describe the task with `--prompt`. The controller supplies the selected guide to both Docker and Tapis attempts. Agents can call `read_guide` for other workflows, specialist guidance, or a reference from the installed Beam skill.
 
