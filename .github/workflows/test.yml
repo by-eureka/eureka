@@ -22,7 +22,7 @@ jobs:
       - name: Check native VS Code interactions
         run: xvfb-run -a npm run test:host
         working-directory: extensions/vscode
-      - run: npm run package
+      - run: npm run package -- linux
         working-directory: extensions/vscode
       - name: Upload Linux extension preview
         uses: actions/upload-artifact@v4
@@ -30,6 +30,31 @@ jobs:
           name: eureka-vscode-linux-${{ github.sha }}
           path: |
             extensions/vscode/*-linux-*.vsix
+            extensions/vscode/SHA256SUMS
+            extensions/vscode/build-info.json
+          if-no-files-found: error
+          retention-days: 30
+  vscode-macos:
+    runs-on: macos-15
+    defaults:
+      run:
+        working-directory: extensions/vscode
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: extensions/vscode/package-lock.json
+      - run: npm ci
+      - run: npm test
+      - run: npm run test:host
+      - run: npm run package -- darwin
+      - uses: actions/upload-artifact@v4
+        with:
+          name: eureka-vscode-darwin-${{ github.sha }}
+          path: |
+            extensions/vscode/*-darwin-*.vsix
             extensions/vscode/SHA256SUMS
             extensions/vscode/build-info.json
           if-no-files-found: error
@@ -122,7 +147,7 @@ jobs:
             Lifecycle.test_formalization_across_an_import Lifecycle.test_review_detects_source_changes_before_reporting
   checks:
     if: always()
-    needs: [regression, native-beam, nix, vscode]
+    needs: [regression, native-beam, nix, vscode, vscode-macos]
     runs-on: ubuntu-24.04
     steps:
       - name: Require every test job to pass
@@ -130,5 +155,6 @@ jobs:
           REGRESSION: ${{ needs.regression.result }}
           NIX: ${{ needs.nix.result }}
           NATIVE_BEAM: ${{ needs.native-beam.result }}
+          MACOS: ${{ needs.vscode-macos.result }}
           VSCODE: ${{ needs.vscode.result }}
-        run: test "$REGRESSION" = success && test "$NATIVE_BEAM" = success && test "$NIX" = success && test "$VSCODE" = success
+        run: test "$REGRESSION" = success && test "$NATIVE_BEAM" = success && test "$NIX" = success && test "$VSCODE" = success && test "$MACOS" = success

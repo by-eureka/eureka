@@ -1,7 +1,7 @@
 {
   "name": "eureka-lean",
   "displayName": "Eureka for Lean",
-  "description": "Run local Linux Eureka Lean workflows with your model endpoint and inspect their trajectories.",
+  "description": "Run local Eureka Lean workflows on macOS and Linux with your model endpoint and inspect their trajectories.",
   "version": "0.1.0",
   "publisher": "by-eureka",
   "license": "UNLICENSED",

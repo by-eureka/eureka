@@ -140,3 +140,15 @@ The installed production dependency audit reports no known advisories. The dev
 packaging tools currently report three moderate transitive glob/minimatch
 advisories; `npm audit fix` does not resolve them within the current dependency
 constraints. Those development dependencies are excluded from the VSIX.
+
+## Local macOS execution
+
+The Darwin extension opens workspace files on the Mac. Reads use Darwin's
+`O_NOFOLLOW_ANY` flag to reject symlinks in all path components at open time.
+The extension captures a run snapshot and shares its run storage with a
+dedicated Lima VM. The guest OS and its Docker administrator are trusted with
+all shared run data and credentials for active runs. Docker attempts and the
+independent Linux verifier retain their existing isolation inside the VM.
+The SSH supervisor receives a single JSON command over stdin, starts the
+controller with literal argument boundaries and requests graceful cancellation
+on EOF. It retains the connection until the controller exits.

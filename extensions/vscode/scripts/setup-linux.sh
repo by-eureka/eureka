@@ -3,7 +3,7 @@
 # The VS Code task supplies controller-owned paths and the bundled revision lock.
 set -euo pipefail
 umask 077
-install_root= revision= rust_toolchain= lean_toolchain= image= allow_system=false
+install_root= revision= rust_toolchain= lean_toolchain= image= allow_system=false core=false
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --root) install_root=$2; shift 2 ;;
@@ -11,11 +11,12 @@ while [ "$#" -gt 0 ]; do
     --rust) rust_toolchain=$2; shift 2 ;;
     --lean) lean_toolchain=$2; shift 2 ;;
     --image) image=$2; shift 2 ;;
+    --core) core=true; shift ;;
     --allow-system) allow_system=true; shift ;;
     *) echo "Unknown setup argument: $1" >&2; exit 1 ;;
   esac
 done
-[[ "$install_root" = /* && "$revision" =~ ^[0-9a-f]{40}$ && "$rust_toolchain" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && "$lean_toolchain" =~ ^leanprover/lean4:v4\.[0-9]+\.[0-9]+(-rc[0-9]+)?$ && "$image" = "eureka-vscode:${revision:0:12}" ]] || { echo 'Invalid managed runtime arguments.' >&2; exit 1; }
+[[ "$install_root" = /* && "$revision" =~ ^[0-9a-f]{40}$ && "$rust_toolchain" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && "$lean_toolchain" =~ ^leanprover/lean4:v4\.[0-9]+\.[0-9]+(-rc[0-9]+)?$ && ( "$image" = "eureka-vscode:${revision:0:12}" && "$core" = false || "$image" = "eureka-vscode:${revision:0:12}-core" && "$core" = true ) ]] || { echo 'Invalid managed runtime arguments.' >&2; exit 1; }
 [ "$(uname -s)" = Linux ] || { echo 'Run VS Code and this installer directly on your Linux machine.' >&2; exit 1; }
 [ "$(id -u)" != 0 ] || { echo 'Run setup as your normal user. Only package and permission steps use sudo.' >&2; exit 1; }
 export PATH="${ELAN_HOME:-$HOME/.elan}/bin:${CARGO_HOME:-$HOME/.cargo}/bin:$HOME/.local/bin:$PATH"
@@ -141,6 +142,22 @@ RUSTUP_TOOLCHAIN="$rust_toolchain" bash "$source_dir/scripts/build.sh"
 stage 'Preparing the matching Docker image and dependency snapshot'
 if [ -d "$install_root/packages" ]; then
   docker image inspect "$image" >/dev/null || fail 'Prepared packages exist but their image is missing. Preserve this installation and choose a new runtime directory.'
+elif [ "$core" = true ]; then
+  # Use the installed SDK once as the build context. Beam builds inside the image.
+  sdk=$(dirname "$(dirname "$(ELAN_TOOLCHAIN="$lean_toolchain" elan which lean)")")
+  git clone --quiet --no-hardlinks "$source_dir/lean-beam" "$setup_tmp/beam"
+  git -C "$setup_tmp/beam" checkout --quiet --detach "$(git -C "$source_dir/lean-beam" rev-parse HEAD)"
+  docker build --build-context "beam=$setup_tmp/beam" -t "$image" -f - "$sdk" <<'DOCKERFILE'
+FROM ubuntu:24.04
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    git cmake make gcc libc6-dev libgmp-dev libuv1t64 python3 ripgrep procps tzdata && rm -rf /var/lib/apt/lists/*
+COPY . /opt/lean/
+COPY --from=beam . /opt/beam-source/
+RUN cmake -DLEAN_PREFIX=/opt/lean -P /opt/beam-source/scripts/build-toolchain.cmake && \
+    cmake -DLEAN_PREFIX=/opt/lean -DPREFIX=/opt/lean -P /opt/beam-source/scripts/install-toolchain.cmake && \
+    mkdir -p /opt/elan/toolchains && ln -s /opt/lean "/opt/elan/toolchains/leanprover--lean4---v$(/opt/lean/bin/lean --version | sed -E 's/.*version ([^, ]+).*/\1/')"
+DOCKERFILE
+  mkdir "$install_root/packages"
 else
   IMAGE="$image" PACKAGES="$install_root/packages" bash "$source_dir/scripts/setup-runtime.sh"
 fi
