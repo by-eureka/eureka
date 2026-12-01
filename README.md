@@ -52,7 +52,11 @@ It defaults to `attempt-000001`; pass another attempt ID as the third argument t
 
 Full contexts compact automatically. The prover writes a handoff and continues with the same files and tools.
 Each compaction saves its history, proof snapshot and summary under the attempt directory. Original instructions and verification stay fixed.
-`--dont-give-up` continues text-only replies. Use `MAX_TURNS=10000 scripts/run.sh ...` for longer runs. Compactions do not reset that limit or have a count limit.
+`--dont-give-up` continues text-only replies. Use `MAX_TURNS=0 scripts/run.sh ...`
+or the CLI's `--unlimited-turns` for no turn limit. Runs continue until completion,
+cancellation or error. Compactions have no count limit and do not reset a finite
+turn limit. `--max-output-tokens 300000 --effort max` allows up to 300,000 output
+tokens per model turn, including reasoning, when supported by the provider.
 
 ## Setup
 
