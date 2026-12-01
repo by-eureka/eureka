@@ -17,6 +17,6 @@ export function compatibleProject(lock: RuntimeLock, toolchain: string, manifest
 export function setupPlatform(platform: NodeJS.Platform) {
   return {
     supported: platform === 'linux',
-    title: platform === 'linux' ? 'Local Linux runtime' : 'Eureka v0.1 requires VS Code running on Linux. Install the extension on your Linux machine; the harness and Docker run there locally.',
+    title: platform === 'linux' ? 'Local Linux runtime' : 'Eureka requires VS Code running on Linux. Install the extension on your Linux machine; the harness and Docker run there locally.',
   };
 }

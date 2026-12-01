@@ -75,7 +75,7 @@ logic from `eureka-web`. The first version runs locally on Linux: install it in
 VS Code on the same machine as the project, harness and Docker runtime. A guided
 installer can prepare the pinned dev runtime, with optional Ubuntu 24.04
 system-package setup. The image and packages must match the project's existing
-toolchain. macOS and Windows execution are outside the v0.1 scope.
+toolchain. macOS and Windows execution are outside the Linux preview scope.
 
 Ordinary runs use `autoprove`. Select another workflow with `--workflow` and describe the task with `--prompt`. The controller supplies the selected guide to both Docker and Tapis attempts. Agents can call `read_guide` for other workflows, specialist guidance, or a reference from the installed Beam skill.
 

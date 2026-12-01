@@ -2,3 +2,4 @@ dist/
 *.vsix
 SHA256SUMS
 build-info.json
+.vscode-test/

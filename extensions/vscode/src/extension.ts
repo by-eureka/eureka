@@ -6,20 +6,31 @@ import { execFile, ChildProcess } from 'node:child_process';
 import { promisify } from 'node:util';
 import { buildInvocation, controllerEnv, endpoint, keyId, RunSettings } from './invocation';
 import { launchController } from './controller';
-import { CandidateReceipt, candidateReceipt, checkCandidateReceipt, reviewDocumentName } from './candidate';
+import { CandidateReceipt, candidateReceipt, checkCandidateReceipt, reviewDocumentName, sourceHash } from './candidate';
 import { containedFile, inside, readArtifact } from './paths';
 import { exists, leanFiles, projectSpec, ProjectSpec, snapshotProject } from './project';
 import { Data, groupTurns, reasoningText, streamPreview, TRACE_LIMITS, TraceReader } from './trace';
-import { workflows } from './workflows';
+import { workflows, Workflow, isWorkflow } from './workflows';
+import { publicReview, ReviewSession, reviewDiff, reviewStatus, unchangedSinceReview } from './review';
 import { compatibleProject, installProfile, RuntimeLock, setupPlatform } from './setup';
 
 interface Run {
   id: string; directory: string; root?: string; files: string[]; workflow: string; model?: string;
+  prompt?: string; parentRun?: string; accepted?: Record<string, string>; dismissed?: boolean;
   started: number; status: string; exitCode?: number | null; traceFile?: string; controllerPid?: number; receipts?: Record<string, CandidateReceipt>;
 }
 const runCommand = promisify(execFile);
-class Eureka implements vscode.Disposable {
+type Scope = 'file' | 'selection' | 'files' | 'project';
+interface TaskInput { workflow: Workflow; prompt: string; continueFrom?: string }
+class Eureka implements vscode.Disposable, vscode.WebviewViewProvider {
   private panel?: vscode.WebviewPanel;
+  private sidebar?: vscode.WebviewView;
+  private panelTab = 'trace';
+  private reviewSession?: ReviewSession;
+  private lastLeanEditor?: vscode.TextEditor;
+  private keyStatus?: { endpoint: string; configured: boolean; noBearerAuth: boolean };
+  private status = vscode.window.createStatusBarItem('eureka.status', vscode.StatusBarAlignment.Left, 20);
+  private diagnostics = vscode.languages.createDiagnosticCollection('Eureka candidate');
   private runs: Run[];
   private readers = new Map<string, TraceReader>();
   private processes = new Map<string, ChildProcess>();
@@ -38,6 +49,13 @@ class Eureka implements vscode.Disposable {
   constructor(private context: vscode.ExtensionContext) {
     this.runs = context.globalState.get<Run[]>('runs', []).map(r => ({ ...r, status: ['running', 'starting', 'stopping'].includes(r.status) ? 'controller unavailable' : r.status }));
     this.selected = this.runs[0]?.id;
+    this.lastLeanEditor = this.leanEditor();
+    this.status.command = 'eureka.openAssistant'; this.status.text = '$(sparkle) Eureka'; this.status.tooltip = 'Open Eureka'; this.status.show();
+    this.subscriptions.push(this.status, this.diagnostics,
+      vscode.window.registerWebviewViewProvider('eureka.assistant', this, { webviewOptions: { retainContextWhenHidden: true } }),
+      vscode.window.onDidChangeActiveTextEditor(editor => { if (editor?.document.uri.scheme === 'file' && editor.document.fileName.endsWith('.lean')) this.lastLeanEditor = editor; void this.refresh(); }),
+      vscode.window.onDidChangeTextEditorSelection(() => { void this.refresh(); }),
+      context.secrets.onDidChange(() => { this.keyStatus = undefined; void this.refresh(); }));
     this.subscriptions.push(vscode.workspace.onDidCloseTextDocument(doc => { if (doc.uri.scheme === 'eureka-record') this.virtual.delete(doc.uri.toString()); }));
     this.subscriptions.push(vscode.workspace.registerTextDocumentContentProvider('eureka-record', { provideTextDocumentContent: uri => this.virtual.get(uri.toString()) ?? '' }));
     const register = (name: string, fn: (...args: any[]) => unknown) => this.subscriptions.push(vscode.commands.registerCommand(`eureka.${name}`, (...args: any[]) => this.guard(() => fn(...args))));
@@ -48,7 +66,28 @@ class Eureka implements vscode.Disposable {
     register('prepareProject', () => this.prepare());
     register('configureModel', () => this.configureModel());
     register('clearKey', async () => { await context.secrets.delete(keyId(this.settings().baseUrl)); void vscode.window.showInformationMessage('Removed the saved API key for this endpoint.'); });
-    register('openDashboard', () => this.dashboard());
+    register('openDashboard', () => this.dashboard('trace'));
+    register('openAssistant', () => vscode.commands.executeCommand('eureka.assistant.focus'));
+    register('newTask', async () => { this.selected = undefined; this.reviewSession = undefined; await vscode.commands.executeCommand('eureka.assistant.focus'); this.navigate('task'); await this.refresh(); });
+    register('reviewChanges', () => this.openReview());
+    register('openFullComparison', () => this.openComparison(this.reviewSession?.id));
+    register('showFindings', () => this.showProblems());
+    register('applyReviewedChanges', () => this.acceptReview(this.reviewSession?.id, undefined, true));
+    register('undoReviewedChanges', () => this.undoReview(this.reviewSession?.id));
+    register('discardReviewedChanges', () => this.discardReview(this.reviewSession?.id));
+    register('runAtSelection', async (uri: vscode.Uri, range: vscode.Range, workflow: Workflow) => {
+      this.trusted(); if (!uri || !range || !isWorkflow(workflow) || uri.scheme !== 'file' || !vscode.workspace.getWorkspaceFolder(uri)) throw new Error('Choose a Lean declaration inside your workspace.');
+      const editor = await vscode.window.showTextDocument(uri); editor.selection = new vscode.Selection(range.start, range.end); this.lastLeanEditor = editor;
+      await this.run('selection', [uri], { workflow, prompt: `Run ${workflow} on the selected Lean declaration. Preserve the surrounding project and check the result with Lean.` });
+    });
+    register('runFolder', async (uri?: vscode.Uri) => {
+      const root = await this.root(uri ? [uri] : undefined); if (!root) return;
+      const spec = await projectSpec(root) ?? await this.prepare(root); if (!spec) return;
+      const selected = uri ? spec.files.filter(f => inside(uri.fsPath, path.join(root, f))) : spec.files;
+      if (!selected.length) throw new Error('No configured proof files are inside this folder.');
+      return this.run('files', selected.map(f => vscode.Uri.file(path.join(root, f))));
+    });
+    this.registerLanguageActions();
     register('openTrace', () => this.openTrace());
     register('stop', () => this.stop());
     register('checkSetup', () => this.checkSetup());
@@ -56,7 +95,11 @@ class Eureka implements vscode.Disposable {
     this.timer = setInterval(() => { void this.guard(() => this.refresh()); }, 1500);
   }
   private async guard(fn: () => unknown) {
-    try { await fn(); } catch (e) { void vscode.window.showErrorMessage(`Eureka: ${e instanceof Error ? e.message : String(e)}`); }
+    try { await fn(); } catch (e) {
+      const error = e instanceof Error ? e.message : String(e);
+      for (const view of this.webviews()) void view.postMessage({ type: 'error', message: error });
+      if (!this.sidebar?.visible && !this.panel?.visible) void vscode.window.showErrorMessage(`Eureka: ${error}`);
+    }
   }
   private trusted() { if (!vscode.workspace.isTrusted) throw new Error('Trust the workspace before running the harness or applying a candidate.'); }
   private settings(root?: string): RunSettings {
@@ -71,7 +114,7 @@ class Eureka implements vscode.Disposable {
     return reader;
   }
   private async root(uris?: vscode.Uri[]): Promise<string | undefined> {
-    const editorUri = vscode.window.activeTextEditor?.document.uri;
+    const editorUri = this.leanEditor()?.document.uri;
     let uri = uris?.[0] ?? (editorUri?.scheme === 'file' && editorUri.fsPath.endsWith('.lean') ? editorUri : undefined);
     if (!uri) {
       const folder = vscode.workspace.workspaceFolders?.length === 1 ? vscode.workspace.workspaceFolders[0] : await vscode.window.showWorkspaceFolderPick();
@@ -220,23 +263,25 @@ class Eureka implements vscode.Disposable {
       return true;
     } finally { completion?.dispose(); this.settingUp = false; }
   }
-  private async run(scope: 'file' | 'selection' | 'files' | 'project', uris?: vscode.Uri[]) {
+  private async run(scope: Scope, uris?: vscode.Uri[], input?: TaskInput) {
     this.trusted();
     if (this.launching) throw new Error('Another run is being configured. Finish or dismiss its prompts first.');
     this.launching = true;
     try {
-      const editor = vscode.window.activeTextEditor;
-      const root = await this.root(uris); if (!root) return;
+      const editor = this.leanEditor();
+      const parent = input?.continueFrom ? this.runs.find(r => r.id === input.continueFrom) : undefined;
+      const root = await this.root(parent?.root ? [vscode.Uri.file(parent.root)] : uris); if (!root) return;
       if (!this.settings(root).harnessPath && !(await this.setup())) return;
       const settings = this.settings(root);
       await vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title: 'Checking Eureka runtime' }, () => this.runtime(settings));
-      const workflow = await vscode.window.showQuickPick(workflows.map(([label, description]) => ({ label, description })), { title: 'Eureka: choose a workflow' });
+      const workflow = input ? { label: input.workflow } : await vscode.window.showQuickPick(workflows.map(([label, description]) => ({ label, description })), { title: 'Eureka: choose a workflow' });
       if (!workflow) return;
       let spec = await projectSpec(root);
       if (!spec) spec = await this.prepare(root);
       if (!spec) return;
       let files: string[];
-      if (scope === 'project') files = spec.files;
+      if (parent) files = parent.files;
+      else if (scope === 'project') files = spec.files;
       else if (scope === 'files') {
         if (uris?.length) files = uris.map(u => path.relative(root, u.fsPath).split(path.sep).join('/'));
         else {
@@ -253,7 +298,7 @@ class Eureka implements vscode.Disposable {
         refute = await vscode.window.showQuickPick(spec.verification.theorem_names, { title: 'Eureka: theorem to refute' });
         if (!refute) return;
       }
-      const prompt = await vscode.window.showInputBox({ title: `Eureka: ${workflow.label}`, prompt: `Instructions for ${files.join(', ')}. Results are saved for review.`, placeHolder: 'Describe the mathematical task or leave empty for the workflow default.' });
+      const prompt = input ? input.prompt : await vscode.window.showInputBox({ title: `Eureka: ${workflow.label}`, prompt: `Instructions for ${files.join(', ')}. Results are saved for review.`, placeHolder: 'Describe the mathematical task or leave empty for the workflow default.' });
       if (prompt === undefined) return;
       let task = prompt || `Run the ${workflow.label} workflow on ${files.join(', ')}. Read the files and check your work with Lean.`;
       if (scope === 'selection') {
@@ -269,10 +314,19 @@ class Eureka implements vscode.Disposable {
       try { await snapshotProject(root, path.join(directory, 'template'), spec, files); }
       catch (e) { await fs.rm(directory, { recursive: true, force: true }); throw e; }
       const invocation = buildInvocation(settings, directory, workflow.label, task, refute);
-      const run: Run = { id, directory, root, files, workflow: workflow.label, model: settings.model, started: Date.now(), status: 'starting' };
+      if (parent) {
+        if (parent.root !== root || this.processes.has(parent.id) || files.length !== parent.files.length || files.some(f => !parent.files.includes(f))) throw new Error('A follow-up must use the same project and proof files as its completed task.');
+        const agent = await this.bestCandidate(parent);
+        if (agent?.candidate) {
+          const captured = await Promise.all(files.map(async file => ({ file, text: await readArtifact(parent.directory, files.length > 1 ? path.join(agent.candidate!, file) : agent.candidate!, 4 * 1024 * 1024) })));
+          checkCandidateReceipt(parent.receipts?.[agent.id], captured);
+          invocation.args.push('--seed', agent.candidate);
+        }
+      }
+      const run: Run = { id, directory, root, files, prompt: task, parentRun: parent?.id, workflow: workflow.label, model: settings.model, started: Date.now(), status: 'starting' };
       await fs.writeFile(path.join(directory, 'run.json'), JSON.stringify(run, null, 2), { mode: 0o600 });
       const child = launchController(invocation, directory, key);
-      this.runs.unshift(run); this.selected = id; this.pageSize = 100; this.agentFilter = 'all';
+      this.runs.unshift(run); this.selected = id; this.reviewSession = undefined; this.pageSize = 100; this.agentFilter = 'all';
       this.processes.set(id, child); this.ownedRuns.add(id);
       child.once('spawn', () => {
         run.status = 'running'; run.controllerPid = child.pid;
@@ -284,9 +338,17 @@ class Eureka implements vscode.Disposable {
         this.processes.delete(id); run.exitCode = code;
         run.status = run.status === 'stopping' ? 'stopped' : code === 0 ? 'completed' : code === 2 ? 'unfinished' : 'failed';
         void this.captureCompletedRun(run).catch(e => this.output.appendLine(`Could not capture run integrity receipts: ${String(e)}`));
-        if (!this.disposed) void vscode.window.showInformationMessage(`Eureka ${workflow.label}: ${run.status}. Open the trajectory to inspect results.`);
+        if (!this.disposed && !this.sidebar?.visible && !this.panel?.visible) void vscode.window.showInformationMessage(`Eureka: ${run.status}`, 'Review changes').then(action => { if (action) { this.selected = run.id; void this.guard(() => this.openReview()); } });
       });
-      await this.saveRuns(); this.dashboard();
+      await this.saveRuns();
+      if (input || this.sidebar?.visible) { await vscode.commands.executeCommand('eureka.assistant.focus'); this.navigate('task'); }
+      else this.dashboard('task');
+      void vscode.window.withProgress({ location: vscode.ProgressLocation.Window, title: `Eureka: ${workflow.label}`, cancellable: true }, async (_progress, token) => {
+        const cancellation = token.onCancellationRequested(() => { void this.guard(() => this.stop(run.id)); });
+        try { if (this.processes.has(run.id)) await new Promise<void>(resolve => child.once('close', () => resolve())); }
+        finally { cancellation.dispose(); }
+      });
+      await this.refresh();
     } finally { this.launching = false; }
   }
   private async stop(id?: string) {
@@ -301,29 +363,65 @@ class Eureka implements vscode.Disposable {
     if (!child || !run) throw new Error('This extension session does not own that controller. Stop it from its original host session.');
     run.status = 'stopping'; child.kill('SIGTERM'); await this.saveRuns(); await this.refresh();
   }
-  private dashboard() {
-    if (this.panel) { this.panel.reveal(); return; }
+  private leanEditor(): vscode.TextEditor | undefined {
+    const active = vscode.window.activeTextEditor;
+    if (active?.document.uri.scheme === 'file' && active.document.fileName.endsWith('.lean')) return active;
+    return this.lastLeanEditor && !this.lastLeanEditor.document.isClosed ? this.lastLeanEditor : undefined;
+  }
+  private webviews(): vscode.Webview[] { return [this.panel?.webview, this.sidebar?.webview].filter((v): v is vscode.Webview => !!v); }
+  private navigate(tab: string) { this.panelTab = tab; for (const view of this.webviews()) void view.postMessage({ type: 'navigate', tab }); }
+  resolveWebviewView(view: vscode.WebviewView) {
+    this.sidebar = view;
+    view.webview.options = { enableScripts: true, localResourceRoots: [vscode.Uri.joinPath(this.context.extensionUri, 'media')] };
+    view.webview.onDidReceiveMessage(message => { void this.guard(() => this.message(message, view.webview)); }, undefined, this.subscriptions);
+    view.webview.html = this.webviewHtml(view.webview, 'sidebar');
+    view.onDidDispose(() => { this.sidebar = undefined; });
+    view.onDidChangeVisibility(() => { if (view.visible) void this.refresh(); });
+  }
+  private webviewHtml(webview: vscode.Webview, layout: string) {
+    const nonce = randomUUID().replaceAll('-', '');
+    const resource = (name: string) => webview.asWebviewUri(vscode.Uri.joinPath(this.context.extensionUri, 'media', name));
+    return `<!doctype html><html><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src ${webview.cspSource}; script-src 'nonce-${nonce}';"><link rel="stylesheet" href="${resource('dashboard.css')}"></head><body data-layout="${layout}" data-initial-tab="${layout === 'sidebar' ? 'task' : this.panelTab}"><div id="app"></div><script nonce="${nonce}" src="${resource('dashboard.js')}"></script></body></html>`;
+  }
+  private dashboard(tab = 'trace') {
+    this.panelTab = tab;
+    if (this.panel) { this.panel.reveal(); void this.panel.webview.postMessage({ type: 'navigate', tab }); void this.refresh(); return; }
     const panel = vscode.window.createWebviewPanel('eureka.trajectory', 'Eureka · Lean workflows', vscode.ViewColumn.Beside, { enableScripts: true, localResourceRoots: [vscode.Uri.joinPath(this.context.extensionUri, 'media')], retainContextWhenHidden: true });
     this.panel = panel;
-    const nonce = randomUUID().replaceAll('-', '');
-    const resource = (name: string) => panel.webview.asWebviewUri(vscode.Uri.joinPath(this.context.extensionUri, 'media', name));
-    panel.webview.html = `<!doctype html><html><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src ${panel.webview.cspSource}; script-src 'nonce-${nonce}';"><link rel="stylesheet" href="${resource('dashboard.css')}"></head><body><header><div class="brand">EUREKA <span>Lean workflows</span></div><div class="actions"><button data-command="setup">Set up runtime</button><button data-command="runFile">Run file</button><button data-command="runProject">Run project</button><button data-command="configureModel">Model &amp; key</button><button data-command="openTrace">Open trajectory</button><button data-command="settings">Settings</button></div></header><main><aside><h2>Runs</h2><div id="runs"></div><p class="hint">Agents run in Docker. Model requests use your configured API. Files change only when you apply a candidate.</p></aside><section id="content"><p>Start a workflow from a Lean file, or open a saved trajectory.</p></section></main><script nonce="${nonce}" src="${resource('dashboard.js')}"></script></body></html>`;
-    panel.webview.onDidReceiveMessage(message => { void this.guard(() => this.message(message)); }, undefined, this.subscriptions);
+    panel.webview.onDidReceiveMessage(message => { void this.guard(() => this.message(message, panel.webview)); }, undefined, this.subscriptions);
+    panel.webview.html = this.webviewHtml(panel.webview, 'editor');
     panel.onDidDispose(() => { this.panel = undefined; });
   }
-  private async message(m: Data) {
+  private async message(m: Data, origin?: vscode.Webview) {
     if (!m || typeof m !== 'object') return;
     if (m.type === 'ready') return this.refresh();
-    if (m.type === 'select' && this.runs.some(r => r.id === m.id)) { this.selected = m.id; this.pageSize = 100; this.agentFilter = 'all'; return this.refresh(); }
+    if (m.type === 'select' && this.runs.some(r => r.id === m.id)) { this.selected = m.id; this.reviewSession = undefined; this.pageSize = 100; this.agentFilter = 'all'; return this.refresh(); }
     if (m.type === 'filter' && typeof m.agent === 'string') { this.agentFilter = m.agent; this.pageSize = 100; return this.refresh(); }
     if (m.type === 'earlier') { this.pageSize = Math.min(TRACE_LIMITS.maxEvents, this.pageSize + 100); return this.refresh(); }
     if (m.type === 'previous') { const run = this.getRun(); if (run) { await this.reader(run).previousPage(); this.pageSize = 100; } return this.refresh(); }
     if (m.type === 'live') { const run = this.getRun(); if (run) this.reader(run).clearHistory(); this.pageSize = 100; return this.refresh(); }
     if (m.type === 'stop') return this.stop(this.selected);
-    if (m.type === 'review') return this.candidate(false);
-    if (m.type === 'apply') return this.candidate(true);
+    if (m.type === 'review') return this.openReview(typeof m.agentId === 'string' ? m.agentId : undefined);
+    if (m.type === 'refreshReview') { const agent = this.reviewSession?.agentId; this.reviewSession = undefined; return this.openReview(agent); }
+    if (m.type === 'accept') return this.acceptReview(m.reviewId, typeof m.file === 'string' ? m.file : undefined, m.all === true);
+    if (m.type === 'undoReview') return this.undoReview(m.reviewId);
+    if (m.type === 'discardChanges') return this.discardReview(m.reviewId);
+    if (m.type === 'reviewFile' && this.reviewSession && this.reviewSession.id === m.reviewId && this.reviewSession.files.some(f => f.file === m.file)) { this.reviewSession.selectedFile = m.file; return this.refresh(); }
+    if (m.type === 'openComparison') return this.openComparison(m.reviewId);
+    if (m.type === 'openReviewedFile') return this.openReviewedFile(m.reviewId);
+    if (m.type === 'discardReview' && this.reviewSession?.id === m.reviewId) { this.reviewSession = undefined; this.navigate('task'); return this.refresh(); }
+    if (m.type === 'detail') return this.detail(m, origin);
+    if (m.type === 'openEditor' && ['task', 'trace', 'changes'].includes(m.tab)) return this.dashboard(m.tab);
+    if (m.type === 'source') return this.openSource(m.file, m.line);
+    if (m.type === 'problems') return this.showProblems();
+    if (m.type === 'startTask') {
+      if (!isWorkflow(m.workflow) || !['file', 'selection', 'files', 'project'].includes(m.scope) || typeof m.prompt !== 'string' || m.prompt.length > 32000) throw new Error('Choose a workflow, scope and a task of at most 32,000 characters.');
+      try { await this.run(m.scope, undefined, { workflow: m.workflow, prompt: m.prompt, continueFrom: typeof m.continueFrom === 'string' ? m.continueFrom : undefined }); }
+      finally { await origin?.postMessage({ type: 'taskReady' }); }
+      return;
+    }
     if (m.type === 'command') {
-      if (['runFile', 'runProject', 'configureModel', 'openTrace', 'checkSetup', 'prepareProject', 'setup'].includes(m.command)) return vscode.commands.executeCommand(`eureka.${m.command}`);
+      if (['runFile', 'runProject', 'configureModel', 'openTrace', 'checkSetup', 'prepareProject', 'setup', 'openAssistant', 'newTask', 'openDashboard'].includes(m.command)) return vscode.commands.executeCommand(`eureka.${m.command}`);
       if (m.command === 'settings') return vscode.commands.executeCommand('workbench.action.openSettings', 'eureka');
     }
     const run = this.getRun(); if (!run) return;
@@ -383,51 +481,202 @@ class Eureka implements vscode.Disposable {
     }
     this.dashboard(); await this.refresh();
   }
-  private async candidate(apply: boolean) {
-    const run = this.getRun(); if (!run?.root || !run.files.length) throw new Error('Candidate review is available for runs started from this extension.');
-    if (this.processes.has(run.id)) throw new Error('Wait for the run to finish saving candidates.');
-    if (apply) this.trusted();
-    const agents = [...this.reader(run).agents.values()].filter(a => a.candidate && !a.parent && a.role.toLowerCase() !== 'subagent');
-    const picked = await vscode.window.showQuickPick(agents.map(a => ({ label: a.label, description: a.status === 'verified' ? 'Attempt verified; captured artifact integrity will be checked' : `${a.status} · not certified`, agent: a })), { title: apply ? 'Apply to your trusted Lean project (local Lean tooling may execute accepted source)' : 'Eureka: review candidate as plain text' });
-    if (!picked?.agent.candidate) return;
-    const a = picked.agent, multi = run.files.length > 1;
-    const sources = await Promise.all(run.files.map(async file => {
-      const artifact = multi ? path.join(a.candidate!, file) : a.candidate!;
-      const candidate = await containedFile(run.directory, artifact);
+  private async bestCandidate(run: Run, agentId?: string) {
+    const reader = this.reader(run); await reader.read();
+    const agents = [...reader.agents.values()].filter(a => a.candidate && !a.parent && a.role.toLowerCase() !== 'subagent');
+    return (agentId && agents.find(a => a.id === agentId)) || agents.find(a => a.status === 'verified') || agents.find(a => a.id === 'attempt-000001') || agents[0];
+  }
+  private async openReview(agentId?: string) {
+    const run = this.getRun(); if (!run?.root || !run.files.length) throw new Error('Choose a task started from this workspace to review its changes.');
+    if (this.processes.has(run.id)) throw new Error('The task is still running. Stop it or wait for a saved result.');
+    if (this.reviewSession?.runId === run.id && (!agentId || this.reviewSession.agentId === agentId)) { this.dashboard('changes'); return; }
+    const agent = await this.bestCandidate(run, agentId);
+    if (!agent?.candidate) throw new Error('This task has not saved a candidate. Open the run log for its result.');
+    const files = await Promise.all(run.files.map(async file => {
+      const candidate = await containedFile(run.directory, run.files.length > 1 ? path.join(agent.candidate!, file) : agent.candidate!);
       const original = await containedFile(run.root!, path.join(run.root!, file));
-      if (original !== path.join(await fs.realpath(run.root!), file)) throw new Error('A proof target path now contains a symlink. Review and merge manually.');
-      return { file, candidate, original, text: await readArtifact(run.directory, candidate, 4 * 1024 * 1024), baseline: await readArtifact(run.directory, path.join(run.directory, 'template', file), 4 * 1024 * 1024) };
+      if (original !== path.join(await fs.realpath(run.root!), file)) throw new Error('A proof file path changed. Review it manually before applying source.');
+      const workspacePath = path.join(run.root!, file);
+      const doc = vscode.workspace.textDocuments.find(d => d.uri.scheme === 'file' && (d.uri.fsPath === original || d.uri.fsPath === workspacePath));
+      const before = doc?.getText() ?? await readArtifact(run.root!, original, 4 * 1024 * 1024);
+      const text = await readArtifact(run.directory, candidate, 4 * 1024 * 1024);
+      const baseline = await readArtifact(run.directory, path.join(run.directory, 'template', file), 4 * 1024 * 1024);
+      return { file, original, before, text, baseline, status: reviewStatus(before, text, baseline, doc?.isDirty), ...reviewDiff(before, text) };
     }));
-    const intactVerifiedArtifact = checkCandidateReceipt(run.receipts?.[a.id], sources) && a.status === 'verified';
-    if (!apply) {
-      // Never open generated Lean as a .lean document: the host Lean extension
-      // may execute top-level code during elaboration, even in a read-only diff.
-      for (const f of sources) {
-        const before = await readArtifact(run.root!, f.original, 4 * 1024 * 1024);
-        const left = await this.virtualDocument(`workspace-${reviewDocumentName(f.file)}`, before, 'plaintext');
-        const right = await this.virtualDocument(`candidate-${reviewDocumentName(f.file)}`, f.text, 'plaintext');
-        await vscode.commands.executeCommand('vscode.diff', left, right, `${f.file} · ${intactVerifiedArtifact ? 'matches captured verified attempt' : 'not certified'}`, { preview: false });
+    const verified = checkCandidateReceipt(run.receipts?.[agent.id], files) && agent.status === 'verified';
+    if (run.dismissed) { run.dismissed = false; await this.saveRuns(); }
+    this.reviewSession = { id: randomUUID(), runId: run.id, agentId: agent.id, agentLabel: agent.label, verified, files, selectedFile: files.find(f => f.status === 'pending')?.file ?? files[0].file, busy: false };
+    this.dashboard('changes'); this.navigate('changes'); await this.refresh();
+  }
+  private currentReview(id: unknown): ReviewSession {
+    const session = this.reviewSession;
+    if (!session || session.id !== id || session.runId !== this.selected) throw new Error('This review is no longer current. Reopen the task’s changes.');
+    return session;
+  }
+  private async discardReview(id: unknown) {
+    const session = this.currentReview(id); if (session.busy) return;
+    if (session.files.some(f => f.status === 'accepted' || f.status === 'unsaved')) throw new Error('Some changes are already in your editor. Use Undo accepted changes or the editor’s Undo to restore them.');
+    const run = this.getRun()!; run.dismissed = true;
+    this.reviewSession = undefined; await this.saveRuns(); this.navigate('task'); await this.refresh();
+  }
+  private async acceptReview(id: unknown, file?: string, all = false) {
+    this.trusted(); const session = this.currentReview(id); if (session.busy) return;
+    const run = this.getRun()!, targets = session.files.filter(f => (all || f.file === (file ?? session.selectedFile)) && ['pending', 'unsaved'].includes(f.status));
+    if (!targets.length) return;
+    session.busy = true; session.error = undefined; await this.refresh();
+    try {
+      const agent = this.reader(run).agents.get(session.agentId);
+      if (!agent?.candidate) throw new Error('The saved candidate is no longer available.');
+      const captured = await Promise.all(run.files.map(async name => ({ file: name, text: await readArtifact(run.directory, run.files.length > 1 ? path.join(agent.candidate!, name) : agent.candidate!, 4 * 1024 * 1024) })));
+      checkCandidateReceipt(run.receipts?.[agent.id], captured);
+      if (captured.some(f => sourceHash(f.text) !== sourceHash(session.files.find(s => s.file === f.file)!.text))) throw new Error('The candidate changed after this review opened. Reopen the review before accepting it.');
+      const documents = await Promise.all(targets.map(async f => {
+        const original = await containedFile(run.root!, path.join(run.root!, f.file));
+        if (original !== f.original) throw new Error('A proof path changed during review.');
+        return vscode.workspace.openTextDocument(vscode.Uri.file(path.join(run.root!, f.file)));
+      }));
+      const edit = new vscode.WorkspaceEdit();
+      for (let i = 0; i < targets.length; i++) {
+        const doc = documents[i], f = targets[i];
+        if (!unchangedSinceReview(doc.getText(), f) && !(f.status === 'unsaved' && sourceHash(doc.getText()) === sourceHash(f.text))) throw new Error(`${f.file} changed while you were reviewing. Reopen the review to compare the latest source.`);
+        if (f.status === 'pending') edit.replace(doc.uri, new vscode.Range(doc.positionAt(0), doc.positionAt(doc.getText().length)), f.text);
       }
-      return;
+      if (edit.size && !(await vscode.workspace.applyEdit(edit))) throw new Error('VS Code could not apply the changes. Your editor contents were preserved.');
+      for (let i = 0; i < targets.length; i++) {
+        const doc = documents[i], f = targets[i]; f.status = 'unsaved';
+        const expected = sourceHash(f.text);
+        if (await doc.save()) {
+          f.status = 'accepted';
+          f.acceptedHere = !doc.isDirty && sourceHash(doc.getText()) === expected && f.before !== f.text;
+          run.accepted ??= {}; delete run.accepted[f.file];
+          if (f.acceptedHere) run.accepted[f.file] = expected;
+          else if (sourceHash(doc.getText()) !== expected || doc.isDirty) session.error = `${f.file} changed during saving. Your latest contents are preserved; automatic undo is unavailable. Recheck the file with Lean.`;
+        }
+      }
+      if (targets.some(f => f.status === 'unsaved')) session.error = 'The changes are in your editor, but a file could not be saved. Use Save in the editor to finish.';
+      this.diagnostics.clear(); await this.saveRuns();
+    } catch (error) { session.error = error instanceof Error ? error.message : String(error); }
+    finally { session.busy = false; await this.refresh(); }
+  }
+  private async undoReview(id: unknown) {
+    this.trusted(); const session = this.currentReview(id); if (session.busy) return;
+    const run = this.getRun()!, targets = session.files.filter(f => f.status === 'accepted' && f.acceptedHere);
+    if (!targets.length) return;
+    session.busy = true; session.error = undefined; await this.refresh();
+    try {
+      const documents = await Promise.all(targets.map(async f => {
+        const original = await containedFile(run.root!, path.join(run.root!, f.file));
+        if (original !== f.original) throw new Error('A proof path changed during review. Undo is disabled.');
+        return vscode.workspace.openTextDocument(vscode.Uri.file(path.join(run.root!, f.file)));
+      }));
+      const edit = new vscode.WorkspaceEdit();
+      for (let i = 0; i < targets.length; i++) {
+        const doc = documents[i], f = targets[i];
+        if (sourceHash(doc.getText()) !== run.accepted?.[f.file]) throw new Error(`${f.file} has newer edits. Use the editor’s Undo or merge manually to preserve them.`);
+        edit.replace(doc.uri, new vscode.Range(doc.positionAt(0), doc.positionAt(doc.getText().length)), f.before);
+      }
+      if (!(await vscode.workspace.applyEdit(edit))) throw new Error('VS Code could not undo these changes.');
+      for (let i = 0; i < targets.length; i++) {
+        const doc = documents[i], f = targets[i]; f.acceptedHere = false; delete run.accepted?.[f.file];
+        if (!(await doc.save())) throw new Error(`The original source is restored in ${f.file}, but it could not be saved.`);
+        f.status = reviewStatus(doc.getText(), f.text, f.baseline, doc.isDirty);
+      }
+      await this.saveRuns();
+    } catch (error) { session.error = error instanceof Error ? error.message : String(error); }
+    finally { session.busy = false; await this.refresh(); }
+  }
+  private async openComparison(id: unknown) {
+    const session = this.currentReview(id), file = session.files.find(f => f.file === session.selectedFile)!;
+    const before = await this.virtualDocument(`workspace-${reviewDocumentName(file.file)}`, file.before, 'plaintext');
+    const after = await this.virtualDocument(`candidate-${reviewDocumentName(file.file)}`, file.text, 'plaintext');
+    await vscode.commands.executeCommand('vscode.diff', before, after, `${file.file} · Eureka read-only comparison`, { preview: true });
+  }
+  private async openReviewedFile(id: unknown) {
+    const session = this.currentReview(id), file = session.files.find(f => f.file === session.selectedFile)!;
+    const run = this.getRun()!;
+    const original = await containedFile(run.root!, path.join(run.root!, file.file));
+    if (original !== file.original) throw new Error('A proof path changed during review.');
+    await vscode.window.showTextDocument(vscode.Uri.file(path.join(run.root!, file.file)));
+  }
+  private async detail(m: Data, origin?: vscode.Webview) {
+    const run = this.getRun(); if (!run || !Number.isInteger(m.seq) || !['answer', 'reasoning', 'request', 'tool', 'raw'].includes(m.kind)) return;
+    const raw = await this.reader(run).rawEvent(m.seq);
+    let text = '', title = '';
+    if (m.kind === 'reasoning' || m.kind === 'request') {
+      const file = m.kind === 'request' ? raw.request : raw.response;
+      if (typeof file !== 'string') text = 'No saved model artifact is available for this turn.';
+      else { const saved = await readArtifact(run.directory, file); text = m.kind === 'request' ? saved : reasoningText(JSON.parse(saved)) || 'The provider returned no visible reasoning or summary for this turn.'; }
+      title = m.kind === 'request' ? 'Model request' : 'Provider-visible reasoning';
+    } else if (m.kind === 'answer') { text = typeof raw.text === 'string' ? raw.text : 'No answer text was returned.'; title = 'Model answer'; }
+    else if (m.kind === 'tool') { text = `Arguments\n${String(raw.arguments ?? '')}\n\nOutput\n${String(raw.output ?? 'This tool is still running.')}`; title = String(raw.name ?? 'Tool').slice(0, 128); }
+    else { text = JSON.stringify(raw); title = 'Raw trace record'; }
+    await origin?.postMessage({ type: 'detail', requestId: m.requestId, runId: run.id, seq: m.seq, title, text: text.slice(0, 64000), truncated: text.length > 64000 });
+  }
+  private async openSource(file: unknown, line: unknown) {
+    const run = this.getRun(); if (!run?.root || typeof file !== 'string' || !run.files.includes(file)) throw new Error('This location is outside the task’s proof files.');
+    const doc = await vscode.workspace.openTextDocument(vscode.Uri.file(await containedFile(run.root, path.join(run.root, file))));
+    const row = Math.max(0, Math.min(doc.lineCount - 1, typeof line === 'number' && Number.isFinite(line) ? Math.floor(line) : 0));
+    await vscode.window.showTextDocument(doc, { selection: new vscode.Range(row, 0, row, 0) });
+  }
+  private async showProblems() {
+    const run = this.getRun(); if (!run?.root) return;
+    const locations = new Map<string, vscode.Diagnostic[]>();
+    for (const event of this.reader(run).visibleEvents) {
+      const summary = event.data.summary, file = typeof summary?.path === 'string' ? summary.path.replace(/^\/work\//, '') : run.files[0];
+      if (event.event !== 'tool' || event.data.name !== 'lean_sync' || !run.files.includes(file)) continue;
+      locations.set(file, (Array.isArray(summary?.diagnostics) ? summary.diagnostics : []).slice(0, 20).map((d: Data) => {
+        const line = typeof d.line === 'number' && Number.isFinite(d.line) ? Math.max(0, Math.min(1000000, Math.floor(d.line))) : 0;
+        const diagnostic = new vscode.Diagnostic(new vscode.Range(line, 0, line, 0), `Candidate: ${String(d.message ?? '').slice(0, 2000)}`, d.severity === 'error' || d.severity === 1 ? vscode.DiagnosticSeverity.Error : vscode.DiagnosticSeverity.Warning);
+        diagnostic.source = 'Eureka candidate'; return diagnostic;
+      }));
     }
-    const documents = await Promise.all(sources.map(f => vscode.workspace.openTextDocument(vscode.Uri.file(f.original))));
-    for (let i = 0; i < sources.length; i++) {
-      if (documents[i].getText() !== sources[i].baseline) throw new Error(`${sources[i].file} changed since this run started. Review and merge its diff manually.`);
-    }
-    const edit = new vscode.WorkspaceEdit();
-    for (let i = 0; i < sources.length; i++) {
-      const doc = documents[i];
-      edit.replace(doc.uri, new vscode.Range(doc.positionAt(0), doc.positionAt(doc.getText().length)), sources[i].text);
-    }
-    if (!(await vscode.workspace.applyEdit(edit))) throw new Error('VS Code could not apply the candidate.');
-    void vscode.window.showInformationMessage(`Applied ${sources.length} file(s) as undoable editor changes. ${intactVerifiedArtifact ? 'Source matches the artifact captured from the verified attempt; check again if project dependencies changed.' : 'This candidate is not certified; review it and check it with Lean.'}`);
+    this.diagnostics.clear(); for (const [file, diagnostics] of locations) this.diagnostics.set(vscode.Uri.file(path.join(run.root, file)), diagnostics);
+    await vscode.commands.executeCommand('workbench.actions.view.problems');
+  }
+  private registerLanguageActions() {
+    const selector: vscode.DocumentSelector = [{ scheme: 'file', pattern: '**/*.lean' }];
+    this.subscriptions.push(vscode.languages.registerCodeActionsProvider(selector, {
+      provideCodeActions: (document, range) => {
+        if (!vscode.workspace.isTrusted) return [];
+        const selected = range.isEmpty ? new vscode.Range(range.start.line, 0, range.start.line, document.lineAt(range.start.line).text.length) : range;
+        return [['Prove', 'autoprove'], ['Explain', 'learn'], ['Refactor', 'refactor']].map(([title, workflow]) => {
+          const action = new vscode.CodeAction(`Eureka: ${title} this Lean code`, vscode.CodeActionKind.RefactorRewrite);
+          action.command = { command: 'eureka.runAtSelection', title: action.title, arguments: [document.uri, selected, workflow] }; return action;
+        });
+      },
+    }, { providedCodeActionKinds: [vscode.CodeActionKind.RefactorRewrite] }));
+    this.subscriptions.push(vscode.languages.registerCodeLensProvider(selector, {
+      provideCodeLenses: async (document, token) => {
+        if (!vscode.workspace.isTrusted || !vscode.workspace.getWorkspaceFolder(document.uri)) return [];
+        const symbols = await vscode.commands.executeCommand<(vscode.DocumentSymbol | vscode.SymbolInformation)[]>('vscode.executeDocumentSymbolProvider', document.uri);
+        if (token.isCancellationRequested) return [];
+        const lenses: vscode.CodeLens[] = [];
+        const visit = (symbol: vscode.DocumentSymbol | vscode.SymbolInformation) => {
+          const range = 'selectionRange' in symbol ? symbol.range : symbol.location.range;
+          if (lenses.length < 90 && [vscode.SymbolKind.Function, vscode.SymbolKind.Method, vscode.SymbolKind.Constant].includes(symbol.kind)) {
+            for (const [title, workflow] of [['Prove', 'autoprove'], ['Explain', 'learn'], ['Refactor', 'refactor']]) lenses.push(new vscode.CodeLens(new vscode.Range(range.start, range.start), { title: `Eureka: ${title}`, command: 'eureka.runAtSelection', arguments: [document.uri, range, workflow] }));
+          }
+          if ('children' in symbol) symbol.children.forEach(visit);
+        };
+        symbols?.forEach(visit); return lenses;
+      },
+    }));
   }
   private async refresh() {
-    if (!this.panel || this.refreshing || this.disposed) return;
+    this.status.text = this.processes.size ? `$(sync~spin) Eureka · ${this.processes.size} running` : '$(sparkle) Eureka';
+    if (this.leanEditor() || this.processes.size) this.status.show(); else this.status.hide();
+    if ((!this.panel && !this.sidebar) || this.refreshing || this.disposed) return;
     this.refreshing = true;
     try {
-      const run = this.getRun();
-      if (!run) { await this.panel.webview.postMessage({ type: 'state', runs: this.runs, selected: null }); return; }
+      const run = this.getRun(), editor = this.leanEditor(), settings = this.settings(), keyEndpoint = keyId(settings.baseUrl);
+      if (this.keyStatus?.endpoint !== keyEndpoint || this.keyStatus.noBearerAuth !== settings.noBearerAuth) this.keyStatus = { endpoint: keyEndpoint, noBearerAuth: settings.noBearerAuth, configured: settings.noBearerAuth || !!(await this.context.secrets.get(keyEndpoint)) };
+      const base = {
+        type: 'state', selected: run?.id ?? null,
+        runs: this.runs.slice(0, 100).map(r => ({ id: r.id, workflow: r.workflow, model: r.model, prompt: r.prompt?.slice(0, 200), started: r.started, status: r.status, parentRun: r.parentRun })),
+        context: { file: editor ? vscode.workspace.asRelativePath(editor.document.uri) : undefined, selection: editor && !editor.selection.isEmpty ? `${editor.selection.start.line + 1}–${editor.selection.end.line + 1}` : undefined, model: settings.model, connected: this.keyStatus.configured, runtimeReady: !!settings.harnessPath, trusted: vscode.workspace.isTrusted },
+        workflows: workflows.map(([name, description]) => ({ name, description })),
+      };
+      if (!run) { void vscode.commands.executeCommand('setContext', 'eureka.reviewReady', false); for (const view of this.webviews()) await view.postMessage({ ...base, review: null }); return; }
       const reader = this.reader(run); await reader.read(); await this.captureReceipts(run);
       const turns = groupTurns(reader.visibleEvents).filter(tr => this.agentFilter === 'all' || tr.attempt === this.agentFilter);
       const agents = await Promise.all([...reader.agents.values()].map(async ({ artifacts: _artifacts, request, response: _response, candidate: _candidate, ...a }) => {
@@ -436,13 +685,17 @@ class Eureka implements vscode.Disposable {
           try { stream = await streamPreview(await containedFile(run.directory, request.replace(/request-(\d+)\.json$/, 'stream-$1.jsonl'))); }
           catch { /* A stream may not exist yet or may be outside an imported run. */ }
         }
-        return { ...a, stream };
+        return { ...a, stream, hasCandidate: !!_candidate };
       }));
-      await this.panel.webview.postMessage({ type: 'state', runs: this.runs.map(r => ({ id: r.id, workflow: r.workflow, model: r.model, started: r.started, status: r.status })), selected: run.id,
-        run: { workflow: run.workflow, model: run.model, status: run.status, files: run.files, exitCode: run.exitCode, owned: this.processes.has(run.id), reviewable: !!run.root, imported: !run.root },
-        agents, usage: reader.usage,
-        malformed: reader.malformed, error: reader.error, droppedEvents: reader.droppedEvents, agentLimitReached: reader.agentLimitReached, historical: reader.historyActive, hasEarlier: reader.hasEarlier, turns: turns.slice(-this.pageSize), totalTurns: turns.length, filter: this.agentFilter,
-        tools: reader.totalTools, events: reader.seq });
+      const review = this.reviewSession?.runId === run.id ? publicReview(this.reviewSession) : null;
+      void vscode.commands.executeCommand('setContext', 'eureka.reviewReady', !!review && !review.busy && review.files.some(f => f.status === 'pending' || f.status === 'unsaved'));
+      const state = { ...base,
+        run: { workflow: run.workflow, prompt: run.prompt, model: run.model, status: run.status, files: run.files, exitCode: run.exitCode, owned: this.processes.has(run.id), reviewable: !!run.root, imported: !run.root, parentRun: run.parentRun, dismissed: run.dismissed },
+        review, agents, usage: reader.usage,
+        malformed: reader.malformed, error: reader.error, droppedEvents: reader.droppedEvents, agentLimitReached: reader.agentLimitReached, historical: reader.historyActive, hasEarlier: reader.hasEarlier,
+        turns: turns.slice(-this.pageSize), totalTurns: turns.length, filter: this.agentFilter, tools: reader.totalTools, events: reader.seq,
+      };
+      for (const view of this.webviews()) await view.postMessage(state);
     } finally { this.refreshing = false; }
   }
   async shutdown() {

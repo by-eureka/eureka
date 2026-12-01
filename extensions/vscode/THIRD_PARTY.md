@@ -23,3 +23,6 @@ present in that reference checkout. The extension package is marked
 The workflow guides remain in the separately installed harness and retain the
 MIT attribution in `harness/workflows/LICENSE`. The VSIX contains no harness,
 Lean SDK, model, runtime image, or frontend account/service code.
+
+Bounded inline source comparisons use `diff` (jsdiff), under its BSD-3-Clause
+license. The production dependency and its LICENSE file are included in the VSIX.

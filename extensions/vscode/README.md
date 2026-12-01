@@ -3,7 +3,7 @@
 Run Eureka's Docker-sandboxed workflows from an existing Lake project using your
 own model endpoint. Inspect the live agent timeline, tool arguments and outputs,
 Lean diagnostics, token plots, requests, and provider-visible reasoning. Review
-candidate diffs and apply them as undoable editor changes.
+candidate diffs, accept and save changes, and undo them from the same view.
 
 This extension wraps the **dev** harness and preserves project toolchain pins.
 It reuses the trajectory logic from [eureka-web](https://github.com/by-eureka/eureka-web)
@@ -15,15 +15,15 @@ Preview packages are built under the `by-eureka/eureka` GitHub repository.
 Open the pull request's **tests → vscode** workflow job and download the
 `eureka-vscode-linux-<commit>` artifact. It contains:
 
-- `eureka-lean-0.1.0-linux-x64.vsix` for ordinary Intel/AMD Linux machines.
-- `eureka-lean-0.1.0-linux-arm64.vsix` for ARM64 Linux machines, including GB10.
+- `eureka-lean-0.2.1-linux-x64.vsix` for ordinary Intel/AMD Linux machines.
+- `eureka-lean-0.2.1-linux-arm64.vsix` for ARM64 Linux machines, including GB10.
 - `SHA256SUMS` and `build-info.json` identifying the source commit and package hashes.
 
 Extract the artifact and check it on the Linux machine:
 
 ```sh
 sha256sum --check SHA256SUMS
-code --install-extension eureka-lean-0.1.0-linux-arm64.vsix
+code --install-extension eureka-lean-0.2.1-linux-arm64.vsix
 ```
 
 Use the `linux-x64` filename for an x64 machine. The VS Code GUI equivalent is
@@ -57,14 +57,14 @@ See [security review and remaining limits](SECURITY_REVIEW.md).
 
 ## Runtime setup
 
-v0.1 runs **locally on Linux**, with Ubuntu 24.04 as the automatic system-install
+v0.2 runs **locally on Linux**, with Ubuntu 24.04 as the automatic system-install
 target. Install the extension in VS Code on your Linux machine. The project,
 harness, Docker containers, model API requests and verification all run on that
 same machine. In a Remote SSH window, that machine is the SSH host. There is no separate execution-host service to configure.
 
 Running requires Docker, Rust-built Eureka,
 elan with the project's toolchain installed, Bubblewrap, and a working systemd
-user session. macOS and Windows execution are outside the v0.1 scope.
+user session. macOS and Windows execution are outside the v0.2 scope.
 
 Run **Eureka: Set Up Local Runtime**, also available in the dashboard and the
 extension's Getting Started walkthrough. The managed setup:
@@ -169,14 +169,26 @@ build inputs, prepare a supported Eureka template explicitly.
 Existing harness templates with root `config.json` and optional
 `proof-files.json` work directly, without `.eureka/project.json`.
 
-Then use the Command Palette or the Lean editor / Explorer context menu:
+Click the **Eureka ε** Activity Bar icon (or run **Eureka: Open Assistant**).
+Choose a workflow and scope in the composer, describe the task, and press Enter.
+Shift+Enter adds a new line. Your draft stays intact while a run is active.
+The composer retains the last Lean editor as context when you focus the sidebar.
+The model button opens endpoint configuration; setup is available from the menu.
 
-- **Run Workflow on Current File**: edit one declared proof file.
-- **Ask about Selection**: include selected Lean text and line numbers in the
-  task; the editable scope remains the whole file.
-- **Run Workflow on Selected Files**: select several files in Explorer, or pick
-  configured files from the palette.
-- **Run Workflow on Project**: edit all configured proof files in one attempt.
+Native entry points also include:
+
+- **CodeLens** above declarations: Prove, Explain, and Refactor. These use the
+  Lean extension's document symbols, so they appear when that provider is ready.
+- **Code Actions** for Lean selections and lines, plus editor context actions.
+- **Explorer** actions on selected Lean files or a folder of configured files.
+- **Command Palette** actions for the current file, a selection, files, or project.
+- **Ctrl+Alt+E** to open Eureka, **Ctrl+Alt+Enter** to ask about a selection
+  (Cmd+Option on a Mac client).
+- A **status bar** entry and native progress with cancellation.
+
+Selection scope includes the passage and line numbers in the task; its editable
+scope remains the whole file. Folder scope includes configured proof files
+inside that folder. Project scope includes all configured proof files.
 
 Choose among `autoprove`, `prove`, `disprove`, `draft`, `formalize`,
 `autoformalize`, `refactor`, `golf`, `review`, `diagnose`, `learn`, and
@@ -190,15 +202,21 @@ if other required proofs still have holes. Use the project scope for those tasks
 
 ## Follow and review a run
 
-The dashboard shows lead/helper relationships, completed model turns, live
-provider-visible stream tails, paired tool calls, Lean summaries, compactions,
-reports, and output/reasoning token plots. Filter by agent and load earlier
-turns or disk-backed historical pages to inspect the full timeline. Live windows
-retain at most 1,000 normalized events and 128 agent summaries; nested data and
-individual record sizes are bounded. Long event fields are abbreviated in the
-view; **Full record**, **Model request**, and **Raw JSONL** expose saved data.
-**Provider-visible reasoning** opens text or summaries actually returned by the
-provider. Hidden or encrypted reasoning is not available.
+**Task** shows the instructions, current phase, recent tool activity, and saved
+result. **Trace** shows one compact row per model turn. Expand only the turns
+you want, then click a tool or Answer / Reasoning / Request to open its inspector.
+Search loaded turns, filter edits or Lean diagnostics, choose an agent, or click
+the token activity chart. Scrolling up pauses following; **Jump to latest**
+resumes it. Earlier pages load from disk. The sidebar's expand button opens the
+same task in an editor tab with more space.
+
+Live windows retain at most 1,000 normalized events and 128 agent summaries;
+nested data and individual record sizes are bounded. **Full record**, **Model
+request**, and **Raw JSONL** expose saved data. **Provider-visible reasoning**
+shows text or summaries actually returned by the provider. Hidden or encrypted
+reasoning is not available. **Show findings in Problems** publishes the loaded
+candidate's diagnostics with an explicit candidate label; source links open only
+configured workspace proof files.
 
 **Stop & save candidate** sends SIGTERM to the controller, allowing the harness
 to cancel/join agents, capture candidates, and remove their containers. It does
@@ -209,16 +227,29 @@ host, stored runs are labeled “controller unavailable”; this preview will no
 signal a persisted PID that might have been reused. Use the original controller
 session and normal harness/Docker recovery tools in that case.
 
-After completion, **Review candidate diff** opens read-only plain-text snapshots
-of your working files and the candidate. Generated `.lean` files are never
-opened as Lean documents during review, because host Lean tooling can execute
-source while elaborating it. **Apply candidate…** explicitly selects an attempt and replaces
-all its declared proof files in one undoable workspace edit, leaving them
-unsaved. Application refuses if a target changed since the run started.
-Applying is an explicit acceptance of code into your trusted project: normal
-Lean tooling may execute `#eval`, elaborators or plugins in accepted source,
-including source whose named mathematical obligations were kernel-verified.
+After completion, click **Review changes**. **Changes** contains the file list,
+a bounded unified diff, the verification label, and a persistent **Accept & save**
+action. Multi-file reviews also offer **Accept all & save**. Acceptance applies
+one undoable workspace edit and saves the chosen files. The view then offers
+**Open file** and **Undo accepted changes**; Undo restores and saves the previous
+contents only if there are no newer edits. The editor's normal Undo also works.
+**Discard changes** keeps your workspace source and dismisses the candidate.
+The saved run stays available under **Review again**; no artifacts are deleted.
+If your files changed since the task began, automatic acceptance is disabled;
+**Refresh comparison** rereads the workspace after a conflict or review error.
+
+**Full comparison** opens VS Code's native read-only diff. Both sides are virtual
+plaintext snapshots with `.txt` names. Generated `.lean` file URIs are never
+opened during review: host Lean tooling can execute source during elaboration.
+Accepting is an explicit addition of executable code to your trusted project.
+Normal Lean tooling may execute `#eval`, elaborators or plugins in accepted
+source, including source whose named mathematical obligations were verified.
 Candidates from reports or unfinished runs remain visibly **not certified**.
+
+**Continue from this result** starts a new attempt in the same project and proof
+scope, seeded with the previous saved candidate after its integrity check.
+It is a new run with new API usage; it does not steer an already-running model.
+
 A `verified` trace status describes the completed attempt. Private owned runs
 capture persisted SHA-256 receipts; modified candidate bytes are refused, and
 legacy candidates without a receipt stay uncertified. Imported trace statuses
@@ -246,7 +277,8 @@ literal text in a webview with a restrictive Content Security Policy.
 `npm test` checks JSONL tailing and rotation, UTF-8 boundaries, turn grouping,
 usage aggregation, reasoning/stream extraction, endpoint-scoped credentials,
 project snapshots, artifact containment, literal process arguments, graceful
-cancellation, and DOM rendering of untrusted trace content. These tests use a
+cancellation, conflict detection, bounded diff previews, long-run collapse/filter
+behavior, draft retention, keyboard tab navigation, discard, and literal DOM rendering of untrusted trace content. These tests use a
 scripted controller; a real model/Docker/Lean end-to-end run is a separate check.
 The setup planner and installer syntax/argument rejection are checked here;
 full OS installation requires validation on a clean Ubuntu 24.04 machine.
@@ -262,3 +294,17 @@ For a bounded paid-model check on the Linux execution host,
 `eureka-local-demo` project. It permits at most six model turns and 2,048 output
 tokens per turn, then requires independent verification. Do not place API keys
 in shell command arguments or project files.
+
+Run `npm run test:host` for a native VS Code check (on Linux CI:
+`xvfb-run -a npm run test:host`). It downloads VS Code 1.95.3, the minimum
+supported series, into the ignored `.vscode-test` directory. To reuse an existing
+VS Code binary, set `EUREKA_VSCODE_EXECUTABLE` to its Electron executable.
+The runner creates an isolated profile and workspace; no user project, model API
+or Docker runtime is used.
+
+This checks native code actions and declaration lenses, plaintext comparison
+documents, actual accept/save/undo/discard, asynchronous save participants,
+source-path replacement and protection of newer edits. It seeds history with an
+in-memory ExtensionContext and uses real VS Code APIs for editor and save
+operations. The lower-level `test/host.ts` also accepts `EUREKA_SMOKE_WORKSPACE`
+and `EUREKA_SMOKE_RESULT` when invoked directly by `--extensionTestsPath`.

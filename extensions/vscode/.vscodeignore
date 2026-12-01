@@ -1,7 +1,6 @@
 .vscode/**
 src/**
 test/**
-node_modules/**
 tsconfig.json
 package-lock.json
 dist/test/**
@@ -12,3 +11,5 @@ SHA256SUMS
 build-info.json
 scripts/package.cjs
 examples/**
+scripts/test-host.cjs
+.vscode-test/**

@@ -18,6 +18,23 @@ arguments, and the existing Docker environment boundary prevent straightforward
 trace/script injection. Controller and setup environments now use an allowlist
 instead of inheriting unrelated tokens and interpreter startup hooks.
 
+## v0.2 interaction review
+
+The follow-up review examined sidebar messages, inline diffs, acceptance, saving,
+and Undo. It found two regressions: Undo did not revalidate its destination path,
+and the accepted hash could accidentally include edits made by a save participant.
+Both are fixed. Undo rechecks containment and canonical identity. Automatic Undo
+is granted only when the post-save document exactly matches the reviewed
+candidate and has no newer unsaved edits. Otherwise, newer contents are kept and
+the view explains why automatic Undo is unavailable.
+
+The independent reviewer found no remaining blocking security regression in
+these changes. Candidate source stays literal and plaintext until acceptance,
+and current review IDs, workspace trust and candidate receipts still gate edits.
+Discard dismisses the proposal in history and preserves workspace files and
+artifacts. Native host tests exercise real saves, asynchronous save participants,
+source-path replacement, filesystem aliases, newer edits and discard.
+
 ## Trust boundaries and remaining limits
 
 - Applying source is an explicit acceptance action into a trusted Lean project.
@@ -44,6 +61,9 @@ instead of inheriting unrelated tokens and interpreter startup hooks.
 Regression tests cover literal trace rendering, nested/large trace bounds and
 historical pages, HTTPS rules, environment filtering, symlink containment,
 candidate modification rejection, project snapshots and graceful cancellation.
+Native VS Code tests additionally cover Code Actions/CodeLens, plaintext native
+comparison documents, accept/save/undo, save-participant changes, path replacement
+and protection of newer editor contents.
 
 A real Linux ARM64 test with an existing Lean 4.35 runtime used the extension's
 snapshot/invocation/controller/trace code and a scripted loopback Responses API.
@@ -59,3 +79,8 @@ Still required before a general release: a clean Ubuntu 24.04 bootstrap from
 missing tools, end-user permission/relogin flows, and a real user-driven review
 with the Lean extension installed. This review is not a proof of security or a
 claim that accepted Lean source is safe to execute.
+
+The installed production dependency audit reports no known advisories. The dev
+packaging tools currently report three moderate transitive glob/minimatch
+advisories; `npm audit fix` does not resolve them within the current dependency
+constraints. Those development dependencies are excluded from the VSIX.

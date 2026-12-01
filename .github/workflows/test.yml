@@ -19,6 +19,9 @@ jobs:
         working-directory: extensions/vscode
       - run: npm test
         working-directory: extensions/vscode
+      - name: Check native VS Code interactions
+        run: xvfb-run -a npm run test:host
+        working-directory: extensions/vscode
       - run: npm run package
         working-directory: extensions/vscode
       - name: Upload Linux extension preview

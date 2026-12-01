@@ -2,7 +2,7 @@
   "name": "eureka-lean",
   "displayName": "Eureka for Lean",
   "description": "Run local Linux Eureka Lean workflows with your model endpoint and inspect their trajectories.",
-  "version": "0.1.0",
+  "version": "0.2.1",
   "publisher": "by-eureka",
   "license": "UNLICENSED",
   "engines": {
@@ -40,6 +40,40 @@
   },
   "contributes": {
     "commands": [
+      {
+        "command": "eureka.openAssistant",
+        "title": "Eureka: Open Assistant",
+        "icon": "$(comment-discussion)"
+      },
+      {
+        "command": "eureka.newTask",
+        "title": "Eureka: New Task",
+        "icon": "$(add)"
+      },
+      {
+        "command": "eureka.reviewChanges",
+        "title": "Eureka: Review Changes",
+        "icon": "$(diff)"
+      },
+      {
+        "command": "eureka.openFullComparison",
+        "title": "Eureka: Open Full Read-Only Comparison"
+      },
+      {
+        "command": "eureka.applyReviewedChanges",
+        "title": "Eureka: Accept Reviewed Changes and Save",
+        "shortTitle": "Accept & save",
+        "icon": "$(check)"
+      },
+      {
+        "command": "eureka.undoReviewedChanges",
+        "title": "Eureka: Undo Accepted Changes",
+        "icon": "$(discard)"
+      },
+      {
+        "command": "eureka.discardReviewedChanges",
+        "title": "Eureka: Discard Reviewed Changes"
+      },
       {
         "command": "eureka.setup",
         "title": "Eureka: Set Up Local Runtime"
@@ -87,6 +121,14 @@
       {
         "command": "eureka.checkSetup",
         "title": "Eureka: Check Runtime Setup"
+      },
+      {
+        "command": "eureka.runFolder",
+        "title": "Eureka: Run Workflow on Folder"
+      },
+      {
+        "command": "eureka.showFindings",
+        "title": "Eureka: Show Findings in Problems"
       }
     ],
     "menus": {
@@ -107,6 +149,30 @@
           "command": "eureka.runFiles",
           "when": "resourceExtname == .lean && isWorkspaceTrusted",
           "group": "eureka@1"
+        },
+        {
+          "command": "eureka.runFolder",
+          "when": "explorerResourceIsFolder && isWorkspaceTrusted",
+          "group": "eureka@2"
+        }
+      ],
+      "view/title": [
+        {
+          "command": "eureka.newTask",
+          "when": "view == eureka.assistant",
+          "group": "navigation@1"
+        },
+        {
+          "command": "eureka.openDashboard",
+          "when": "view == eureka.assistant",
+          "group": "navigation@2"
+        }
+      ],
+      "editor/title": [
+        {
+          "command": "eureka.applyReviewedChanges",
+          "when": "eureka.reviewReady && (activeWebviewPanelId == 'eureka.trajectory' || resourceScheme == eureka-record)",
+          "group": "navigation@1"
         }
       ]
     },
@@ -233,6 +299,38 @@
           }
         ]
       }
+    ],
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "eureka",
+          "title": "Eureka",
+          "icon": "media/eureka.svg"
+        }
+      ]
+    },
+    "views": {
+      "eureka": [
+        {
+          "type": "webview",
+          "id": "eureka.assistant",
+          "name": "Eureka",
+          "contextualTitle": "Eureka · Lean assistant"
+        }
+      ]
+    },
+    "keybindings": [
+      {
+        "command": "eureka.openAssistant",
+        "key": "ctrl+alt+e",
+        "mac": "cmd+alt+e"
+      },
+      {
+        "command": "eureka.runSelection",
+        "key": "ctrl+alt+enter",
+        "mac": "cmd+alt+enter",
+        "when": "resourceExtname == .lean && editorHasSelection && isWorkspaceTrusted"
+      }
     ]
   },
   "scripts": {
@@ -241,14 +339,19 @@
     "test": "npm run compile && node --test dist/test/*.test.js",
     "vscode:prepublish": "npm run compile",
     "package": "node scripts/package.cjs",
-    "check-package": "vsce ls"
+    "check-package": "vsce ls",
+    "test:host": "npm run compile && node scripts/test-host.cjs"
   },
   "devDependencies": {
     "@types/jsdom": "^30.0.0",
     "@types/node": "^22.0.0",
     "@types/vscode": "~1.95.0",
+    "@vscode/test-electron": "^3.1.0",
     "@vscode/vsce": "^3.0.0",
     "jsdom": "^29.1.1",
     "typescript": "^5.7.0"
+  },
+  "dependencies": {
+    "diff": "^9.0.0"
   }
 }
