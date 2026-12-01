@@ -1,0 +1,14 @@
+.vscode/**
+src/**
+test/**
+node_modules/**
+tsconfig.json
+package-lock.json
+dist/test/**
+**/*.map
+*.vsix
+.gitignore
+SHA256SUMS
+build-info.json
+scripts/package.cjs
+examples/**

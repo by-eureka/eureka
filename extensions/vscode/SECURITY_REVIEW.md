@@ -1,0 +1,57 @@
+# Preview security review
+
+A separate reviewer examined the extension, installer, and controller boundary.
+The first implementation had security defects and should not be distributed.
+This branch addresses the following findings before distribution as a preview.
+
+| Finding | Severity | Change |
+| --- | --- | --- |
+| Reviewing a generated `.lean` file could activate host Lean tooling and execute top-level IO before acceptance. | High | Both diff sides are now read-only virtual `.txt` snapshots explicitly marked plaintext. Generated Lean file URIs are never opened for review. |
+| A remote HTTP endpoint could receive credentials and source in cleartext. | Medium | HTTPS is required outside loopback addresses; loopback requests bypass inherited proxies. The harness rejects all provider redirects to prevent protocol downgrades. Endpoint keys remain scoped in SecretStorage. |
+| A candidate could change while retaining its previous verified label. | Medium | Controller-owned runs capture persisted SHA-256 receipts before review/application; changed artifacts are refused. Legacy candidates without receipts stay uncertified. Imported traces are labeled unauthenticated. |
+| An imported trace could exhaust extension-host memory or amplify raw JSON through pretty-printing. | Medium | Event text/nesting, live records, agents and rendered pages are bounded. Earlier history is paged from disk. Raw records are displayed without indentation amplification. |
+| File checks reopened source paths, leaving symlink/size race windows. | Lower priority; requires concurrent host filesystem mutation | Linux reads now pin directories through file descriptors, reject symlink components with `O_NOFOLLOW`, bound actual reads, and check file identity metadata. Source snapshots use these reads instead of `copyFile`. |
+
+The reviewer confirmed that the high-severity pre-acceptance execution path is
+closed. CSP, literal DOM rendering, command whitelisting, direct process
+arguments, and the existing Docker environment boundary prevent straightforward
+trace/script injection. Controller and setup environments now use an allowlist
+instead of inheriting unrelated tokens and interpreter startup hooks.
+
+## Trust boundaries and remaining limits
+
+- Applying source is an explicit acceptance action into a trusted Lean project.
+  Normal host Lean tooling may execute `#eval`, elaborators, plugins or native
+  code in accepted source. Kernel acceptance of named mathematical declarations
+  does **not** certify arbitrary source as safe to execute. Review before applying.
+- Receipts bind artifacts at the extension's first observation of a completed
+  owned run. They detect later modification; they are not verifier-emitted hashes
+  of the exact `Frozen` bytes. A stronger attestation should come from the harness.
+- A process with the same OS account can alter the extension, its settings, or
+  private artifacts. This is not the isolated agent's access level. Stream-tail
+  and workspace-configuration operations retain some local filesystem race
+  windows and should not be treated as defenses against an already compromised
+  host account.
+- Setup trusts official upstream Rust/elan installers, package repositories and
+  container build inputs. It is not a fully hermetic or offline installer. OS
+  package installation, Docker-group access and the scoped AppArmor policy are
+  explicit opt-in system changes, not implied by installing the VSIX.
+- Files, prompts and provider-visible reasoning are saved privately on the host
+  and sent to the configured model provider as required for the workflow.
+
+## Validation
+
+Regression tests cover literal trace rendering, nested/large trace bounds and
+historical pages, HTTPS rules, environment filtering, symlink containment,
+candidate modification rejection, project snapshots and graceful cancellation.
+
+A real Linux ARM64 test with an existing Lean 4.35 runtime used the extension's
+snapshot/invocation/controller/trace code and a scripted loopback Responses API.
+It independently verified two Lean proofs, saved a candidate on SIGTERM, confirmed
+that both runs' containers were removed, and left workspace source unchanged.
+No paid model or model API credential was used.
+
+Still required before a general release: a clean Ubuntu 24.04 bootstrap from
+missing tools, end-user permission/relogin flows, and a real user-driven review
+with the Lean extension installed. This review is not a proof of security or a
+claim that accepted Lean source is safe to execute.
