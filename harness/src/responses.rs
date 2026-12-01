@@ -251,13 +251,10 @@ impl Client {
             !bearer_auth || !extra_headers.contains_key(reqwest::header::AUTHORIZATION),
             "pass --no-bearer-auth to supply an explicit Authorization header"
         );
-        // reqwest strips standard credentials on cross-origin redirects, but custom
-        // gateway headers can have arbitrary names. Send them only to the configured URL.
-        let mut builder = reqwest::Client::builder();
-        if !extra_headers.is_empty() {
-            builder = builder.redirect(reqwest::redirect::Policy::none());
-        }
-        let http = builder
+        // Keep credentials, proof text and reasoning on the configured endpoint.
+        // In particular, never follow a provider's HTTPS-to-HTTP downgrade.
+        let http = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
             .connect_timeout(Duration::from_secs(30))
             // Also bound silent waits for headers and HTTP error bodies. Each
             // successful read resets this timer; it is not a total deadline.

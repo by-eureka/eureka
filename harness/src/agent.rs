@@ -19,7 +19,7 @@ use std::time::Instant;
 
 #[derive(Clone, Debug)]
 pub struct AgentConfig {
-    /// HTTP retries within a turn don't count against this.
+    /// Zero means unlimited. HTTP retries and compactions don't consume turns.
     pub max_turns: usize,
     pub cache_dir: Option<PathBuf>,
     pub capture_requests: bool,
@@ -90,7 +90,7 @@ async fn run_loop(
     let mut compactions = 0;
     let mut compacted_since_response = false;
 
-    'turns: while outcome.turns < config.max_turns {
+    'turns: while config.max_turns == 0 || outcome.turns < config.max_turns {
         if ctx.stop.is_cancelled() {
             outcome.termination = "cancelled".into();
             break;

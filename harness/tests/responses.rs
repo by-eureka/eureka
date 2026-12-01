@@ -96,6 +96,32 @@ async fn settle(ready: impl Fn() -> bool) {
 }
 
 #[tokio::test]
+async fn provider_redirects_are_not_followed() {
+    let target = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mut r = Request::start(Duration::from_secs(300)).await;
+    r.socket
+        .write_all(
+            format!(
+                "HTTP/1.1 307 Temporary Redirect\r\nLocation: http://{}/redirected\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                target.local_addr().unwrap()
+            )
+            .as_bytes(),
+        )
+        .await
+        .unwrap();
+    settle(|| r.task.is_finished()).await;
+    let error = (&mut r.task).await.unwrap().unwrap_err().to_string();
+    assert!(error.contains("307"), "{error}");
+    tokio::time::resume();
+    assert!(
+        tokio::time::timeout(Duration::from_millis(50), target.accept())
+            .await
+            .is_err(),
+        "the redirect destination must receive no request"
+    );
+}
+
+#[tokio::test]
 async fn active_reasoning_can_exceed_thirty_minutes() {
     let mut r = Request::start(Duration::from_secs(300)).await;
     r.socket.write_all(SSE_HEADERS).await.unwrap();

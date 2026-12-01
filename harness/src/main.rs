@@ -76,8 +76,12 @@ struct Cli {
     /// Reasoning effort: low, high, max.
     #[arg(long, default_value = "high")]
     effort: String,
+    /// Model turns per attempt (0 means unlimited).
     #[arg(long, default_value_t = 60)]
     max_turns: usize,
+    /// Remove the turn limit; continue until completion, cancellation or error.
+    #[arg(long, conflicts_with = "max_turns")]
+    unlimited_turns: bool,
     /// Output token cap per model turn (reasoning included).
     #[arg(long, default_value_t = 32_768)]
     max_output_tokens: u32,
@@ -289,7 +293,11 @@ async fn main() -> Result<()> {
         },
         trace: Arc::new(trace::Trace::open(&cli.trace)?),
         agent: AgentConfig {
-            max_turns: cli.max_turns,
+            max_turns: if cli.unlimited_turns {
+                0
+            } else {
+                cli.max_turns
+            },
             cache_dir: cli.cache_dir,
             capture_requests: cli.capture_requests,
             dont_give_up: cli.dont_give_up,
@@ -381,6 +389,28 @@ mod tests {
     use serde_json::json;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
+
+    #[test]
+    fn unlimited_turns_is_explicit_and_conflicts_with_a_finite_limit() {
+        let base = [
+            "harness",
+            "--template",
+            ".",
+            "--packages",
+            ".",
+            "--store",
+            ".",
+        ];
+        let parsed = Cli::try_parse_from(base.into_iter().chain(["--unlimited-turns"])).unwrap();
+        assert!(parsed.unlimited_turns);
+        assert!(
+            Cli::try_parse_from(
+                base.into_iter()
+                    .chain(["--unlimited-turns", "--max-turns", "20"])
+            )
+            .is_err()
+        );
+    }
 
     #[test]
     fn custom_headers_require_an_explicit_destination() {
