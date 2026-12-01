@@ -271,6 +271,29 @@ in the new modules to start a proof workflow.
 [Dataset playground instructions](examples/datasets.md) cover StochBench, the
 LeetCode/Aeneas examples, notes inputs and their different runtime requirements.
 
+## Browse and delete runs
+
+Open **Runs** in the Eureka sidebar, its history icon, or **Eureka: Browse Runs**
+from the Command Palette. Search tasks, file names, projects and models across
+all saved runs. Filter by project or status, sort by date, and page through 50
+results at a time. Stars pin useful runs; the pencil gives a task a recognizable
+name. **Quick switch…** / **Eureka: Switch Run** opens VS Code's searchable picker.
+The sidebar and editor keep separate search filters.
+
+Use a row's trash button, or check multiple rows and choose **Delete (N)**.
+**Select page** selects eligible runs on that page; selections carry across pages
+and clear when you change the filters. **Eureka: Delete Saved Runs** offers a
+native multi-select picker. A confirmation names the runs and explains what will
+be removed. Deletion permanently removes owned run traces, snapshots and candidates.
+Workspace files, including previously accepted changes, stay intact. Imported
+trajectories lose only their history entry; their source files stay intact.
+
+Active runs cannot be deleted. Detached runs require evidence that their
+controller has exited; when no PID or completion metadata exists, return to the
+original window to stop the run. Deletion markers prevent another open window
+from bringing deleted entries back. Saved history no longer stops at 100 entries;
+older runs with valid metadata are recovered from extension storage on startup.
+
 ## Follow and review a run
 
 **Task** shows the instructions, current phase, recent tool activity, and saved

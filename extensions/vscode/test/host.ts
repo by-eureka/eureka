@@ -4,6 +4,8 @@ import * as assert from 'node:assert/strict';
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import { activate, deactivate } from '../src/extension';
+import { randomUUID } from 'node:crypto';
+import { rememberRunDeletion } from '../src/runHistory';
 import { candidateReceipt } from '../src/candidate';
 export async function run() {
   const extension = vscode.extensions.getExtension('by-eureka.eureka-lean');
@@ -11,8 +13,9 @@ export async function run() {
   await extension.activate();
   assert.ok(extension.isActive, 'Extension activates');
   const commands = await vscode.commands.getCommands(true);
-  for (const command of ['setup', 'runFile', 'runSelection', 'runFiles', 'runProject', 'configureModel', 'openDashboard', 'openTrace', 'stop', 'checkSetup', 'openAssistant', 'newTask', 'reviewChanges', 'applyReviewedChanges', 'undoReviewedChanges', 'discardReviewedChanges', 'openFullComparison', 'runFolder', 'showFindings']) assert.ok(commands.includes(`eureka.${command}`), `Command ${command} is registered`);
+  for (const command of ['setup', 'runFile', 'runSelection', 'runFiles', 'runProject', 'configureModel', 'openDashboard', 'openTrace', 'stop', 'checkSetup', 'openAssistant', 'browseRuns', 'switchRun', 'deleteRuns', 'newTask', 'reviewChanges', 'applyReviewedChanges', 'undoReviewedChanges', 'discardReviewedChanges', 'openFullComparison', 'runFolder', 'showFindings']) assert.ok(commands.includes(`eureka.${command}`), `Command ${command} is registered`);
   await vscode.commands.executeCommand('eureka.openAssistant');
+  await vscode.commands.executeCommand('eureka.browseRuns');
   await vscode.commands.executeCommand('eureka.openDashboard');
   for (let n = 0; n < 100 && !vscode.window.tabGroups.all.flatMap(g => g.tabs).some(tab => tab.label === 'Eureka · Lean workflows'); n++) await new Promise(resolve => setTimeout(resolve, 50));
   assert.equal(vscode.window.tabGroups.all.flatMap(g => g.tabs).filter(tab => tab.label === 'Eureka · Lean workflows').length, 1, 'Dashboard opens');
@@ -142,5 +145,12 @@ async function reviewLifecycle(extensionUri: vscode.Uri, root: string) {
     const resetBatch = new vscode.WorkspaceEdit(); resetBatch.replace(edited.uri, new vscode.Range(edited.positionAt(0), edited.positionAt(edited.getText().length)), after);
     await vscode.workspace.applyEdit(resetBatch); await edited.save(); await vscode.commands.executeCommand('eureka.undoReviewedChanges');
     for (const file of batchFiles) assert.equal(await fs.stat(path.join(root, file)).catch(() => null), null, 'Unmodified batch can be undone');
+    await deactivate();
+    const history = Array.from({ length: 150 }, (_, i) => ({ ...noteRun, id: randomUUID(), started: i }));
+    storage.set('runs', history); activate(context); await deactivate();
+    assert.equal((storage.get('runs') as unknown[]).length, 150, 'Saving history retains entries beyond the old 100-run cutoff');
+    await rememberRunDeletion(directory, history[0].id);
+    storage.set('runs', history); activate(context); await deactivate();
+    assert.equal((storage.get('runs') as unknown[]).length, 149, 'A stale window history cannot resurrect a deleted run');
   } finally { await deactivate(); secretChange.dispose(); }
 }

@@ -60,6 +60,24 @@ runs checked StochBench and both LeetCode examples with their separate runtime
 profiles, plus a two-note translation/report workflow. No paid API was used
 for these checks.
 
+## Run history and deletion review
+
+The independent reviewer found three issues in the first history implementation:
+missing PID evidence allowed ambiguous detached-run deletion, stale windows could
+restore deleted entries, and malformed optional metadata could break history.
+All three were fixed and re-reviewed with no remaining blocking finding.
+
+Deletion requires workspace trust, a native confirmation, and a second active-run
+and path check immediately before removal. Only direct UUID directories beneath
+the extension's run storage authorize recursive deletion. Imported traces are
+reference-only. Symlinked storage is refused; symlinks inside an owned run are
+unlinked without following their targets. Missing PID evidence fails closed
+unless durable metadata confirms completion. Per-ID deletion markers are applied
+on save, refresh and recovery; partial batch failures report completed removals.
+Recovered records are bounded and validated before use. Regression tests use
+only temporary synthetic runs, including live PID checks, symlink targets,
+malformed records, history beyond 100 entries and stale-window recovery.
+
 ## Trust boundaries and remaining limits
 
 - Applying source is an explicit acceptance action into a trusted Lean project.

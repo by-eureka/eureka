@@ -51,6 +51,19 @@
         "icon": "$(add)"
       },
       {
+        "command": "eureka.browseRuns",
+        "title": "Eureka: Browse Runs",
+        "icon": "$(history)"
+      },
+      {
+        "command": "eureka.switchRun",
+        "title": "Eureka: Switch Run"
+      },
+      {
+        "command": "eureka.deleteRuns",
+        "title": "Eureka: Delete Saved Runs"
+      },
+      {
         "command": "eureka.reviewChanges",
         "title": "Eureka: Review Changes",
         "icon": "$(diff)"
@@ -173,9 +186,14 @@
           "group": "navigation@1"
         },
         {
-          "command": "eureka.openDashboard",
+          "command": "eureka.browseRuns",
           "when": "view == eureka.assistant",
           "group": "navigation@2"
+        },
+        {
+          "command": "eureka.openDashboard",
+          "when": "view == eureka.assistant",
+          "group": "navigation@3"
         }
       ],
       "editor/title": [
@@ -318,7 +336,7 @@
           },
           {
             "id": "targets",
-            "title": "Choose the project’s proof targets",
+            "title": "Choose the project\u2019s proof targets",
             "description": "[Configure proof files and required declarations](command:eureka.prepareProject)",
             "completionEvents": [
               "onCommand:eureka.prepareProject"
@@ -350,7 +368,7 @@
           "type": "webview",
           "id": "eureka.assistant",
           "name": "Eureka",
-          "contextualTitle": "Eureka · Lean assistant"
+          "contextualTitle": "Eureka \u00b7 Lean assistant"
         }
       ]
     },

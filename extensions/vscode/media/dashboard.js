@@ -4,7 +4,10 @@
   const remembered = vscode.getState?.() || {};
   const sidebar = document.body.dataset.layout === 'sidebar';
   const ui = { tab: remembered.tab || document.body.dataset.initialTab || 'task', query: '', kind: 'all', expanded: new Set(), follow: true, selectedTurn: '', detail: null, pending: false, continueFrom: false };
-  let state = null, taskSignature = '', traceSignature = '', reviewSignature = '', sessionSignature = '', detailRequest = 0;
+  const checkedRuns = new Set();
+  let historyTimer, historySignature = '', projectSignature = '';
+  const historyFilter = { query: '', status: 'all', project: '', sort: 'newest', page: 0 };
+  let state = null, taskSignature = '', traceSignature = '', reviewSignature = '', detailRequest = 0;
   const send = (type, fields = {}) => vscode.postMessage({ type, ...fields });
   const el = (tag, text, cls) => { const n = document.createElement(tag); if (text != null) n.textContent = String(text); if (cls) n.className = cls; return n; };
   const $ = id => document.getElementById(id);
@@ -13,7 +16,7 @@
   const compact = value => Number(value || 0) >= 1000 ? `${(Number(value) / 1000).toFixed(1)}k` : number(value);
   const time = value => new Date(value).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
   const persist = () => vscode.setState?.({ tab: ui.tab, draft: $('prompt').value, workflow: $('workflow').value, scope: $('scope').value });
-  const iconPaths = { plus: 'M8 2v12M2 8h12', arrow: 'M8 13V3M3.5 7.5 8 3l4.5 4.5', close: 'm4 4 8 8M12 4l-8 8', expand: 'm3 6 5 5 5-5', right: 'm6 3 5 5-5 5', check: 'm3 8 3 3 7-7', stop: 'M4 4h8v8H4z', search: 'M11 7a4 4 0 1 1-8 0 4 4 0 0 1 8 0Zm-1 3 4 4', external: 'M9 2h5v5M14 2 7 9M6 3H2v11h11v-4', refresh: 'M13 6a5 5 0 1 0 0 5M13 2v4H9' };
+  const iconPaths = { plus: 'M8 2v12M2 8h12', arrow: 'M8 13V3M3.5 7.5 8 3l4.5 4.5', close: 'm4 4 8 8M12 4l-8 8', expand: 'm3 6 5 5 5-5', right: 'm6 3 5 5-5 5', check: 'm3 8 3 3 7-7', stop: 'M4 4h8v8H4z', search: 'M11 7a4 4 0 1 1-8 0 4 4 0 0 1 8 0Zm-1 3 4 4', external: 'M9 2h5v5M14 2 7 9M6 3H2v11h11v-4', refresh: 'M13 6a5 5 0 1 0 0 5M13 2v4H9', trash: 'M3 4h10M6 4V2h4v2M4 4l1 10h6l1-10M7 6v6M9 6v6', rename: 'm3 10 7-7 3 3-7 7-4 1 1-4ZM9 4l3 3' };
   function icon(name) {
     const ns = 'http://www.w3.org/2000/svg', svg = document.createElementNS(ns, 'svg'), p = document.createElementNS(ns, 'path');
     svg.setAttribute('viewBox', '0 0 16 16'); svg.setAttribute('aria-hidden', 'true'); svg.classList.add('icon');
@@ -28,7 +31,7 @@
     d.addEventListener('toggle', () => d.open ? ui.expanded.add(key) : ui.expanded.delete(key)); return d;
   }
   function chooseTab(tab) {
-    if (!['task', 'trace', 'changes'].includes(tab)) return;
+    if (!['runs', 'task', 'trace', 'changes'].includes(tab)) return;
     ui.tab = tab; persist(); taskSignature = ''; traceSignature = ''; reviewSignature = '';
     render();
   }
@@ -36,11 +39,18 @@
   const app = $('app') || document.body.appendChild(el('div')); app.id = 'app';
   // This template is static. Runtime data is assigned with textContent below.
   app.innerHTML = `<div class="workbench">
-    <header class="session-bar"><span class="brand-mark" aria-hidden="true">ε</span><select id="sessions" aria-label="Task history"><option value="">New task</option></select><button id="new-task" class="icon-button" aria-label="New task" title="New task"></button><details class="menu"><summary aria-label="More Eureka actions" title="More actions">···</summary><div class="menu-items"><button data-command="setup">Set up runtime</button><button data-command="configureModel">Configure model</button><button data-command="autoformalizeNotes">Autoformalize notes…</button><button data-command="prepareProject">Project proof targets</button><button data-command="openTrace">Open saved trajectory</button><button data-command="settings">Settings</button></div></details></header>
+    <header class="session-bar"><span class="brand-mark" aria-hidden="true">ε</span><button id="browse-runs" class="text-button history-toggle" title="Browse saved runs">Runs <span id="history-count"></span></button><span id="session-label" class="session-label">New task</span><button id="new-task" class="icon-button" aria-label="New task" title="New task"></button><details class="menu"><summary aria-label="More Eureka actions" title="More actions">···</summary><div class="menu-items"><button data-command="setup">Set up runtime</button><button data-command="configureModel">Configure model</button><button data-command="autoformalizeNotes">Autoformalize notes…</button><button data-command="prepareProject">Project proof targets</button><button data-command="openTrace">Open saved trajectory</button><button data-command="settings">Settings</button></div></details></header>
     <div class="task-heading"><div class="heading-copy"><h1 id="task-title">New task</h1><div id="task-meta" class="muted"></div></div><span id="run-status" class="badge"></span><button id="stop-task" class="icon-button" aria-label="Stop and save progress" title="Stop and save progress"></button></div>
-    <nav class="tabs" role="tablist" aria-label="Eureka views"><button data-tab="task" role="tab" aria-controls="task-view">Task</button><button data-tab="trace" role="tab" aria-controls="trace-view">Trace <span id="trace-count"></span></button><button data-tab="changes" role="tab" aria-controls="changes-view">Changes <span id="changes-count"></span></button><button id="expand-editor" class="icon-button tab-action" aria-label="Open in editor" title="Open in editor"></button></nav>
+    <nav class="tabs" role="tablist" aria-label="Eureka views"><button data-tab="runs" role="tab" aria-controls="runs-view">Runs</button><button data-tab="task" role="tab" aria-controls="task-view">Task</button><button data-tab="trace" role="tab" aria-controls="trace-view">Trace <span id="trace-count"></span></button><button data-tab="changes" role="tab" aria-controls="changes-view">Changes <span id="changes-count"></span></button><button id="expand-editor" class="icon-button tab-action" aria-label="Open in editor" title="Open in editor"></button></nav>
     <div id="error-banner" class="error-banner" role="alert" hidden><span id="error-text"></span><button id="dismiss-error" class="icon-button" aria-label="Dismiss error">×</button></div>
     <div class="views">
+      <section id="runs-view" class="view" hidden>
+        <header class="history-heading"><div><h2>Run history</h2><p class="muted">Find a task, pick up a result, or clear old runs.</p></div><button id="history-switch" class="text-button" title="Search runs with VS Code Quick Pick">Quick switch…</button></header>
+        <div class="history-toolbar"><label class="search-box history-search"><span id="history-search-icon"></span><input id="history-search" type="search" maxlength="200" placeholder="Search tasks, files, projects…" aria-label="Search all saved runs"></label><div class="history-filters"><select id="history-project" aria-label="Filter runs by project"><option value="">All projects</option></select><select id="history-status" aria-label="Filter runs by status"><option value="all">All runs</option><option value="active">Running</option><option value="pinned">Pinned</option><option value="completed">Completed</option><option value="unfinished">Unfinished</option><option value="failed">Failed</option><option value="stopped">Stopped</option><option value="controller unavailable">Controller unavailable</option><option value="imported">Imported</option></select><select id="history-sort" aria-label="Sort runs"><option value="newest">Newest first</option><option value="oldest">Oldest first</option></select></div></div>
+        <div class="history-selection"><label><input id="history-select-page" type="checkbox"> Select page</label><span id="history-selection-count" class="muted"></span><button id="history-clear-selection" class="text-button" hidden>Clear</button><button id="history-delete-selected" class="button secondary" disabled>Delete selected</button></div>
+        <div id="history-scroll" class="scroll history-scroll"><div id="history-list" role="list" aria-label="Saved runs"></div><div id="history-empty" class="empty-state" hidden><strong id="history-empty-title">No runs yet</strong><p id="history-empty-description">Start a task to see its progress and result here.</p></div></div>
+        <footer class="history-paging"><span id="history-page-label" class="muted" role="status"></span><button id="history-previous" class="text-button" aria-label="Previous page of runs">← Previous</button><button id="history-next" class="text-button" aria-label="Next page of runs">Next →</button></footer>
+      </section>
       <section id="task-view" class="view"><div id="task-scroll" class="scroll task-scroll"><div id="conversation" class="conversation"></div></div></section>
       <section id="trace-view" class="view" hidden>
         <div class="trace-toolbar"><label class="search-box"><span id="search-icon"></span><input id="search" type="search" placeholder="Search loaded turns…" maxlength="200" aria-label="Search loaded turns"></label><select id="trace-kind" aria-label="Activity type"><option value="all">All activity</option><option value="edits">Edits</option><option value="lean">Lean checks</option><option value="errors">Diagnostics & errors</option></select><select id="agent-filter" aria-label="Filter by agent"><option value="all">All agents</option></select><button id="collapse-all" class="text-button">Collapse all</button></div>
@@ -56,7 +66,8 @@
   </div>`;
   $('new-task').append(icon('plus')); $('stop-task').append(icon('stop')); $('expand-editor').append(icon('external')); $('send-task').append(icon('arrow')); $('search-icon').append(icon('search'));
   $('new-task').onclick = () => send('command', { command: 'newTask' });
-  $('sessions').onchange = e => e.target.value ? send('select', { id: e.target.value }) : send('command', { command: 'newTask' });
+  $('browse-runs').onclick = () => { chooseTab('runs'); $('history-search').focus(); };
+  $('history-switch').onclick = () => send('command', { command: 'switchRun' });
   document.querySelectorAll('[data-command]').forEach(b => b.onclick = () => { send('command', { command: b.dataset.command }); b.closest('details').open = false; });
   document.querySelectorAll('[data-tab]').forEach(b => b.onclick = () => { chooseTab(b.dataset.tab); if (b.dataset.tab === 'changes' && !state?.review && state?.run?.reviewable && !state.run.owned) send('review'); });
   document.querySelector('.tabs').onkeydown = e => {
@@ -119,12 +130,70 @@
     $('followup-row').hidden = !state?.run || !!state.run.noteSources || owned || !(state.agents || []).some(a => a.hasCandidate);
     $('composer').classList.toggle('pending', ui.pending);
   }
-  function renderSessions() {
-    const sig = JSON.stringify([state.runs, state.selected]); if (sig === sessionSignature) return; sessionSignature = sig;
-    const select = $('sessions'); select.replaceChildren();
-    const fresh = el('option', 'New task'); fresh.value = ''; select.append(fresh);
-    for (const run of state.runs || []) { const o = el('option', `${(run.prompt || run.workflow).replace(/\s+/g, ' ').slice(0, 65)} · ${time(run.started)}`); o.value = run.id; select.append(o); }
-    select.value = state.selected || '';
+  function queryHistory(reset = true) {
+    clearTimeout(historyTimer);
+    if (reset) { historyFilter.page = 0; checkedRuns.clear(); }
+    historyFilter.query = $('history-search').value;
+    historyFilter.project = $('history-project').value;
+    historyFilter.status = $('history-status').value;
+    historyFilter.sort = $('history-sort').value;
+    send('historyQuery', { ...historyFilter });
+  }
+  $('history-search-icon').append(icon('search'));
+  $('history-search').oninput = () => { clearTimeout(historyTimer); historyTimer = setTimeout(() => queryHistory(), 150); };
+  for (const id of ['history-project', 'history-status', 'history-sort']) $(id).onchange = () => queryHistory();
+  $('history-previous').onclick = () => { historyFilter.page = Math.max(0, historyFilter.page - 1); queryHistory(false); };
+  $('history-next').onclick = () => { historyFilter.page++; queryHistory(false); };
+  $('history-select-page').onchange = e => { for (const r of state?.history?.items || []) if (!r.active) { if (e.target.checked && checkedRuns.size < 1000) checkedRuns.add(r.id); else if (!e.target.checked) checkedRuns.delete(r.id); } historySignature = ''; renderHistory(); };
+  $('history-clear-selection').onclick = () => { checkedRuns.clear(); historySignature = ''; renderHistory(); };
+  $('history-delete-selected').onclick = () => send('deleteRuns', { ids: [...checkedRuns] });
+  function renderHistory() {
+    const h = state.history; text('history-count', h?.total || '');
+    if (!h) return;
+    // Ignore an older refresh captured while a newer search was in flight.
+    if (['query', 'status', 'project', 'sort'].some(k => h.filter[k] !== historyFilter[k])) return;
+    historyFilter.page = h.filter.page;
+    const projects = JSON.stringify(h.projects);
+    if (projectSignature !== projects) {
+      projectSignature = projects; const picker = $('history-project'); picker.replaceChildren();
+      const all = el('option', 'All projects'); all.value = ''; picker.append(all);
+      for (const project of h.projects) { const o = el('option', project.label); o.value = project.root; o.title = project.root; picker.append(o); }
+      picker.value = historyFilter.project;
+    }
+    for (const r of h.items) if (r.active) checkedRuns.delete(r.id);
+    const sig = JSON.stringify([h, state.selected, [...checkedRuns]]); if (sig === historySignature) return; historySignature = sig;
+    const focus = document.activeElement?.dataset.historyFocus, scroll = $('history-scroll').scrollTop;
+    const list = $('history-list'); list.replaceChildren();
+    const now = new Date(), yesterday = new Date(); yesterday.setDate(now.getDate() - 1);
+    let group = '';
+    for (const r of h.items) {
+      const date = new Date(r.started), nextGroup = r.pinned ? 'Pinned' : date.toDateString() === now.toDateString() ? 'Today' : date.toDateString() === yesterday.toDateString() ? 'Yesterday' : 'Earlier';
+      if (group !== nextGroup) { group = nextGroup; list.append(el('h3', group, 'history-group')); }
+      const row = el('div', null, 'history-row'); row.dataset.runId = r.id; row.setAttribute('role', 'listitem'); row.classList.toggle('current', r.id === state.selected); row.classList.toggle('checked', checkedRuns.has(r.id));
+      const check = el('input'); check.type = 'checkbox'; check.checked = checkedRuns.has(r.id); check.disabled = r.active || h.busy || (checkedRuns.size >= 1000 && !check.checked); check.setAttribute('aria-label', `Select ${r.title}`); check.dataset.historyFocus = r.id + ':select'; check.title = r.active ? 'Stop this run before deleting it' : 'Select run';
+      check.onchange = () => { check.checked ? checkedRuns.add(r.id) : checkedRuns.delete(r.id); historySignature = ''; renderHistory(); };
+      const open = button('', () => { chooseTab('task'); send('select', { id: r.id }); }, 'history-open'); open.dataset.historyFocus = r.id + ':open'; open.title = [r.title, r.root, ...(r.files || [])].filter(Boolean).join(' · ');
+      if (r.id === state.selected) open.setAttribute('aria-current', 'true');
+      open.append(el('span', r.title, 'history-title'));
+      const meta = el('span', null, 'history-meta'); meta.append(el('span', r.project, 'history-project'), el('span', `${r.workflow} · ${date.toLocaleDateString([], { month: 'short', day: 'numeric' })}, ${time(r.started)}`)); open.append(meta);
+      const status = el('span', r.active ? 'Running' : r.status, `history-status ${r.active ? 'running' : r.status === 'failed' ? 'warning' : ''}`); open.append(status);
+      const actions = el('div', null, 'history-actions');
+      const pin = button(r.pinned ? '★' : '☆', () => send('pinRun', { id: r.id }), 'icon-button'); pin.title = r.pinned ? 'Unpin run' : 'Pin run'; pin.setAttribute('aria-label', `${pin.title}: ${r.title}`); pin.setAttribute('aria-pressed', String(r.pinned)); pin.dataset.historyFocus = r.id + ':pin';
+      const rename = iconButton(`Rename ${r.title}`, 'rename', () => send('renameRun', { id: r.id })); rename.dataset.historyFocus = r.id + ':rename';
+      const remove = iconButton(`${r.imported ? 'Remove from history' : 'Delete run'}: ${r.title}`, 'trash', () => send('deleteRuns', { ids: [r.id] })); remove.disabled = r.active || h.busy; remove.dataset.historyFocus = r.id + ':delete';
+      actions.append(pin, rename, remove); row.append(check, open, actions); list.append(row);
+    }
+    const eligible = h.items.filter(r => !r.active), selected = eligible.filter(r => checkedRuns.has(r.id));
+    $('history-select-page').checked = !!eligible.length && selected.length === eligible.length; $('history-select-page').indeterminate = !!selected.length && selected.length < eligible.length; $('history-select-page').disabled = !eligible.length || h.busy;
+    text('history-selection-count', checkedRuns.size ? `${checkedRuns.size} selected` : `${h.matched} runs`);
+    $('history-clear-selection').hidden = !checkedRuns.size; $('history-delete-selected').disabled = !checkedRuns.size || h.busy;
+    text('history-delete-selected', h.busy ? 'Deleting…' : checkedRuns.size ? `Delete (${checkedRuns.size})` : 'Delete selected');
+    $('history-empty').hidden = !!h.items.length;
+    text('history-empty-title', h.total ? 'No matching runs' : 'No runs yet'); text('history-empty-description', h.total ? 'Try a different search or filter.' : 'Start a task to see its progress and result here.');
+    text('history-page-label', h.matched ? `${h.filter.page * 50 + 1}–${h.filter.page * 50 + h.items.length} of ${h.matched}` : '0 runs');
+    $('history-previous').disabled = h.filter.page === 0; $('history-next').disabled = h.filter.page + 1 >= h.pages;
+    $('history-scroll').scrollTop = scroll;
+    if (focus) [...list.querySelectorAll('[data-history-focus]')].find(n => n.dataset.historyFocus === focus)?.focus({ preventScroll: true });
   }
   function callError(call) { const d = (call.end || call.start)?.data || {}, s = d.summary; return !!d.error || Number(s?.errors) > 0 || (s?.total > 0 && s.succeeded < s.total) || Number(s?.exit) > 0; }
   function callLabel(call) {
@@ -311,9 +380,11 @@
   }
   function render() {
     if (!state) return;
-    renderSessions();
+    renderHistory();
+    document.querySelector('.task-heading').hidden = ui.tab === 'runs';
+    text('session-label', state.run?.title || state.run?.workflow || 'New task');
     const run = state.run;
-    text('task-title', run ? (run.prompt || run.workflow).replace(/\s+/g, ' ').slice(0, 120) : 'New task');
+    text('task-title', run ? (run.title || run.prompt || run.workflow).replace(/\s+/g, ' ').slice(0, 120) : 'New task');
     text('task-meta', run ? `${run.workflow} · ${(run.files || []).join(', ') || 'Saved trajectory'}` : 'Your project · your model');
     const verified = state.agents?.some(a => a.status === 'verified');
     text('run-status', !run ? 'Ready' : run.owned ? run.status === 'stopping' ? 'Saving progress' : 'Running' : verified && !run.imported ? 'Verified' : run.status === 'completed' ? 'Complete' : run.status);
@@ -321,12 +392,12 @@
     $('stop-task').hidden = !run?.owned; $('expand-editor').hidden = !sidebar;
     text('trace-count', state.tools || ''); text('changes-count', state.review?.files?.filter(f => f.status === 'pending').length || '');
     document.querySelectorAll('[data-tab]').forEach(b => { b.classList.toggle('active', b.dataset.tab === ui.tab); b.setAttribute('aria-selected', String(b.dataset.tab === ui.tab)); b.tabIndex = b.dataset.tab === ui.tab ? 0 : -1; });
-    for (const tab of ['task', 'trace', 'changes']) $(`${tab}-view`).hidden = tab !== ui.tab;
+    for (const tab of ['runs', 'task', 'trace', 'changes']) $(`${tab}-view`).hidden = tab !== ui.tab;
     if (!$('workflow').options.length) {
       for (const w of state.workflows || []) { const option = el('option', w.name); option.value = w.name; option.title = w.description; $('workflow').append(option); }
       $('workflow').value = remembered.workflow || 'autoprove'; $('scope').value = remembered.scope || 'file';
     }
-    $('composer').hidden = ui.tab !== 'task' && !sidebar;
+    $('composer').hidden = ui.tab === 'runs' || (ui.tab !== 'task' && !sidebar);
     renderTask(); renderTrace(); renderReview(); updateComposer();
     const phase = state.agents?.find(a => !a.parent)?.phase || run?.status || 'Ready'; text('announcement', phase);
   }
@@ -337,6 +408,7 @@
       if (changed) { ui.expanded.clear(); ui.selectedTurn = ''; ui.detail = null; $('inspector').hidden = true; ui.continueFrom = false; taskSignature = ''; traceSignature = ''; reviewSignature = ''; if (ui.pending && message.run) { $('prompt').value = ''; persist(); } }
       if (message.run?.owned || message.run?.status !== state?.run?.status) ui.pending = false;
       state = message; render();
+    } else if (message?.type === 'historyDeleted') { for (const id of message.ids || []) checkedRuns.delete(id); historySignature = ''; renderHistory();
     } else if (message?.type === 'navigate') chooseTab(message.tab);
     else if (message?.type === 'taskReady') { ui.pending = false; updateComposer(); }
     else if (message?.type === 'error') { ui.pending = false; text('error-text', message.message); $('error-banner').hidden = false; updateComposer(); }

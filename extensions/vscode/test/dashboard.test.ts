@@ -83,3 +83,42 @@ test('cancelled task setup reenables the composer without consuming the draft', 
   post({ type: 'taskReady' }); assert.equal(send.disabled, false); assert.equal(prompt.value, 'Keep this draft');
   dom.window.close();
 });
+
+test('run browser pages a large history and routes bulk deletion, pins and rename without opening trajectories', async () => {
+  const { historyPage, defaultHistoryFilter } = await import('../src/runHistory');
+  const { dom, messages, post } = harness('runs'), state = workbenchState(1);
+  const runs = Array.from({ length: 1500 }, (_, i) => ({ id: `run-${i}`, directory: '/storage', root: '/mathlib', files: ['Demo.lean'], workflow: 'autoprove', started: i, status: 'completed', title: i === 1499 ? '<img src=x onerror=evil()>' : `Proof ${i}` }));
+  state.history = historyPage(runs, defaultHistoryFilter(), new Set(['run-1498'])); post(state);
+  const doc = dom.window.document;
+  assert.equal(doc.querySelectorAll('.history-row').length, 50); assert.equal(doc.querySelector('#sessions'), null); assert.equal(doc.querySelectorAll('img').length, 0);
+  assert.equal(doc.getElementById('composer')!.hidden, true);
+  const active = doc.querySelector('[data-run-id="run-1498"]')!;
+  assert.equal(active.querySelector<HTMLInputElement>('input')!.disabled, true); assert.equal(active.querySelector<HTMLButtonElement>('[data-history-focus$=":delete"]')!.disabled, true);
+  doc.querySelector<HTMLButtonElement>('[data-history-focus="run-1499:pin"]')!.click(); assert.equal(messages.at(-1).type, 'pinRun');
+  doc.querySelector<HTMLButtonElement>('[data-history-focus="run-1499:rename"]')!.click(); assert.equal(messages.at(-1).type, 'renameRun');
+  doc.querySelector<HTMLInputElement>('#history-select-page')!.click();
+  doc.querySelector<HTMLButtonElement>('#history-delete-selected')!.click(); assert.equal(messages.at(-1).type, 'deleteRuns'); assert.equal(messages.at(-1).ids.length, 49); assert.ok(!messages.at(-1).ids.includes('run-1498'));
+  doc.querySelector<HTMLButtonElement>('#history-next')!.click(); assert.equal(messages.at(-1).type, 'historyQuery'); assert.equal(messages.at(-1).page, 1);
+  state.history = historyPage(runs, { ...defaultHistoryFilter(), page: 1 }, new Set()); post(state);
+  assert.equal(doc.querySelectorAll('.history-row').length, 50); assert.equal(doc.getElementById('history-selection-count')!.textContent, '49 selected');
+  post({ type: 'historyDeleted', ids: ['run-1499'] }); assert.equal(doc.getElementById('history-selection-count')!.textContent, '48 selected');
+  dom.window.close();
+});
+test('history search filters the full collection and background updates preserve focus, scroll and draft', async () => {
+  const { historyPage, defaultHistoryFilter } = await import('../src/runHistory');
+  const { dom, messages, post } = harness('runs'), state = workbenchState(1), doc = dom.window.document;
+  const runs = [{ id: 'r', directory: '/storage', root: '/aeneas', files: ['Specs.lean'], workflow: 'autoprove', started: 1, status: 'completed', title: 'Prove spec_12' }];
+  state.history = historyPage(runs, defaultHistoryFilter(), new Set()); post(state);
+  const prompt = doc.getElementById('prompt') as HTMLTextAreaElement; prompt.value = 'Keep this draft';
+  const search = doc.getElementById('history-search') as HTMLInputElement;
+  search.value = 'spec_12'; search.focus(); search.dispatchEvent(new dom.window.Event('input'));
+  await new Promise(resolve => setTimeout(resolve, 180)); assert.equal(messages.at(-1).query, 'spec_12'); assert.equal(messages.at(-1).page, 0);
+  state.history = historyPage(runs, { ...defaultHistoryFilter(), query: search.value }, new Set()); post(state);
+  const scroll = doc.getElementById('history-scroll')!; scroll.scrollTop = 200;
+  state.events++; post(state); assert.equal(doc.activeElement, search); assert.equal(scroll.scrollTop, 200); assert.equal(prompt.value, 'Keep this draft');
+  const filter = doc.getElementById('history-status') as HTMLSelectElement; filter.value = 'failed'; filter.dispatchEvent(new dom.window.Event('change'));
+  assert.equal(messages.at(-1).status, 'failed');
+  state.history = historyPage(runs, { ...defaultHistoryFilter(), query: search.value, status: 'failed' }, new Set()); post(state);
+  assert.equal(doc.getElementById('history-empty')!.hidden, false); assert.equal(doc.getElementById('history-empty-title')!.textContent, 'No matching runs');
+  dom.window.close();
+});

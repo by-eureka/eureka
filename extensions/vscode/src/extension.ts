@@ -14,10 +14,11 @@ import { workflows, Workflow, isWorkflow } from './workflows';
 import { publicReview, ReviewSession, reviewDiff, reviewStatus, unchangedSinceReview } from './review';
 import { leanLemmaRanges } from './leanLenses';
 import { projectRuntime, checkProjectPackages } from './runtime';
+import { HistoryRun, HistoryFilter, defaultHistoryFilter, historyPage, runTitle, recoverRuns, writeRunMetadata, checkRunDeletion, deleteRunFiles, deletedRunIds, rememberRunDeletion, validHistoryRun } from './runHistory';
 import { collectNotes, NotesPlan, notesPrompt, writeNotesInput } from './notes';
 import { compatibleProject, installProfile, RuntimeLock, setupPlatform } from './setup';
 
-interface Run {
+interface Run extends HistoryRun {
   id: string; directory: string; root?: string; files: string[]; workflow: string; model?: string;
   prompt?: string; parentRun?: string; accepted?: Record<string, string>; dismissed?: boolean; newFiles?: string[]; noteSources?: { name: string; hash: string; output: string }[];
   started: number; status: string; exitCode?: number | null; traceFile?: string; controllerPid?: number; receipts?: Record<string, CandidateReceipt>;
@@ -49,9 +50,16 @@ class Eureka implements vscode.Disposable, vscode.WebviewViewProvider {
   private pageSize = 100;
   private agentFilter = 'all';
   private settingUp = false;
+  private historyFilters = new WeakMap<vscode.Webview, HistoryFilter>();
+  private historyReady: Promise<void>;
+  private saveQueue: Promise<void> = Promise.resolve();
+  private metadataSnapshots = new Map<string, string>();
+  private deletingRuns = false;
   constructor(private context: vscode.ExtensionContext) {
-    this.runs = context.globalState.get<Run[]>('runs', []).map(r => ({ ...r, status: ['running', 'starting', 'stopping'].includes(r.status) ? 'controller unavailable' : r.status }));
+    this.runs = context.globalState.get<Run[]>('runs', []).filter(validHistoryRun).map(r => ({ ...r, status: ['running', 'starting', 'stopping'].includes(r.status) ? 'controller unavailable' : r.status }));
     this.selected = this.runs[0]?.id;
+    for (const run of this.runs) this.metadataSnapshots.set(run.id, JSON.stringify(run));
+    this.historyReady = this.restoreHistory();
     this.lastLeanEditor = this.leanEditor();
     this.status.command = 'eureka.openAssistant'; this.status.text = '$(sparkle) Eureka'; this.status.tooltip = 'Open Eureka'; this.status.show();
     this.subscriptions.push(this.status, this.diagnostics,
@@ -73,6 +81,9 @@ class Eureka implements vscode.Disposable, vscode.WebviewViewProvider {
     register('openDashboard', () => this.dashboard('trace'));
     register('openAssistant', () => vscode.commands.executeCommand('eureka.assistant.focus'));
     register('newTask', async () => { this.selected = undefined; this.reviewSession = undefined; await vscode.commands.executeCommand('eureka.assistant.focus'); this.navigate('task'); await this.refresh(); });
+    register('browseRuns', async () => { await vscode.commands.executeCommand('eureka.assistant.focus'); this.navigate('runs'); await this.refresh(); });
+    register('switchRun', () => this.switchRun());
+    register('deleteRuns', () => this.deleteRuns());
     register('reviewChanges', () => this.openReview());
     register('openFullComparison', () => this.openComparison(this.reviewSession?.id));
     register('showFindings', () => this.showProblems());
@@ -99,7 +110,7 @@ class Eureka implements vscode.Disposable, vscode.WebviewViewProvider {
     this.timer = setInterval(() => { void this.guard(() => this.refresh()); }, 1500);
   }
   private async guard(fn: () => unknown) {
-    try { await fn(); } catch (e) {
+    try { await this.historyReady; await fn(); } catch (e) {
       const error = e instanceof Error ? e.message : String(e);
       for (const view of this.webviews()) void view.postMessage({ type: 'error', message: error });
       if (!this.sidebar?.visible && !this.panel?.visible) void vscode.window.showErrorMessage(`Eureka: ${error}`);
@@ -112,7 +123,88 @@ class Eureka implements vscode.Disposable, vscode.WebviewViewProvider {
     // Host-owned profiles let projects retain different compiler/dependency pins.
     return projectRuntime(settings, root, vscode.workspace.getConfiguration('eureka').get('projectRuntimes', {}));
   }
-  private async saveRuns() { await this.context.globalState.update('runs', this.runs.slice(0, 100)); }
+  private saveRuns(): Promise<void> {
+    this.saveQueue = this.saveQueue.catch(() => {}).then(async () => {
+      await this.pruneDeletedRuns();
+      await this.context.globalState.update('runs', this.runs.map(r => ({ ...r })));
+      for (const run of this.runs) {
+        const json = JSON.stringify(run);
+        if (this.metadataSnapshots.get(run.id) === json) continue;
+        await writeRunMetadata(this.context.globalStorageUri.fsPath, run, json);
+        this.metadataSnapshots.set(run.id, json);
+      }
+    });
+    return this.saveQueue;
+  }
+  private async pruneDeletedRuns() {
+    const deleted = await deletedRunIds(this.context.globalStorageUri.fsPath);
+    const removed = this.runs.filter(r => deleted.has(r.id) && !this.processes.has(r.id)).map(r => r.id);
+    this.runs = this.runs.filter(r => !deleted.has(r.id) || this.processes.has(r.id));
+    if (removed.length) for (const view of this.webviews()) void view.postMessage({ type: 'historyDeleted', ids: removed });
+    for (const id of deleted) { this.readers.delete(id); this.metadataSnapshots.delete(id); }
+    if (this.selected && deleted.has(this.selected)) { this.selected = undefined; this.reviewSession = undefined; }
+  }
+  private async restoreHistory() {
+    try {
+      await this.pruneDeletedRuns();
+      const recovered = await recoverRuns<Run>(this.context.globalStorageUri.fsPath, this.runs);
+      for (const run of recovered) this.metadataSnapshots.set(run.id, JSON.stringify(run));
+      this.runs.push(...recovered); this.runs.sort((a, b) => b.started - a.started);
+      if (recovered.length) await this.saveRuns();
+    } catch (e) { this.output.appendLine(`Could not recover older runs: ${String(e)}`); }
+  }
+  private async selectRun(id: string) {
+    if (!this.runs.some(r => r.id === id)) throw new Error('This run is no longer in history.');
+    this.selected = id; this.reviewSession = undefined; this.pageSize = 100; this.agentFilter = 'all';
+    this.navigate('task'); await this.refresh();
+  }
+  private async switchRun() {
+    const picked = await vscode.window.showQuickPick(this.runs.map(run => ({ label: runTitle(run), description: `${run.status} · ${run.root ? path.basename(run.root) : 'Imported trace'}`, detail: `${new Date(run.started).toLocaleString()} · ${run.files.join(', ')}`, id: run.id })), { title: 'Eureka: Switch Run', placeHolder: 'Search tasks, projects or files', matchOnDescription: true, matchOnDetail: true });
+    if (picked) { await vscode.commands.executeCommand('eureka.assistant.focus'); await this.selectRun(picked.id); }
+  }
+  private async renameRun(id: string) {
+    const run = this.runs.find(r => r.id === id); if (!run) return;
+    const title = await vscode.window.showInputBox({ title: 'Rename Eureka run', value: runTitle(run), validateInput: s => !s.trim() || s.trim().length > 120 ? 'Enter a name of 1–120 characters.' : undefined });
+    if (title === undefined || !this.runs.includes(run)) return;
+    run.title = title.trim(); await this.saveRuns(); await this.refresh();
+  }
+  private async deleteRuns(ids?: string[]) {
+    this.trusted();
+    if (this.deletingRuns) return;
+    if (!ids) {
+      const picked = await vscode.window.showQuickPick(this.runs.filter(r => !this.processes.has(r.id)).map(r => ({ label: runTitle(r), description: `${r.status} · ${r.root ? path.basename(r.root) : 'Imported trace'}`, id: r.id })), { title: 'Eureka: Delete Saved Runs', canPickMany: true, matchOnDescription: true });
+      ids = picked?.map(r => r.id);
+    }
+    if (!ids?.length) return;
+    const targets = [...new Set(ids)].map(id => this.runs.find(r => r.id === id));
+    if (targets.some(r => !r)) throw new Error('A selected run is no longer in history. Refresh the Runs view.');
+    const runs = targets as Run[];
+    if (this.reviewSession?.busy && runs.some(r => r.id === this.reviewSession?.runId)) throw new Error('Wait for the current review operation before deleting this run.');
+    this.deletingRuns = true;
+    try {
+      await this.refresh();
+      const directories = await Promise.all(runs.map(r => checkRunDeletion(this.context.globalStorageUri.fsPath, r, this.processes.has(r.id))));
+      const saved = directories.filter(Boolean).length;
+      const detail = runs.slice(0, 8).map(runTitle).join('\n') + (runs.length > 8 ? `\n…and ${runs.length - 8} more` : '') + `\n\n${saved ? 'Saved traces, snapshots and candidates will be permanently deleted. ' : ''}Workspace files are kept. Imported trace files are kept; only their history entries are removed.`;
+      const confirmed = await vscode.window.showWarningMessage(`Delete ${runs.length} ${runs.length === 1 ? 'run' : 'runs'} from Eureka?`, { modal: true, detail }, 'Delete');
+      if (confirmed !== 'Delete') return;
+      const removed: string[] = [];
+      try {
+        for (const run of runs) {
+          if (this.reviewSession?.busy && run.id === this.reviewSession.runId) throw new Error('A review operation started. Wait before deleting the remaining runs.');
+          await deleteRunFiles(this.context.globalStorageUri.fsPath, run, this.processes.has(run.id));
+          await rememberRunDeletion(this.context.globalStorageUri.fsPath, run.id);
+          this.runs = this.runs.filter(r => r.id !== run.id); this.readers.delete(run.id); this.metadataSnapshots.delete(run.id); this.ownedRuns.delete(run.id);
+          if (this.selected === run.id) { this.selected = undefined; this.reviewSession = undefined; }
+          removed.push(run.id);
+        }
+      } finally {
+        for (const view of this.webviews()) void view.postMessage({ type: 'historyDeleted', ids: removed });
+        await this.saveRuns(); await this.refresh();
+      }
+      void vscode.window.showInformationMessage(`Deleted ${removed.length} ${removed.length === 1 ? 'run' : 'runs'} from Eureka.`);
+    } finally { this.deletingRuns = false; await this.refresh(); }
+  }
   private getRun() { return this.runs.find(r => r.id === this.selected); }
   private reader(run: Run) {
     let reader = this.readers.get(run.id);
@@ -428,7 +520,17 @@ class Eureka implements vscode.Disposable, vscode.WebviewViewProvider {
   private async message(m: Data, origin?: vscode.Webview) {
     if (!m || typeof m !== 'object') return;
     if (m.type === 'ready') return this.refresh();
-    if (m.type === 'select' && this.runs.some(r => r.id === m.id)) { this.selected = m.id; this.reviewSession = undefined; this.pageSize = 100; this.agentFilter = 'all'; return this.refresh(); }
+    if (m.type === 'select' && typeof m.id === 'string') return this.selectRun(m.id);
+    if (m.type === 'historyQuery') {
+      if (typeof m.query !== 'string' || m.query.length > 200 || typeof m.project !== 'string' || m.project.length > 4096 || !['all', 'active', 'pinned', 'completed', 'unfinished', 'failed', 'stopped', 'controller unavailable', 'imported'].includes(m.status) || !['newest', 'oldest'].includes(m.sort) || !Number.isSafeInteger(m.page) || m.page < 0) throw new Error('Invalid run history filter.');
+      if (origin) this.historyFilters.set(origin, { query: m.query, project: m.project, status: m.status, sort: m.sort, page: m.page }); return this.refresh();
+    }
+    if (m.type === 'pinRun' && typeof m.id === 'string') { const run = this.runs.find(r => r.id === m.id); if (run) { run.pinned = !run.pinned; await this.saveRuns(); } return this.refresh(); }
+    if (m.type === 'renameRun' && typeof m.id === 'string') return this.renameRun(m.id);
+    if (m.type === 'deleteRuns') {
+      if (!Array.isArray(m.ids) || m.ids.length > 1000 || !m.ids.every((id: unknown) => typeof id === 'string')) throw new Error('Invalid run selection.');
+      return this.deleteRuns(m.ids);
+    }
     if (m.type === 'filter' && typeof m.agent === 'string') { this.agentFilter = m.agent; this.pageSize = 100; return this.refresh(); }
     if (m.type === 'earlier') { this.pageSize = Math.min(TRACE_LIMITS.maxEvents, this.pageSize + 100); return this.refresh(); }
     if (m.type === 'previous') { const run = this.getRun(); if (run) { await this.reader(run).previousPage(); this.pageSize = 100; } return this.refresh(); }
@@ -444,7 +546,7 @@ class Eureka implements vscode.Disposable, vscode.WebviewViewProvider {
     if (m.type === 'openReviewedFile') return this.openReviewedFile(m.reviewId);
     if (m.type === 'discardReview' && this.reviewSession?.id === m.reviewId) { this.reviewSession = undefined; this.navigate('task'); return this.refresh(); }
     if (m.type === 'detail') return this.detail(m, origin);
-    if (m.type === 'openEditor' && ['task', 'trace', 'changes'].includes(m.tab)) return this.dashboard(m.tab);
+    if (m.type === 'openEditor' && ['runs', 'task', 'trace', 'changes'].includes(m.tab)) return this.dashboard(m.tab);
     if (m.type === 'source') return this.openSource(m.file, m.line);
     if (m.type === 'problems') return this.showProblems();
     if (m.type === 'startTask') {
@@ -454,7 +556,7 @@ class Eureka implements vscode.Disposable, vscode.WebviewViewProvider {
       return;
     }
     if (m.type === 'command') {
-      if (['runFile', 'runProject', 'configureModel', 'openTrace', 'checkSetup', 'prepareProject', 'setup', 'openAssistant', 'newTask', 'openDashboard', 'autoformalizeNotes'].includes(m.command)) return vscode.commands.executeCommand(`eureka.${m.command}`);
+      if (['runFile', 'runProject', 'configureModel', 'openTrace', 'checkSetup', 'prepareProject', 'setup', 'openAssistant', 'newTask', 'openDashboard', 'autoformalizeNotes', 'browseRuns', 'switchRun'].includes(m.command)) return vscode.commands.executeCommand(`eureka.${m.command}`);
       if (m.command === 'settings') return vscode.commands.executeCommand('workbench.action.openSettings', 'eureka');
     }
     const run = this.getRun(); if (!run) return;
@@ -512,7 +614,7 @@ class Eureka implements vscode.Disposable, vscode.WebviewViewProvider {
       if (existing) this.selected = existing.id;
       else { const run: Run = { id: randomUUID(), directory, workflow: 'saved trajectory', files: [], started: Date.now(), status: 'read only' }; this.runs.unshift(run); this.selected = run.id; }
     }
-    this.dashboard(); await this.refresh();
+    await this.saveRuns(); this.dashboard(); await this.refresh();
   }
   private async bestCandidate(run: Run, agentId?: string) {
     const reader = this.reader(run); await reader.read();
@@ -709,20 +811,22 @@ class Eureka implements vscode.Disposable, vscode.WebviewViewProvider {
     }));
   }
   private async refresh() {
+    await this.historyReady;
     this.status.text = this.processes.size ? `$(sync~spin) Eureka · ${this.processes.size} running` : '$(sparkle) Eureka';
     if (this.leanEditor() || this.processes.size) this.status.show(); else this.status.hide();
     if ((!this.panel && !this.sidebar) || this.refreshing || this.disposed) return;
     this.refreshing = true;
     try {
+      await this.pruneDeletedRuns();
+      const history = (view: vscode.Webview) => ({ ...historyPage(this.runs, this.historyFilters.get(view) ?? defaultHistoryFilter(), new Set(this.processes.keys())), busy: this.deletingRuns });
       const run = this.getRun(), editor = this.leanEditor(), settings = this.settings(), keyEndpoint = keyId(settings.baseUrl);
       if (this.keyStatus?.endpoint !== keyEndpoint || this.keyStatus.noBearerAuth !== settings.noBearerAuth) this.keyStatus = { endpoint: keyEndpoint, noBearerAuth: settings.noBearerAuth, configured: settings.noBearerAuth || !!(await this.context.secrets.get(keyEndpoint)) };
       const base = {
         type: 'state', selected: run?.id ?? null,
-        runs: this.runs.slice(0, 100).map(r => ({ id: r.id, workflow: r.workflow, model: r.model, prompt: r.prompt?.slice(0, 200), started: r.started, status: r.status, parentRun: r.parentRun })),
         context: { file: editor ? vscode.workspace.asRelativePath(editor.document.uri) : undefined, selection: editor && !editor.selection.isEmpty ? `${editor.selection.start.line + 1}–${editor.selection.end.line + 1}` : undefined, model: settings.model, connected: this.keyStatus.configured, runtimeReady: !!settings.harnessPath, trusted: vscode.workspace.isTrusted },
         workflows: workflows.map(([name, description]) => ({ name, description })),
       };
-      if (!run) { void vscode.commands.executeCommand('setContext', 'eureka.reviewReady', false); for (const view of this.webviews()) await view.postMessage({ ...base, review: null }); return; }
+      if (!run) { void vscode.commands.executeCommand('setContext', 'eureka.reviewReady', false); for (const view of this.webviews()) await view.postMessage({ ...base, history: history(view), review: null }); return; }
       const reader = this.reader(run); await reader.read(); await this.captureReceipts(run);
       const turns = groupTurns(reader.visibleEvents).filter(tr => this.agentFilter === 'all' || tr.attempt === this.agentFilter);
       const agents = await Promise.all([...reader.agents.values()].map(async ({ artifacts: _artifacts, request, response: _response, candidate: _candidate, ...a }) => {
@@ -736,15 +840,16 @@ class Eureka implements vscode.Disposable, vscode.WebviewViewProvider {
       const review = this.reviewSession?.runId === run.id ? publicReview(this.reviewSession) : null;
       void vscode.commands.executeCommand('setContext', 'eureka.reviewReady', !!review && !review.busy && review.files.some(f => f.status === 'pending' || f.status === 'unsaved'));
       const state = { ...base,
-        run: { workflow: run.workflow, prompt: run.prompt, model: run.model, status: run.status, files: run.files, exitCode: run.exitCode, owned: this.processes.has(run.id), reviewable: !!run.root, imported: !run.root, parentRun: run.parentRun, noteSources: run.noteSources, dismissed: run.dismissed },
+        run: { title: runTitle(run), workflow: run.workflow, prompt: run.prompt, model: run.model, status: run.status, files: run.files, exitCode: run.exitCode, owned: this.processes.has(run.id), reviewable: !!run.root, imported: !run.root, parentRun: run.parentRun, noteSources: run.noteSources, dismissed: run.dismissed },
         review, agents, usage: reader.usage,
         malformed: reader.malformed, error: reader.error, droppedEvents: reader.droppedEvents, agentLimitReached: reader.agentLimitReached, historical: reader.historyActive, hasEarlier: reader.hasEarlier,
         turns: turns.slice(-this.pageSize), totalTurns: turns.length, filter: this.agentFilter, tools: reader.totalTools, events: reader.seq,
       };
-      for (const view of this.webviews()) await view.postMessage(state);
+      for (const view of this.webviews()) await view.postMessage({ ...state, history: history(view) });
     } finally { this.refreshing = false; }
   }
   async shutdown() {
+    await this.historyReady;
     this.disposed = true; clearInterval(this.timer);
     const active = [...this.processes.values()];
     for (const [id, child] of this.processes) {
