@@ -39,7 +39,8 @@ The Lean editor continues to use the project's normal local Lean installation.
 During development, build an image with `bash scripts/build-docker-runtime.sh core`
 from the repository root, then select **Use an existing runtime image** and enter
 `eureka-runtime:dev-core`. Published profiles use `ghcr.io/by-eureka/eureka-runtime`;
-image publication is an explicit, tested CI workflow. A preview tag is resolved
+core previews are published by CI after integration into dev, with other profiles
+selected through the image workflow. A preview tag is resolved
 to an immutable image ID before setup/run. The extension remains version 0.1.0.
 
 The controller is trusted with the selected API key and Docker access. Each

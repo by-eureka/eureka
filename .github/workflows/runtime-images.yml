@@ -53,6 +53,7 @@ jobs:
           EUREKA_TEST_IMAGE: ghcr.io/by-eureka/eureka-runtime:${{ github.sha }}-${{ inputs.profile || 'core' }}-${{ matrix.arch }}
           EUREKA_TEST_DOCKER_STORAGE: ${{ runner.temp }}/eureka-docker-test
         run: |
+          bash scripts/ci-bubblewrap.sh
           npm ci --prefix extensions/vscode
           npm run compile --prefix extensions/vscode
           node extensions/vscode/test/docker-runtime.cjs

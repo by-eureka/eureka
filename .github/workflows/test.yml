@@ -72,6 +72,7 @@ jobs:
           EUREKA_TEST_IMAGE: eureka-runtime:ci-core
           EUREKA_TEST_DOCKER_STORAGE: ${{ runner.temp }}/eureka-docker-test
         run: |
+          bash scripts/ci-bubblewrap.sh
           bash scripts/build-docker-runtime.sh core
           npm ci --prefix extensions/vscode
           npm run compile --prefix extensions/vscode
