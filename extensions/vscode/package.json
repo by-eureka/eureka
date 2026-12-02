@@ -324,6 +324,17 @@
             },
             "additionalProperties": false
           }
+        },
+        "eureka.executionBackend": {
+          "type": "string",
+          "enum": [
+            "auto",
+            "native",
+            "docker"
+          ],
+          "default": "auto",
+          "scope": "machine",
+          "description": "auto uses Docker runtime images on macOS and the existing native controller on Linux. docker uses prebuilt runtime images on either host."
         }
       }
     },

@@ -59,6 +59,23 @@ jobs:
             extensions/vscode/build-info.json
           if-no-files-found: error
           retention-days: 30
+  docker-runtime:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Build and exercise the containerized controller and verifier
+        env:
+          IMAGE: eureka-runtime:ci-core
+          EUREKA_TEST_IMAGE: eureka-runtime:ci-core
+          EUREKA_TEST_DOCKER_STORAGE: ${{ runner.temp }}/eureka-docker-test
+        run: |
+          bash scripts/build-docker-runtime.sh core
+          npm ci --prefix extensions/vscode
+          npm run compile --prefix extensions/vscode
+          node extensions/vscode/test/docker-runtime.cjs
   regression:
     runs-on: ubuntu-24.04
     steps:
@@ -147,7 +164,7 @@ jobs:
             Lifecycle.test_formalization_across_an_import Lifecycle.test_review_detects_source_changes_before_reporting
   checks:
     if: always()
-    needs: [regression, native-beam, nix, vscode, vscode-macos]
+    needs: [regression, native-beam, nix, vscode, vscode-macos, docker-runtime]
     runs-on: ubuntu-24.04
     steps:
       - name: Require every test job to pass
@@ -157,4 +174,5 @@ jobs:
           NATIVE_BEAM: ${{ needs.native-beam.result }}
           MACOS: ${{ needs.vscode-macos.result }}
           VSCODE: ${{ needs.vscode.result }}
-        run: test "$REGRESSION" = success && test "$NATIVE_BEAM" = success && test "$NIX" = success && test "$VSCODE" = success && test "$MACOS" = success
+          DOCKER: ${{ needs.docker-runtime.result }}
+        run: test "$REGRESSION" = success && test "$NATIVE_BEAM" = success && test "$NIX" = success && test "$VSCODE" = success && test "$MACOS" = success && test "$DOCKER" = success

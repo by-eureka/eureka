@@ -45,6 +45,12 @@ struct Cli {
     /// Image containing the Lean SDK and native Beam runtime.
     #[arg(long, default_value = "eureka-lean:dev")]
     image: String,
+    /// Run the independent verifier in the selected Docker image (no host systemd).
+    #[arg(long, requires = "packages_volume", conflicts_with = "tapis_backend")]
+    docker_verifier: bool,
+    /// Trusted prepared-package volume, shared read-only with each container.
+    #[arg(long, requires = "docker_verifier")]
+    packages_volume: Option<String>,
     /// Execute attempts in TACC Pods using the supplied trusted scripts/tapis-pod.py.
     #[arg(long)]
     tapis_backend: Option<PathBuf>,
@@ -183,6 +189,19 @@ async fn main() -> Result<()> {
     runtime::validate_packages(&template, &packages)?;
     let mut verifier = verify::LeanVerifier::from_template(&template)?;
     verifier.deps = Some(packages.clone());
+    if cli.docker_verifier {
+        let volume = cli.packages_volume.as_ref().expect("clap requires volume");
+        anyhow::ensure!(
+            harness::docker_runtime::valid_volume(volume),
+            "invalid packages volume"
+        );
+        verifier.docker = Some(harness::docker_runtime::DockerVerifier {
+            image: runtime::validate_image(&cli.image, &template).await?,
+            packages_volume: volume.clone(),
+            memory_mib: cli.memory_mib,
+            cpus: cli.cpus,
+        });
+    }
     let (primary, additional) =
         proof_files::scope(&template, cli.target.as_deref(), &verifier.challenge_path())?;
     let multi = !additional.is_empty();
@@ -285,6 +304,7 @@ async fn main() -> Result<()> {
             tapis,
             network: cli.network,
             packages,
+            packages_volume: cli.packages_volume,
             run_id,
             memory_mib: cli.memory_mib,
             cpus: cli.cpus,

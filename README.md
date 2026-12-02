@@ -76,10 +76,10 @@ An installable VS Code preview is in [`extensions/vscode`](extensions/vscode/REA
 It runs file or project workflows through a separate local dev harness, stores
 model keys in VS Code SecretStorage, and displays live JSONL trajectories using
 logic from `eureka-web`. Open your project in desktop VS Code on macOS or Linux.
-On macOS the Darwin extension shares private run snapshots with a local Lima VM
-for Docker, Beam and independent Lean verification. On Linux the harness runs
-on the extension host. Guided setup prepares a runtime matching the project’s
-toolchain. See the [extension installation guide](extensions/vscode/README.md#install).
+On macOS the Darwin extension uses Docker Desktop and prebuilt runtime images.
+The compiled controller, Beam agents and independent verifier run in separate
+containers; the editor and source workspace stay on the Mac. Linux retains the
+native controller backend and can opt into the Docker backend. See the [extension installation guide](extensions/vscode/README.md#install).
 
 Ordinary runs use `autoprove`. Select another workflow with `--workflow` and describe the task with `--prompt`. The controller supplies the selected guide to both Docker and Tapis attempts. Agents can call `read_guide` for other workflows, specialist guidance, or a reference from the installed Beam skill.
 

@@ -21,6 +21,7 @@ pub struct LeanVerifier {
     pub timeout: Duration,
     /// Trusted prebuilt dependencies, mounted read-only inside the fresh root.
     pub deps: Option<PathBuf>,
+    pub docker: Option<crate::docker_runtime::DockerVerifier>,
 }
 
 #[derive(Deserialize)]
@@ -246,6 +247,7 @@ impl LeanVerifier {
             separate_reference: template.join("proof-files.json").is_file(),
             timeout: Duration::from_secs(1800),
             deps: None,
+            docker: None,
         })
     }
     /// Build the reference with the *original* imports, even when a challenge
@@ -283,22 +285,28 @@ impl LeanVerifier {
         let export = dir.join("challenge.ndjson");
         let bin = self.lake.parent().expect("validated Lean binary directory");
         let sdk = bin.parent().expect("Lean SDK root");
-        let mut command = Command::new("systemd-run");
+        let mut command = if let Some(docker) = &self.docker {
+            docker.command(dir, None, self.timeout)?
+        } else {
+            let mut command = Command::new("systemd-run");
+            command
+                .args([
+                    "--user",
+                    "--wait",
+                    "--pipe",
+                    "--quiet",
+                    "--collect",
+                    "--expand-environment=no",
+                ])
+                .arg(format!(
+                    "--property=RuntimeMaxSec={}",
+                    self.timeout.as_secs()
+                ))
+                .arg("--");
+            command
+        };
         command
             .args([
-                "--user",
-                "--wait",
-                "--pipe",
-                "--quiet",
-                "--collect",
-                "--expand-environment=no",
-            ])
-            .arg(format!(
-                "--property=RuntimeMaxSec={}",
-                self.timeout.as_secs()
-            ))
-            .args([
-                "--",
                 "bwrap",
                 "--die-with-parent",
                 "--new-session",
@@ -341,7 +349,13 @@ impl LeanVerifier {
             .arg("--bind")
             .arg(dir)
             .arg(dir);
-        if let Some(deps) = &self.deps {
+        if self.docker.is_some() {
+            // The Docker volume is mounted on the outer scratch root.
+            command
+                .arg("--ro-bind")
+                .arg(dir.join(".lake/packages"))
+                .arg(&packages);
+        } else if let Some(deps) = &self.deps {
             command.arg("--ro-bind").arg(deps).arg(&packages);
         }
         // All positional parameters below are controller-owned. Keep Lake's build
@@ -382,6 +396,32 @@ impl Verifier for LeanVerifier {
     }
 
     fn verify(&self, input: &Verification<'_>) -> Result<String, VerifyError> {
+        if let Some(docker) = &self.docker {
+            let reference = if self.separate_reference || input.is_multi_file() {
+                Some(self.reference_export(input.pool())?)
+            } else {
+                None
+            };
+            std::fs::create_dir_all(input.root().join(".lake/packages"))?;
+            let mut command = docker.command(input.root(), reference.as_deref(), self.timeout)?;
+            command
+                .arg(&self.lake)
+                .args(["comparator", "--config", "config.json"]);
+            if let Some(reference) = reference {
+                command.arg("--challenge-from-export").arg(reference);
+            }
+            let output = command.output()?;
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            let report = tail(&format!("{stdout}\n{stderr}"), 1024 * 1024 - 1024);
+            return classify(
+                output.status.success(),
+                &stdout,
+                &stderr,
+                report,
+                &self.solution_module,
+            );
+        }
         let path = std::env::var("PATH").unwrap_or_default();
         let mut command = Command::new("systemd-run");
         command

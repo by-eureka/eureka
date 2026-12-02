@@ -17,6 +17,7 @@
 pub mod agent;
 pub mod beam;
 mod compaction;
+pub mod docker_runtime;
 pub mod lean_text;
 pub mod prompt;
 pub mod responses;

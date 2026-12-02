@@ -48,6 +48,7 @@ impl Fixture {
             tapis: None,
             network: self.network.clone(),
             packages: self.dir.join("packages"),
+            packages_volume: None,
             run_id: self.network.clone(),
             memory_mib: 512,
             cpus: 1.0,

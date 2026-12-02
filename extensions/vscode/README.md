@@ -30,27 +30,34 @@ Reload the window after replacing an earlier preview. Open the local Lake projec
 in desktop VS Code. The assistant, Lean editor, run history and candidate review
 use your Mac workspace.
 
-Install Lima 2 (`brew install lima`), then choose **Eureka: Set Up Local Runtime**.
-**Lean core** prepares Lean 4.35 for projects without external dependencies,
-including the [local demo](examples/local-demo). **Mathlib** builds the larger
-pinned Mathlib runtime. Setup creates a dedicated Ubuntu 24.04 VM with 4 CPUs
-and 6 GiB RAM using Apple's Virtualization framework. Allow space for the VM,
-Linux toolchain and Docker image. The two runtime profiles have separate image
-tags and directories. The guest receives only the extension’s run directory
-as a writable host mount. The Mac captures a snapshot of selected project
-sources for each run and applies accepted edits in the editor.
+Install and start Docker Desktop, then choose **Eureka: Set Up Local Runtime**.
+The extension downloads a prebuilt **Lean core** or **Mathlib** runtime, validates
+its toolchain and dependency pins, and independently verifies a sample proof.
+No local Rust build, elan installation for Eureka, or separate VM setup is needed.
+The Lean editor continues to use the project's normal local Lean installation.
 
-Choose **Eureka: Check Runtime Setup**, then **Eureka: Configure Model and API
-Key**. The controller makes model requests from the guest. An HTTPS endpoint
-must be reachable there. A loopback URL refers to a server in the guest or an
-SSH reverse forward to a server on the Mac. The key is scoped to the configured
-endpoint and passed to the controller over the private Lima SSH stdin channel.
+During development, build an image with `bash scripts/build-docker-runtime.sh core`
+from the repository root, then select **Use an existing runtime image** and enter
+`eureka-runtime:dev-core`. Published profiles use `ghcr.io/by-eureka/eureka-runtime`;
+image publication is an explicit, tested CI workflow. A preview tag is resolved
+to an immutable image ID before setup/run. The extension remains version 0.1.0.
 
-The VM name starts with `eureka-` and appears in the setup terminal and
-`limactl list`. After finishing active runs, use `limactl stop <name>` to free RAM.
-Use `limactl start <name>` to resume it. For custom projects, use the Mac
-workspace path as the key of `eureka.projectRuntimes` and set the image and
-prepared package path from inside the guest.
+The controller is trusted with the selected API key and Docker access. Each
+agent attempt and independent verifier runs in a separate restricted container,
+without the key or Docker socket. Only run snapshots are writable; accepted edits
+are applied through VS Code. Dependencies live in a read-only Docker volume keyed
+by the exact image ID. Different Lean/package profiles never replace an active run.
+
+Choose **Eureka: Configure Model and API Key** after setup. HTTPS endpoints must
+be reachable from Docker. On macOS, literal loopback endpoints are forwarded to
+Docker Desktop's `host.docker.internal`, so a model server on your Mac can be used.
+API keys are sent through a private stdin pipe, not Docker environment metadata.
+
+Use the Mac project path as the key in `eureka.projectRuntimes` for different
+projects, and select each project's complete runtime image. The Docker backend
+uses dependencies baked into that image; its packagesPath is `/opt/eureka/packages`.
+Custom toolchains/dependencies need a corresponding image; the extension checks
+exact pins and does not change the project's Lean version or manifest.
 
 ### Linux and Remote SSH
 
@@ -88,7 +95,7 @@ See [security review and remaining limits](SECURITY_REVIEW.md).
 
 ## Runtime setup
 
-The execution environment is Linux, with Ubuntu 24.04 as the automatic system-install target. On macOS, the setup command provisions this environment in the dedicated Lima VM. On a Linux desktop or in a Remote SSH window, the extension runs the controller on the extension host.
+The execution environment is Linux, with Ubuntu 24.04 as the automatic system-install target. On macOS, setup uses the existing Docker Desktop engine. On a Linux desktop or in a Remote SSH window, the extension runs the controller on the extension host.
 
 Running requires Docker, Rust-built Eureka,
 elan with the project's toolchain installed, Bubblewrap, and a working systemd
@@ -158,7 +165,7 @@ Rust controller receives the selected image and prepared dependencies per run;
 each attempt gets a separate container. Global defaults apply when the exact
 project path has no profile. Use the path under which you open the project;
 symlink aliases need their own entry. Profiles never change an active run.
-Automatic setup supports the pinned Mathlib runtime and the macOS core option. Arbitrary
+Automatic Docker setup supports the pinned Mathlib and core images. Arbitrary
 project-specific runtime builds are not automated yet.
 
 Run **Eureka: Check Runtime Setup** from a Lean file. This checks the selected
