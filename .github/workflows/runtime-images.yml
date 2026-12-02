@@ -1,0 +1,92 @@
+name: runtime images
+on:
+  push:
+    branches: [dev]
+    paths:
+      - 'harness/**'
+      - 'worktrees/**'
+      - 'third_party/**'
+      - 'lean-beam'
+      - 'examples/core/**'
+      - 'examples/simple/**'
+      - 'scripts/build-docker-runtime.sh'
+      - '.github/workflows/runtime-images.yml'
+  workflow_dispatch:
+    inputs:
+      profile:
+        description: Prepared runtime profile
+        type: choice
+        options: [core, mathlib]
+        default: core
+      publish:
+        description: Publish the tested images to GHCR
+        type: boolean
+        default: false
+permissions:
+  contents: read
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            arch: amd64
+          - runner: ubuntu-24.04-arm
+            arch: arm64
+    runs-on: ${{ matrix.runner }}
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Build runtime image
+        env:
+          IMAGE: ghcr.io/by-eureka/eureka-runtime:${{ github.sha }}-${{ inputs.profile || 'core' }}-${{ matrix.arch }}
+          PROFILE: ${{ inputs.profile || 'core' }}
+        run: bash scripts/build-docker-runtime.sh "$PROFILE"
+      - name: Exercise real Docker, Beam, independent verification and cancellation
+        env:
+          EUREKA_TEST_IMAGE: ghcr.io/by-eureka/eureka-runtime:${{ github.sha }}-${{ inputs.profile || 'core' }}-${{ matrix.arch }}
+          EUREKA_TEST_DOCKER_STORAGE: ${{ runner.temp }}/eureka-docker-test
+        run: |
+          bash scripts/ci-bubblewrap.sh
+          npm ci --prefix extensions/vscode
+          npm run compile --prefix extensions/vscode
+          node extensions/vscode/test/docker-runtime.cjs
+      - uses: docker/login-action@v3
+        if: inputs.publish || github.event_name == 'push'
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Publish tested architecture
+        if: inputs.publish || github.event_name == 'push'
+        env:
+          IMAGE: ghcr.io/by-eureka/eureka-runtime:${{ github.sha }}-${{ inputs.profile || 'core' }}-${{ matrix.arch }}
+        run: docker push "$IMAGE"
+  manifest:
+    if: inputs.publish || github.event_name == 'push'
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Publish multi-architecture preview
+        env:
+          IMAGE: ghcr.io/by-eureka/eureka-runtime
+          REVISION: ${{ github.sha }}
+          PROFILE: ${{ inputs.profile || 'core' }}
+        run: |
+          docker buildx imagetools create --tag "$IMAGE:$REVISION-$PROFILE" --tag "$IMAGE:0.1.0-$PROFILE" \
+            "$IMAGE:$REVISION-$PROFILE-amd64" "$IMAGE:$REVISION-$PROFILE-arm64"

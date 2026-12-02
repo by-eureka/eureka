@@ -15,31 +15,65 @@ Preview packages are built under the `by-eureka/eureka` GitHub repository.
 The extension stays at `0.1.0` during unreleased development. Identify preview
 builds by their source commit and checksum in `build-info.json` and `SHA256SUMS`;
 building or installing a VSIX does not publish a release.
-Open the pull request's **tests → vscode** workflow job and download the
-`eureka-vscode-linux-<commit>` artifact. It contains:
+### macOS
 
-- `eureka-lean-0.1.0-linux-x64.vsix` for ordinary Intel/AMD Linux machines.
-- `eureka-lean-0.1.0-linux-arm64.vsix` for ARM64 Linux machines, including GB10.
-- `SHA256SUMS` and `build-info.json` identifying the source commit and package hashes.
+Download the `eureka-vscode-darwin-<commit>` artifact from the pull request's
+**tests → vscode-macos** job and unzip it. In that directory run:
 
-Extract the artifact and check it on the Linux machine:
+```sh
+shasum -a 256 --check SHA256SUMS
+code --install-extension eureka-lean-0.1.0-darwin-arm64.vsix --force
+```
+
+Use `darwin-arm64` for Apple silicon VS Code or `darwin-x64` for Intel VS Code.
+Reload the window after replacing an earlier preview. Open the local Lake project
+in desktop VS Code. The assistant, Lean editor, run history and candidate review
+use your Mac workspace.
+
+Install and start Docker Desktop, then choose **Eureka: Set Up Local Runtime**.
+The extension downloads a prebuilt **Lean core** or **Mathlib** runtime, validates
+its toolchain and dependency pins, and independently verifies a sample proof.
+No local Rust build, elan installation for Eureka, or separate VM setup is needed.
+The Lean editor continues to use the project's normal local Lean installation.
+
+During development, build an image with `bash scripts/build-docker-runtime.sh core`
+from the repository root, then select **Use an existing runtime image** and enter
+`eureka-runtime:dev-core`. Published profiles use `ghcr.io/by-eureka/eureka-runtime`;
+core previews are published by CI after integration into dev, with other profiles
+selected through the image workflow. A preview tag is resolved
+to an immutable image ID before setup/run. The extension remains version 0.1.0.
+
+The controller is trusted with the selected API key and Docker access. Each
+agent attempt and independent verifier runs in a separate restricted container,
+without the key or Docker socket. Only run snapshots are writable; accepted edits
+are applied through VS Code. Dependencies live in a read-only Docker volume keyed
+by the exact image ID. Different Lean/package profiles never replace an active run.
+
+Choose **Eureka: Configure Model and API Key** after setup. HTTPS endpoints must
+be reachable from Docker. On macOS, literal loopback endpoints are forwarded to
+Docker Desktop's `host.docker.internal`, so a model server on your Mac can be used.
+API keys are sent through a private stdin pipe, not Docker environment metadata.
+
+Use the Mac project path as the key in `eureka.projectRuntimes` for different
+projects, and select each project's complete runtime image. The Docker backend
+uses dependencies baked into that image; its packagesPath is `/opt/eureka/packages`.
+Custom toolchains/dependencies need a corresponding image; the extension checks
+exact pins and does not change the project's Lean version or manifest.
+
+### Linux and Remote SSH
+
+Download the `eureka-vscode-linux-<commit>` artifact from **tests → vscode**,
+unzip it on the Linux extension host, then run:
 
 ```sh
 sha256sum --check SHA256SUMS
 code --install-extension eureka-lean-0.1.0-linux-arm64.vsix --force
 ```
 
-Use the `linux-x64` filename for an x64 machine. The VS Code GUI equivalent is
-**Extensions: Install from VSIX…**. These packages target Linux; installing them
-into a local macOS VS Code profile does not provide a native Mac runtime.
-Use `--force` when replacing an earlier preview with the same version, then
-reload the window when ready to activate the new build.
-
-For a Mac with an existing Linux box, connect with **Remote-SSH: Connect to
-Host…**, open the project there, and install Eureka in the **SSH: host** extension
-scope. The UI stays in the Mac window while the extension and harness run on
-Linux. `gb10` is an ARM64 execution host, so it needs the ARM64 package even when
-the Mac itself has a different architecture.
+Use `linux-x64` for Intel/AMD Linux. The GUI equivalent is **Extensions: Install
+from VSIX…**. For an existing remote Linux box, connect with VS Code Remote SSH,
+open the project there and install Eureka in the **SSH: host** scope. Reload
+the window after replacing an earlier preview.
 
 To build the packages yourself on macOS or Linux, use Node 22.13+:
 
@@ -62,14 +96,11 @@ See [security review and remaining limits](SECURITY_REVIEW.md).
 
 ## Runtime setup
 
-The preview runs **locally on Linux**, with Ubuntu 24.04 as the automatic system-install
-target. Install the extension in VS Code on your Linux machine. The project,
-harness, Docker containers, model API requests and verification all run on that
-same machine. In a Remote SSH window, that machine is the SSH host. There is no separate execution-host service to configure.
+The execution environment is Linux, with Ubuntu 24.04 as the automatic system-install target. On macOS, setup uses the existing Docker Desktop engine. On a Linux desktop or in a Remote SSH window, the extension runs the controller on the extension host.
 
 Running requires Docker, Rust-built Eureka,
 elan with the project's toolchain installed, Bubblewrap, and a working systemd
-user session. macOS and Windows execution are outside the preview scope.
+user session.
 
 Run **Eureka: Set Up Local Runtime**, also available in the dashboard and the
 extension's Getting Started walkthrough. The managed setup:
@@ -94,7 +125,7 @@ signing out of Linux and reopening VS Code after signing back in. Setup explains
 systemd and Bubblewrap permission failures and can be rerun after they are fixed. It does
 not disable global kernel protections or remove existing container runtimes.
 
-Automatic setup currently provides the bundled Lean 4.35.0 / Mathlib profile in
+The Mathlib option provides the bundled Lean 4.35.0 / Mathlib profile in
 `runtime-lock.json`. It refuses incompatible project pins before building.
 Other matching runtimes can be supplied through the existing-checkout option.
 The installer is a source-build preview; published prebuilt harness binaries
@@ -135,7 +166,7 @@ Rust controller receives the selected image and prepared dependencies per run;
 each attempt gets a separate container. Global defaults apply when the exact
 project path has no profile. Use the path under which you open the project;
 symlink aliases need their own entry. Profiles never change an active run.
-The bundled installer prepares only its pinned Mathlib runtime; arbitrary
+Automatic Docker setup supports the pinned Mathlib and core images. Arbitrary
 project-specific runtime builds are not automated yet.
 
 Run **Eureka: Check Runtime Setup** from a Lean file. This checks the selected

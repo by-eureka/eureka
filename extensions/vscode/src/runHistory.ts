@@ -6,7 +6,7 @@ import { readBeneath } from './paths';
 export interface HistoryRun {
   id: string; directory: string; root?: string; files: string[]; workflow: string;
   started: number; status: string; prompt?: string; model?: string; title?: string;
-  pinned?: boolean; controllerPid?: number;
+  pinned?: boolean; controllerPid?: number; dockerContainer?: string;
 }
 export interface HistoryFilter { query: string; status: string; project: string; sort: string; page: number }
 export const defaultHistoryFilter = (): HistoryFilter => ({ query: '', status: 'all', project: '', sort: 'newest', page: 0 });
@@ -17,7 +17,7 @@ const record = (v: unknown): v is Record<string, unknown> => !!v && typeof v ===
 /** Disk and globalState records may come from interrupted writes or old previews. */
 export function validHistoryRun(v: unknown): v is HistoryRun {
   if (!record(v) || typeof v.id !== 'string' || typeof v.directory !== 'string' || !strings(v.files) || typeof v.workflow !== 'string' || typeof v.status !== 'string' || typeof v.started !== 'number' || !Number.isFinite(v.started)) return false;
-  if (['root', 'prompt', 'model', 'title', 'traceFile', 'parentRun'].some(k => v[k] !== undefined && typeof v[k] !== 'string')) return false;
+  if (['root', 'prompt', 'model', 'title', 'traceFile', 'parentRun', 'dockerContainer'].some(k => v[k] !== undefined && typeof v[k] !== 'string')) return false;
   if (['pinned', 'dismissed'].some(k => v[k] !== undefined && typeof v[k] !== 'boolean')) return false;
   if (v.controllerPid !== undefined && (!Number.isSafeInteger(v.controllerPid) || (v.controllerPid as number) <= 0)) return false;
   if (v.newFiles !== undefined && !strings(v.newFiles)) return false;

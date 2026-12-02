@@ -5,7 +5,7 @@ import { randomUUID } from 'node:crypto';
 import { execFile, ChildProcess } from 'node:child_process';
 import { promisify } from 'node:util';
 import { buildInvocation, controllerEnv, endpoint, keyId, RunSettings } from './invocation';
-import { launchController } from './controller';
+import { launchController, stopController } from './controller';
 import { CandidateReceipt, candidateReceipt, checkCandidateReceipt, reviewDocumentName, sourceHash } from './candidate';
 import { containedFile, inside, readArtifact, sourceTarget } from './paths';
 import { exists, leanFiles, projectSpec, ProjectSpec, snapshotProject } from './project';
@@ -13,6 +13,7 @@ import { Data, groupTurns, reasoningText, streamPreview, TRACE_LIMITS, TraceRead
 import { workflows, Workflow, isWorkflow } from './workflows';
 import { publicReview, ReviewSession, reviewDiff, reviewStatus, unchangedSinceReview } from './review';
 import { leanLemmaRanges } from './leanLenses';
+import { dockerAvailable, dockerExecutable, prepareDockerRuntime, useDocker, verifyDockerRuntime, ensureDockerRunStopped, containerName } from './docker';
 import { projectRuntime, checkProjectPackages } from './runtime';
 import { HistoryRun, HistoryFilter, defaultHistoryFilter, historyPage, runTitle, recoverRuns, writeRunMetadata, checkRunDeletion, deleteRunFiles, deletedRunIds, rememberRunDeletion, validHistoryRun } from './runHistory';
 import { lakeProjectRoot, workspaceProject, WorkspaceProject } from './workspaceProjects';
@@ -121,11 +122,13 @@ class Eureka implements vscode.Disposable, vscode.WebviewViewProvider {
     }
   }
   private trusted() { if (!vscode.workspace.isTrusted) throw new Error('Trust the workspace before running the harness or applying a candidate.'); }
+  private dockerMode() { return useDocker(vscode.workspace.getConfiguration('eureka').get('executionBackend', 'auto')); }
   private settings(root?: string): RunSettings {
     const c = vscode.workspace.getConfiguration('eureka', root ? vscode.Uri.file(root) : undefined);
     const settings = Object.fromEntries(['harnessPath', 'packagesPath', 'image', 'baseUrl', 'model', 'noBearerAuth', 'logprobs', 'maxTurns', 'maxOutputTokens', 'agents', 'memoryMiB', 'cpus', 'effort'].map(k => [k, c.get(k)])) as unknown as RunSettings;
     // Host-owned profiles let projects retain different compiler/dependency pins.
-    return projectRuntime(settings, root, vscode.workspace.getConfiguration('eureka').get('projectRuntimes', {}));
+    const selected = projectRuntime(settings, root, vscode.workspace.getConfiguration('eureka').get('projectRuntimes', {}));
+    return this.dockerMode() ? { ...selected, harnessPath: '/opt/eureka', packagesPath: '/opt/eureka/packages' } : selected;
   }
   private saveRuns(): Promise<void> {
     this.saveQueue = this.saveQueue.catch(() => {}).then(async () => {
@@ -187,6 +190,7 @@ class Eureka implements vscode.Disposable, vscode.WebviewViewProvider {
     this.deletingRuns = true;
     try {
       await this.refresh();
+      for (const run of runs) if (run.dockerContainer) await ensureDockerRunStopped(run.directory);
       const directories = await Promise.all(runs.map(r => checkRunDeletion(this.context.globalStorageUri.fsPath, r, this.processes.has(r.id))));
       const saved = directories.filter(Boolean).length;
       const detail = runs.slice(0, 8).map(runTitle).join('\n') + (runs.length > 8 ? `\n…and ${runs.length - 8} more` : '') + `\n\n${saved ? 'Saved traces, snapshots and candidates will be permanently deleted. ' : ''}Workspace files are kept. Imported trace files are kept; only their history entries are removed.`;
@@ -196,6 +200,7 @@ class Eureka implements vscode.Disposable, vscode.WebviewViewProvider {
       try {
         for (const run of runs) {
           if (this.reviewSession?.busy && run.id === this.reviewSession.runId) throw new Error('A review operation started. Wait before deleting the remaining runs.');
+          if (run.dockerContainer) await ensureDockerRunStopped(run.directory);
           await deleteRunFiles(this.context.globalStorageUri.fsPath, run, this.processes.has(run.id));
           await rememberRunDeletion(this.context.globalStorageUri.fsPath, run.id);
           this.runs = this.runs.filter(r => r.id !== run.id); this.readers.delete(run.id); this.metadataSnapshots.delete(run.id); this.ownedRuns.delete(run.id);
@@ -329,8 +334,9 @@ class Eureka implements vscode.Disposable, vscode.WebviewViewProvider {
     void vscode.window.showInformationMessage('Model configured. Use “Eureka: Check Runtime Setup” to check the local harness.');
   }
   private async runtime(settings: RunSettings, root?: string) {
-    if (process.platform !== 'linux') throw new Error(setupPlatform(process.platform).title);
+    if (!setupPlatform(process.platform).supported) throw new Error(setupPlatform(process.platform).title);
     if (!path.isAbsolute(settings.harnessPath)) throw new Error('Set eureka.harnessPath to the absolute path of a separate built dev checkout.');
+    if (this.dockerMode()) return prepareDockerRuntime(settings.image, root);
     await fs.access(path.join(settings.harnessPath, 'harness/target/debug/harness'), fs.constants.X_OK);
     await fs.access(path.join(settings.harnessPath, 'lean-beam/skills/lean-beam/SKILL.md'));
     await fs.access(settings.packagesPath || path.join(settings.harnessPath, 'lean-packages-dev'));
@@ -349,7 +355,7 @@ class Eureka implements vscode.Disposable, vscode.WebviewViewProvider {
   private async checkSetup() {
     this.trusted();
     const root = await this.root();
-    if (!this.settings(root).harnessPath) {
+    if ((!this.dockerMode() && !this.settings(root).harnessPath) || (this.dockerMode() && this.settings(root).image === 'eureka-lean:dev')) {
       await this.setup(); return;
     }
     await vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title: 'Checking Eureka runtime' }, () => this.runtime(this.settings(root), root));
@@ -364,6 +370,7 @@ class Eureka implements vscode.Disposable, vscode.WebviewViewProvider {
       await vscode.window.showInformationMessage(platform.title);
       return false;
     }
+    if (this.dockerMode()) return this.setupDocker();
     const mode = await vscode.window.showQuickPick([
       { label: 'Set up a managed runtime', description: 'Install user-scoped Rust/elan, fetch the pinned harness, build Docker runtime; reuse system dependencies', mode: 'user' },
       { label: 'Set up runtime and missing system dependencies', description: 'Ubuntu 24.04. Sudo may install packages, a scoped Bubblewrap policy, and Docker-group access (host-level privilege); reconnect may be needed', mode: 'system' },
@@ -377,7 +384,8 @@ class Eureka implements vscode.Disposable, vscode.WebviewViewProvider {
       await this.checkSetup(); return true;
     }
     const lock: RuntimeLock = JSON.parse(await fs.readFile(vscode.Uri.joinPath(this.context.extensionUri, 'runtime-lock.json').fsPath, 'utf8'));
-    const profile = installProfile(this.context.globalStorageUri.fsPath, lock);
+    const storage = this.context.globalStorageUri.fsPath;
+    const profile = installProfile(storage, lock);
     // Reject unsupported project pins before downloading/building a stock runtime.
     if (vscode.workspace.workspaceFolders?.length) {
       const root = await this.root().catch(() => undefined);
@@ -404,12 +412,45 @@ class Eureka implements vscode.Disposable, vscode.WebviewViewProvider {
         void vscode.window.showWarningMessage(`Eureka setup ${code === 23 ? 'needs Docker access or a Linux sign-out/reconnect' : code === 21 ? 'needs a working systemd user session' : code === 22 ? 'needs Bubblewrap user-namespace permission' : 'did not finish'}. The terminal explains the next step. Run setup again to resume.`);
         return false;
       }
-      const ready = JSON.parse(await fs.readFile(path.join(profile.root, 'ready.json'), 'utf8'));
+      const receipt = path.join(profile.root, 'ready.json');
+      const ready = JSON.parse(await fs.readFile(receipt, 'utf8'));
       if (ready.revision !== lock.harnessRevision || ready.source !== profile.source || ready.packages !== profile.packages || ready.image !== profile.image) throw new Error('Setup completion record does not match the selected runtime.');
       const config = vscode.workspace.getConfiguration('eureka');
       for (const [key, value] of Object.entries({ harnessPath: profile.source, packagesPath: profile.packages, image: profile.image })) await config.update(key, value, vscode.ConfigurationTarget.Global);
       await this.runtime(this.settings());
       void vscode.window.showInformationMessage('Eureka runtime is ready. The installer checked Docker bind mounts and the independent verifier without a model call. Configure your model and choose a Lean workflow.');
+      return true;
+    } finally { completion?.dispose(); this.settingUp = false; }
+  }
+  private async setupDocker() {
+    await dockerAvailable();
+    const selected = await vscode.window.showQuickPick([
+      { label: 'Lean core', description: 'Download the prebuilt runtime for projects without external packages.', image: 'ghcr.io/by-eureka/eureka-runtime:0.1.0-core' },
+      { label: 'Mathlib', description: 'Download the pinned Lean/Mathlib runtime. Larger download.', image: 'ghcr.io/by-eureka/eureka-runtime:0.1.0-mathlib' },
+      { label: 'Use an existing runtime image', description: 'A locally built or already downloaded Eureka runtime.', image: '' },
+    ], { title: 'Eureka: Choose a Docker Runtime', placeHolder: 'Docker manages the runtime. No Rust or Linux VM setup is needed.' });
+    if (!selected) return false;
+    const image = selected.image || await vscode.window.showInputBox({ title: 'Eureka runtime image', value: this.settings().image, prompt: 'A trusted Eureka runtime image name or immutable digest.' });
+    if (!image?.trim()) return false;
+    this.settingUp = true;
+    let completion: vscode.Disposable | undefined;
+    try {
+      if (selected.image) {
+        const id = randomUUID();
+        const task = new vscode.Task({ type: 'eureka-setup', id }, vscode.TaskScope.Global, 'Download Eureka runtime', 'Eureka', new vscode.ProcessExecution(dockerExecutable(), ['pull', image]));
+        task.presentationOptions = { reveal: vscode.TaskRevealKind.Always, panel: vscode.TaskPanelKind.Dedicated, focus: false };
+        const ended = new Promise<number | undefined>(resolve => { completion = vscode.tasks.onDidEndTaskProcess(e => { if (e.execution.task.definition.id === id) resolve(e.exitCode); }); });
+        await vscode.tasks.executeTask(task);
+        if (await ended !== 0) throw new Error('Runtime download did not finish. Retry setup to resume the download.');
+      }
+      const root = await this.root().catch(() => undefined);
+      const runtime = await vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title: 'Checking runtime and independently verifying a sample proof' }, async () => {
+        const runtime = await prepareDockerRuntime(image, root);
+        await verifyDockerRuntime(runtime, this.context.globalStorageUri.fsPath);
+        return runtime;
+      });
+      await vscode.workspace.getConfiguration('eureka').update('image', runtime.image, vscode.ConfigurationTarget.Global);
+      void vscode.window.showInformationMessage('Eureka is ready. Docker and independent Lean verification passed. Configure your model and start a workflow.');
       return true;
     } finally { completion?.dispose(); this.settingUp = false; }
   }
@@ -427,7 +468,7 @@ class Eureka implements vscode.Disposable, vscode.WebviewViewProvider {
     const folder = await vscode.window.showInputBox({ title: 'Where should the Lean modules go?', value: `${libraries[0]}/FormalizedNotes`, prompt: 'One new module per note file. Files are created only when you accept the result.', validateInput: value => libraries.includes(value.split('/')[0]) ? undefined : 'Choose a folder under a declared Lean library: ' + libraries.join(', ') });
     if (!folder) return;
     const instructions = await vscode.window.showInputBox({ title: 'Formalization instructions', prompt: 'Conventions, priorities, intended imports, or sections to focus on. Leave empty to process every note.' }); if (instructions === undefined) return;
-    const plan = await collectNotes(uris.map(u => { if (u.scheme !== 'file') throw new Error('Choose files on this Linux host.'); return u.fsPath; }), folder, instructions);
+    const plan = await collectNotes(uris.map(u => { if (u.scheme !== 'file') throw new Error('Choose files on this extension host.'); return u.fsPath; }), folder, instructions);
     for (const source of plan.sources) if (await exists(await sourceTarget(root, source.output, true))) throw new Error(`${source.output} already exists. Choose a new output folder to preserve existing work.`);
     const start = await vscode.window.showQuickPick([{ label: 'Start autoformalization', description: `${plan.sources.length} notes → ${plan.sources.length} Lean modules in ${folder}`, detail: `${(plan.sources.reduce((n, f) => n + Buffer.byteLength(f.text), 0) / 1024).toFixed(0)} KiB of UTF-8 text; uses your configured model and run limits. Review all translations before accepting.` }], { title: 'Notes to Lean', ignoreFocusOut: true });
     if (start) await this.run('project', [vscode.Uri.file(root)], { workflow: 'autoformalize', prompt: notesPrompt(plan), notes: plan });
@@ -441,7 +482,7 @@ class Eureka implements vscode.Disposable, vscode.WebviewViewProvider {
       const parent = input?.continueFrom ? this.runs.find(r => r.id === input.continueFrom) : undefined;
       if (parent?.noteSources) throw new Error('Accept the proposed modules, then configure their proof targets before starting a proof follow-up.');
       const root = await this.root(parent?.root ? [vscode.Uri.file(parent.root)] : uris); if (!root) return;
-      if (!this.settings(root).harnessPath && !(await this.setup())) return;
+      if (((!this.dockerMode() && !this.settings(root).harnessPath) || (this.dockerMode() && this.settings(root).image === 'eureka-lean:dev')) && !(await this.setup())) return;
       const settings = this.settings(root);
       const workflow = input ? { label: input.workflow } : await vscode.window.showQuickPick(workflows.map(([label, description]) => ({ label, description })), { title: 'Eureka: choose a workflow' });
       if (!workflow) return;
@@ -472,7 +513,7 @@ class Eureka implements vscode.Disposable, vscode.WebviewViewProvider {
         if (action === 'Configure proof targets') await this.prepare(root);
         return;
       }
-      await vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title: 'Checking Eureka runtime' }, () => this.runtime(settings, root));
+      const dockerRuntime = await vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title: 'Checking Eureka runtime' }, () => this.runtime(settings, root));
       let refute: string | undefined;
       if (workflow.label === 'disprove') {
         refute = await vscode.window.showQuickPick(spec.verification.theorem_names, { title: 'Eureka: theorem to refute' });
@@ -504,8 +545,9 @@ class Eureka implements vscode.Disposable, vscode.WebviewViewProvider {
         }
       }
       const run: Run = { id, directory, root, files, newFiles: notes?.sources.map(s => s.output), noteSources: notes?.sources.map(({ name, hash, output }) => ({ name, hash, output })), prompt: notes ? (notes.instructions || `Formalize ${notes.sources.length} notes into ${notes.folder}`) : task, parentRun: parent?.id, workflow: workflow.label, model: settings.model, started: Date.now(), status: 'starting' };
+      if (dockerRuntime) run.dockerContainer = containerName(directory);
       await fs.writeFile(path.join(directory, 'run.json'), JSON.stringify(run, null, 2), { mode: 0o600 });
-      const child = launchController(invocation, directory, key);
+      const child = launchController(invocation, directory, key, dockerRuntime ? { storage: this.context.globalStorageUri.fsPath, runtime: dockerRuntime } : undefined);
       this.runs.unshift(run); this.selected = id; this.reviewSession = undefined; this.pageSize = 100; this.agentFilter = 'all';
       this.processes.set(id, child); this.ownedRuns.add(id);
       child.once('spawn', () => {
@@ -541,7 +583,7 @@ class Eureka implements vscode.Disposable, vscode.WebviewViewProvider {
     if (!id) return;
     const child = this.processes.get(id), run = this.runs.find(r => r.id === id);
     if (!child || !run) throw new Error('This extension session does not own that controller. Stop it from its original host session.');
-    run.status = 'stopping'; child.kill('SIGTERM'); await this.saveRuns(); await this.refresh();
+    run.status = 'stopping'; stopController(child); await this.saveRuns(); await this.refresh();
   }
   private leanEditor(): vscode.TextEditor | undefined {
     const active = vscode.window.activeTextEditor;
@@ -920,7 +962,7 @@ class Eureka implements vscode.Disposable, vscode.WebviewViewProvider {
     const active = [...this.processes.values()];
     for (const [id, child] of this.processes) {
       const run = this.runs.find(r => r.id === id); if (run) run.status = 'stopping';
-      child.kill('SIGTERM');
+      stopController(child);
     }
     await Promise.race([Promise.all(active.map(child => new Promise<void>(resolve => child.once('close', () => resolve())))), new Promise<void>(resolve => setTimeout(resolve, 8000))]);
     await this.saveRuns(); this.dispose();

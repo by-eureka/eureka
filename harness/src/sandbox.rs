@@ -30,6 +30,7 @@ pub struct SandboxSpec {
     pub network: String,
     /// Host directory holding the image's prepared `.lake/packages`.
     pub packages: PathBuf,
+    pub packages_volume: Option<String>,
     /// Labels every container with this run so crashed runs can be pruned.
     pub run_id: String,
     pub memory_mib: u64,
@@ -85,12 +86,23 @@ impl Sandbox {
             .args(["--cpus", &spec.cpus.to_string()])
             .args(["--user", &format!("{}:{}", meta.uid(), meta.gid())])
             .args(["-e", &format!("HOME={HOME}")])
-            .args(["-v", &format!("{}:{WORK}:rw", root.display())])
-            .args([
+            .args(["-v", &format!("{}:{WORK}:rw", root.display())]);
+        if let Some(volume) = &spec.packages_volume {
+            cmd.arg("--mount")
+                .arg(crate::docker_runtime::packages_mount(
+                    volume,
+                    Path::new("/work/.lake/packages"),
+                )?);
+        } else {
+            cmd.args([
                 "-v",
                 &format!("{}:{WORK}/.lake/packages:ro", packages.display()),
-            ])
-            .args(["-w", WORK, "--entrypoint", "sleep", &spec.image, "infinity"]);
+            ]);
+        }
+        if let Some(label) = crate::docker_runtime::owner_label() {
+            cmd.args(["--label", &label]);
+        }
+        cmd.args(["-w", WORK, "--entrypoint", "sleep", &spec.image, "infinity"]);
         let started = run(cmd).await.context("docker run");
         let sandbox = Self {
             name,

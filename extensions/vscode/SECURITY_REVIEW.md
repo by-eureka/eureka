@@ -140,3 +140,33 @@ The installed production dependency audit reports no known advisories. The dev
 packaging tools currently report three moderate transitive glob/minimatch
 advisories; `npm audit fix` does not resolve them within the current dependency
 constraints. Those development dependencies are excluded from the VSIX.
+
+## Docker execution on macOS
+
+The editor stays on the Mac. Artifact reads retain Darwin O_NOFOLLOW_ANY.
+The trusted controller runs in a read-only container with the run storage and
+Docker daemon socket. Docker access is privileged orchestration authority; this
+container is not a sandbox for model-generated code. The provider key arrives
+through stdin and is not recorded in Docker's container environment/arguments.
+
+Agents and independent verifiers receive no socket or provider keys. They use
+separate PID namespaces, no network, no capabilities, no-new-privileges, a
+read-only image, private scratch space, and memory/CPU/PID limits. Only each
+attempt or fresh verification project is writable. Prepared dependencies and
+reference exports are read-only. The comparator still checks the exact compiler,
+trusted challenge, permitted axioms and exported definitions.
+
+Verifier containers use a vendored Docker seccomp allowlist with the namespace
+and mount operations required by unprivileged Bubblewrap added. They disable
+Docker's AppArmor mount restriction and masked system paths only for that
+container, allowing Lake to mount procfs inside its new PID namespace. Verifiers
+must run as a non-root UID with no capabilities. No host AppArmor or sysctl policy
+is changed. See harness/deploy/verifier-seccomp.md. No container
+requires --privileged or CAP_SYS_ADMIN. The host must support these user namespaces;
+setup fails if the sample verification cannot enforce the boundary.
+
+Closing the controller stdin pipe requests graceful cancellation. Its supervisor
+removes only worker containers carrying that controller's unique run label.
+Saved run deletion checks Docker as well as the local process, and fails closed
+when it cannot establish that detached containers stopped. A hard-killed controller
+may leave containers requiring explicit cleanup; its run cannot then be deleted.

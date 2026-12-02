@@ -3,9 +3,9 @@
 This is a Lean 4.35.0 project with no external package dependencies. The two
 statements in `Demo.lean` are the obligations Eureka must preserve and prove.
 
-1. Connect your VS Code window to `gb10` with Remote SSH.
-2. Open `/home/debargha/eureka-local-demo` in that window.
-3. Use the Eureka extension installed on the SSH host.
+1. Open this directory in local VS Code on macOS or Linux, or open a copy on your Linux Remote SSH host.
+2. Install the preview for that VS Code extension host.
+3. Run **Eureka: Set Up Local Runtime**. On macOS select **Lean core**.
 4. Run **Eureka: Configure Model and API Key** and choose:
    - Base URL: `https://api.deepseek.com`
    - Model: `deepseek-flash` (DeepSeek V4.1 Flash)

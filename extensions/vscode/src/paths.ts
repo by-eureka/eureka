@@ -38,7 +38,10 @@ export async function readBeneath(root: string, relative: string, maxBytes: numb
         const stat = await fs.lstat(next); if (!stat.isDirectory() || stat.isSymbolicLink()) throw new Error('Symlink or non-directory source rejected.'); parent = next;
       }
     }
-    handle = await fs.open(path.join(parent, components.at(-1)!), fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
+    // Darwin's O_NOFOLLOW_ANY (sys/fcntl.h) rejects a symlink in any component
+    // during open itself, including a parent swapped after the directory checks.
+    const noSymlinks = process.platform === 'darwin' ? 0x20000000 : fs.constants.O_NOFOLLOW;
+    handle = await fs.open(path.join(parent, components.at(-1)!), noSymlinks | fs.constants.O_RDONLY | fs.constants.O_NONBLOCK);
     const before = await handle.stat();
     if (!before.isFile() || before.size > maxBytes) throw new Error('Source is not a bounded regular file.');
     const buffer = Buffer.alloc(Math.min(before.size + 1, maxBytes + 1));

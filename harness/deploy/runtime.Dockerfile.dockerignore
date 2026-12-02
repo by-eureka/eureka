@@ -1,0 +1,16 @@
+**
+!harness/
+!harness/Cargo.toml
+!harness/Cargo.lock
+!harness/src/**
+!harness/workflows/**
+!harness/deploy/**
+!worktrees/**
+!third_party/**
+!examples/core/**
+!examples/simple/**
+**/.git
+**/.lake
+**/.beam
+**/target
+**/.secrets
