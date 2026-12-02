@@ -8,7 +8,7 @@ import { controllerEnv } from './invocation';
 import { readBeneath } from './paths';
 
 const exec = promisify(execFile);
-export interface DockerRuntime { image: string; volume: string; socket: string; socketGid: number }
+export interface DockerRuntime { image: string; volume: string; socket: string; socketGid: number; hostNetwork?: boolean }
 export function dockerExecutable() {
   return ['/Applications/Docker.app/Contents/Resources/bin/docker', '/usr/local/bin/docker', '/usr/bin/docker'].find(existsSync) ?? 'docker';
 }
@@ -54,7 +54,7 @@ export async function prepareDockerRuntime(image: string, root?: string): Promis
   // Desktop's Mac-facing socket is a proxy and cannot be bind-mounted into
   // Linux. The Docker daemon resolves this source inside its own VM.
   const desktop = (await dockerCommand(['info', '--format', '{{.OperatingSystem}}'])).stdout.includes('Docker Desktop');
-  return { image: inspected.Id, volume, socket: desktop ? '/var/run/docker.sock' : localSocket, socketGid: desktop ? 0 : stat.gid };
+  return { image: inspected.Id, volume, socket: desktop ? '/var/run/docker.sock' : localSocket, socketGid: desktop ? 0 : stat.gid, hostNetwork: !desktop && process.platform === 'linux' };
 }
 async function jsonCommand(args: string[], request: unknown, keepOpen = false) {
   await new Promise<void>((resolve, reject) => {
@@ -75,7 +75,7 @@ export function controllerArguments(runtime: DockerRuntime, storage: string, dir
     '--user', `${process.getuid!()}:${process.getgid!()}`, '--group-add', String(runtime.socketGid), '--group-add', '0',
     '--mount', bindMount(path.join(storage, 'runs')), '--mount', bindMount(runtime.socket, '/var/run/docker.sock'),
     '--mount', `type=volume,source=${runtime.volume},target=/opt/eureka/packages,readonly,volume-nocopy`,
-    ...(process.platform === 'linux' ? ['--network', 'host'] : ['--add-host', 'host.docker.internal:host-gateway', '-e', 'EUREKA_DOCKER_HOST_LOOPBACK=1']),
+    ...(runtime.hostNetwork ? ['--network', 'host'] : ['--add-host', 'host.docker.internal:host-gateway', '-e', 'EUREKA_DOCKER_HOST_LOOPBACK=1']),
     '-e', 'DOCKER_HOST=unix:///var/run/docker.sock',
     '-e', 'EUREKA_DOCKER_OWNER=' + path.basename(directory), runtime.image];
 }

@@ -12,6 +12,10 @@ test('Docker mounts reject option injection and preserve spaces as literal argum
   assert.ok(!args.includes('--privileged'));
   assert.ok(!args.some(a => a.includes('apiKey')));
   assert.ok(args.includes('type=bind,source=/Users/a/storage/runs,target=/Users/a/storage/runs'));
+  assert.ok(args.includes('EUREKA_DOCKER_HOST_LOOPBACK=1'));
+  const native = controllerArguments({ image: 'x', volume: 'x', socket: '/socket', socketGid: 0, hostNetwork: true }, '/storage', '/storage/runs/' + id);
+  assert.ok(native.includes('host'));
+  assert.ok(!native.includes('EUREKA_DOCKER_HOST_LOOPBACK=1'));
   assert.throws(() => controllerArguments({ image: 'x', volume: 'x', socket: '/socket', socketGid: 0 }, '/storage', '/storage/runs/other'));
 });
 test('automatic backend preserves native Linux and selects Docker on macOS', () => {
