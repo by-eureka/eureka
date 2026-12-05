@@ -92,6 +92,12 @@ jobs:
           cargo build --locked --manifest-path harness/Cargo.toml
           python3 harness/tests/lifecycle.py -v Lifecycle.test_workflow_guides_and_outcomes \
             Lifecycle.test_formalization_across_an_import Lifecycle.test_review_detects_source_changes_before_reporting
+      - name: Verify the README example
+        if: matrix.lean == 'v4.35.0'
+        run: |
+          check_dir=$(mktemp -d)
+          mkdir "$check_dir/packages"
+          PACKAGES="$check_dir/packages" scripts/reverify.sh examples/core examples/solutions/core.lean "$check_dir/result"
   checks:
     if: always()
     needs: [regression, native-beam, nix]
