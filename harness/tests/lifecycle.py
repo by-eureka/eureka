@@ -3,6 +3,7 @@
 The optional TACC test uses the operator's Pods allocation.
 
 Build the harness and native runtime image, then from the repository root:
+    python3 -m pip install -r harness/tests/requirements.txt  # in a test venv
     export HARNESS_PACKAGES=/path/to/lean-packages
     export HARNESS_IMAGE=eureka-lean:dev
     python3 harness/tests/lifecycle.py -v
@@ -111,6 +112,18 @@ class Lifecycle(unittest.TestCase):
     def records(self, store=None):
         return [json.loads(p.read_text()) for p in sorted((store or self.dir).glob('pool-*/attempts/*/result.json'))]
 
+    def assert_attempt_contract(self, record):
+        from jsonschema import Draft202012Validator
+
+        schema = json.loads((ROOT / 'harness/contracts/v1/attempt-result.schema.json').read_text())
+        Draft202012Validator.check_schema(schema)
+        Draft202012Validator(schema).validate(record)
+        trace = Path(self.args[self.args.index('--trace') + 1])
+        events = [e for e in map(json.loads, trace.read_text().splitlines())
+                  if e['event'] == 'attempt_end' and e['attempt'] == record['id']]
+        self.assertEqual(len(events), 1, record['id'])
+        self.assertEqual({key: events[0][key] for key in record}, record)
+
     def test_workflow_guides_and_outcomes(self):
         path = 'Proofs/Solution.lean'
         modes = ('draft', 'formalize', 'autoformalize', 'prove', 'autoprove', 'disprove',
@@ -129,6 +142,7 @@ class Lifecycle(unittest.TestCase):
                 store = self.dir/mode
                 store.mkdir()
                 self.args[self.args.index('--store') + 1] = str(store)
+                self.args[self.args.index('--trace') + 1] = str(store/'trace.jsonl')
                 self.args[self.args.index('--template') + 1] = str(false if mode == 'disprove' else ROOT/'examples/core')
                 turns = 0
 
@@ -175,6 +189,7 @@ class Lifecycle(unittest.TestCase):
                 result = self.run_harness('--workflow', mode)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 record, = self.records(store)
+                self.assert_attempt_contract(record)
                 self.assertEqual(record['workflow'], mode)
                 self.assertEqual(record['status'], 'reported' if reports else 'verified')
                 self.assertEqual(record['submitted'], not reports)
@@ -203,6 +218,7 @@ class Lifecycle(unittest.TestCase):
         self.assertEqual(record['status'], 'failed')
         self.assertIn('source changed during read-only workflow', record['detail'])
         self.assertIsNone(record['candidate'])
+        self.assert_attempt_contract(record)
 
     def test_read_paper_in_consecutive_pages(self):
         template = self.dir/'template'
@@ -574,7 +590,10 @@ class Lifecycle(unittest.TestCase):
         result = self.run_harness('--no-shell', timeout=timeout)
         self.assertEqual(result.returncode, 0, result.stderr)
         lead, child = self.records(store)
+        self.assert_attempt_contract(lead)
+        self.assert_attempt_contract(child)
         self.assertEqual(lead['status'], 'verified')
+        self.assertEqual(child['status'], 'finished')
         self.assertEqual((Path(lead['candidate']) / helper).read_text(), solved_first + '\n')
         self.assertIn('child only', (Path(child['candidate']) / helper).read_text())
 
@@ -855,6 +874,7 @@ for line in sys.stdin:
                 result = self.run_harness('--workflow', 'golf', *options)
                 self.assertEqual(result.returncode, 0 if status == 'verified' else 2, result.stderr)
                 record, = self.records(store)
+                self.assert_attempt_contract(record)
                 self.assertEqual(record['termination'], 'turn_limit')
                 self.assertFalse(record['submitted'])
                 self.assertEqual(record['status'], status)

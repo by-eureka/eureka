@@ -76,7 +76,9 @@ python3 -m unittest discover -s harness/tests -p 'test_*.py'
 cargo test --locked --manifest-path worktrees/Cargo.toml
 cargo test --locked --manifest-path harness/Cargo.toml --test lake_verifier -- --ignored --nocapture
 HARNESS_IMAGE=eureka-lean:dev cargo test --locked --manifest-path harness/Cargo.toml --test sandbox -- --ignored --nocapture
-HARNESS_PACKAGES="$PWD/lean-packages-dev" HARNESS_IMAGE=eureka-lean:dev python3 harness/tests/lifecycle.py -v
+python3 -m venv .venv
+.venv/bin/pip install -r harness/tests/requirements.txt
+HARNESS_PACKAGES="$PWD/lean-packages-dev" HARNESS_IMAGE=eureka-lean:dev .venv/bin/python harness/tests/lifecycle.py -v
 ```
 
 The `rust-unit-coverage` CI job reports lines, functions and regions per source file for the harness library, CLI and worktrees library. It includes in-source test code compiled into those targets. The [workflow](../../.github/workflows/test.yml) pins the coverage tool and records two LLVM JSON reports. To reproduce the reports on Linux with the same `cargo-llvm-cov` and `llvm-tools-preview` installed, run these from the repository root:
