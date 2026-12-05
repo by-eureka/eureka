@@ -94,6 +94,12 @@ jobs:
             Lifecycle.test_formalization_across_an_import Lifecycle.test_review_detects_source_changes_before_reporting \
             Lifecycle.test_golf_can_verify_a_shorter_file_at_the_turn_limit \
             Lifecycle.test_golf_at_limit_counts_all_editable_files
+      - name: Verify the README example
+        if: matrix.lean == 'v4.35.0'
+        run: |
+          check_dir=$(mktemp -d)
+          mkdir "$check_dir/packages"
+          PACKAGES="$check_dir/packages" scripts/reverify.sh examples/core examples/solutions/core.lean "$check_dir/result"
   checks:
     if: always()
     needs: [regression, native-beam, nix]
