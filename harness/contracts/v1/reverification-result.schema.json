@@ -1,0 +1,13 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Eureka saved candidate reverification result v1",
+  "type": "object",
+  "required": ["status", "detail", "candidate"],
+  "properties": {
+    "status": { "enum": ["verified", "rejected", "failed"] },
+    "candidate": { "type": "string", "minLength": 1 }
+  },
+  "if": { "properties": { "status": { "const": "verified" } } },
+  "then": { "properties": { "detail": { "type": "null" } } },
+  "else": { "properties": { "detail": { "type": "string", "minLength": 1 } } }
+}

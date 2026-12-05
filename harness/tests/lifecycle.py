@@ -102,9 +102,10 @@ class Lifecycle(unittest.TestCase):
         self.thread.join()
         self.temp.cleanup()
 
-    def run_harness(self, *extra, timeout=150):
+    def run_harness(self, *extra, timeout=150, env_overrides=None):
         # main.rs won't start without a key; the fake server ignores it.
         env = dict(os.environ, DEEPSEEK_API_KEY='local-test-only')
+        env.update(env_overrides or {})
         result = subprocess.run(self.args + list(extra), cwd=ROOT, env=env, text=True, capture_output=True, timeout=timeout)
         self.assertFalse(self.server.errors, self.server.errors)
         return result
@@ -474,6 +475,66 @@ class Lifecycle(unittest.TestCase):
 
     def test_multi_file_patch_and_helper_handoff(self):
         self.check_multi_file_handoff('core', self.dir, timeout=150)
+        lead, _ = self.records()
+        self.check_saved_project(Path(lead['candidate']))
+
+    def check_saved_project(self, saved):
+        from jsonschema import Draft202012Validator
+
+        schema = json.loads((ROOT / 'harness/contracts/v1/reverification-result.schema.json').read_text())
+        Draft202012Validator.check_schema(schema)
+        validator = Draft202012Validator(schema)
+        self.server.respond = lambda _: self.fail('reverification called the model')
+        primary, helper = Path('Proofs/Solution.lean'), Path('Proofs/Helper.lean')
+        rejected = self.dir / 'unproved'
+        shutil.copytree(saved, rejected)
+        shutil.copyfile(self.dir / 'template' / helper, rejected / helper)
+
+        # Keep the actual reference preparation, then model a service outage for both verifier tries.
+        shim = self.dir / 'disconnected-verifier'
+        shim.mkdir()
+        unit = shim / 'systemd-run'
+        unit.write_text('''#!/bin/sh
+if [ ! -e "$FIRST_UNIT" ]; then
+    touch "$FIRST_UNIT"
+    exec "$REAL_SYSTEMD_RUN" "$@"
+fi
+echo "verifier service unavailable in fixture" >&2
+exit 1
+''')
+        unit.chmod(0o700)
+        offline = {'PATH': str(shim) + os.pathsep + os.environ['PATH'], 'FIRST_UNIT': str(shim / 'first'),
+                   'REAL_SYSTEMD_RUN': shutil.which('systemd-run')}
+        for verdict, source, env in [('verified', saved, {}), ('rejected', rejected, {}), ('failed', saved, offline)]:
+            with self.subTest(verdict=verdict):
+                store = self.dir / ('verify-' + verdict)
+                store.mkdir()
+                self.args[self.args.index('--store') + 1] = str(store)
+                result = self.run_harness('--verify-only', str(source), env_overrides=env)
+                self.assertEqual(result.returncode == 0, verdict == 'verified', result.stderr)
+                row, = self.records(store)
+                validator.validate(row)
+                self.assertEqual(row['status'], verdict, row['detail'])
+                if verdict == 'failed':
+                    self.assertIn('verifier service unavailable in fixture', row['detail'])
+                candidate = Path(row['candidate'])
+                winners = list(store.glob('pool-*/results/**/winner/project'))
+                self.assertEqual(len(winners), int(verdict == 'verified'))
+                for project in [candidate, *winners]:
+                    for name in (primary, helper):
+                        self.assertEqual((project / name).read_bytes(), (source / name).read_bytes())
+
+        partial = self.dir / 'partial'
+        shutil.copytree(saved, partial)
+        (partial / helper).unlink()
+        store = self.dir / 'verify-missing'
+        store.mkdir()
+        self.args[self.args.index('--store') + 1] = str(store)
+        result = self.run_harness('--verify-only', str(partial))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(str(helper), result.stderr)
+        self.assertEqual(self.records(store), [])
+        self.assertEqual(list(store.glob('pool-*/results/**/winner')), [])
 
     @unittest.skipUnless(os.getenv('HARNESS_TAPIS_TEST_BACKEND'), 'set HARNESS_TAPIS_TEST_BACKEND for the two-pod test')
     def test_tapis_multi_file_patch_and_helper_handoff(self):
