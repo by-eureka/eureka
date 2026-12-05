@@ -14,6 +14,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import shutil
 import tempfile
@@ -490,31 +491,48 @@ class Lifecycle(unittest.TestCase):
         shutil.copytree(saved, rejected)
         shutil.copyfile(self.dir / 'template' / helper, rejected / helper)
 
-        # Keep the actual reference preparation, then model a service outage for both verifier tries.
-        shim = self.dir / 'disconnected-verifier'
+        # Only interrupt comparator calls. The real systemd unit always prepares the reference.
+        shim = self.dir / 'verifier-service'
         shim.mkdir()
         unit = shim / 'systemd-run'
         unit.write_text('''#!/bin/sh
-if [ ! -e "$FIRST_UNIT" ]; then
-    touch "$FIRST_UNIT"
-    exec "$REAL_SYSTEMD_RUN" "$@"
-fi
-echo "verifier service unavailable in fixture" >&2
-exit 1
+set -eu
+for arg do
+    if [ "$arg" = "--challenge-from-export" ]; then
+        echo attempt >> "$VERIFY_CALLS"
+        if [ "$(wc -l < "$VERIFY_CALLS")" -le "$UNAVAILABLE_ROUNDS" ]; then
+            echo "verifier service unavailable in fixture" >&2
+            exit 1
+        fi
+        break
+    fi
+done
+exec "$REAL_SYSTEMD_RUN" "$@"
 ''')
         unit.chmod(0o700)
-        offline = {'PATH': str(shim) + os.pathsep + os.environ['PATH'], 'FIRST_UNIT': str(shim / 'first'),
-                   'REAL_SYSTEMD_RUN': shutil.which('systemd-run')}
-        for verdict, source, env in [('verified', saved, {}), ('rejected', rejected, {}), ('failed', saved, offline)]:
-            with self.subTest(verdict=verdict):
-                store = self.dir / ('verify-' + verdict)
+        for case, source, outages, verdict, attempts in [
+                ('valid', saved, 0, 'verified', 1),
+                ('unproved', rejected, 0, 'rejected', 1),
+                ('recovered', saved, 1, 'verified', 2),
+                ('still-unproved', rejected, 1, 'rejected', 2),
+                ('unavailable', saved, 2, 'failed', 2)]:
+            with self.subTest(case=case):
+                store = self.dir / ('verify-' + case)
                 store.mkdir()
+                calls = store / 'calls'
+                env = {'PATH': str(shim) + os.pathsep + os.environ['PATH'], 'VERIFY_CALLS': str(calls),
+                       'UNAVAILABLE_ROUNDS': str(outages), 'REAL_SYSTEMD_RUN': shutil.which('systemd-run')}
                 self.args[self.args.index('--store') + 1] = str(store)
                 result = self.run_harness('--verify-only', str(source), env_overrides=env)
                 self.assertEqual(result.returncode == 0, verdict == 'verified', result.stderr)
                 row, = self.records(store)
                 validator.validate(row)
                 self.assertEqual(row['status'], verdict, row['detail'])
+                self.assertEqual(calls.read_text().splitlines(), ['attempt'] * attempts)
+                report = (Path(row['candidate']).parent / 'verification.txt').read_text()
+                self.assertEqual(re.findall(r'^Verification (\d+)$', report, re.MULTILINE),
+                                 [str(index + 1) for index in range(attempts)])
+                self.assertEqual(report.count('verifier service unavailable in fixture'), outages)
                 if verdict == 'failed':
                     self.assertIn('verifier service unavailable in fixture', row['detail'])
                 candidate = Path(row['candidate'])

@@ -627,7 +627,7 @@ pub async fn verify_candidate(frozen: Frozen, dir: &Path) -> Result<Verified, Er
         let frozen = frozen.clone();
         let result = tokio::task::spawn_blocking(move || frozen.verify())
             .await
-            .map_err(|e| Error::VerifierFailed(std::io::Error::other(e.to_string())))?;
+            .unwrap_or_else(|e| Err(Error::VerifierFailed(std::io::Error::other(e))));
         let report = match &result {
             Ok(v) => v.report().to_owned(),
             Err(e) => e.to_string(),
@@ -758,72 +758,5 @@ fn child_report(joined: Result<Result<AttemptResult>, tokio::task::JoinError>) -
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use worktrees::{Options, Pool, RelPath, Verification, Verifier, VerifyError};
-
-    struct CrashOnce(AtomicU64);
-    // Crashes on the first call and passes on the second.
-    impl Verifier for CrashOnce {
-        fn policy_id(&self) -> &str {
-            "crash-once-test"
-        }
-        fn verify(&self, input: &Verification<'_>) -> Result<String, VerifyError> {
-            assert_eq!(
-                std::fs::read(input.root().join("Solution.lean")).unwrap(),
-                b"saved candidate"
-            );
-            assert_eq!(
-                std::fs::read(input.root().join("Helper.lean")).unwrap(),
-                b"saved helper"
-            );
-            if self.0.fetch_add(1, Ordering::SeqCst) == 0 {
-                Err(VerifyError::Operational(std::io::Error::other(
-                    "deliberate crash",
-                )))
-            } else {
-                Ok("checked on retry".into())
-            }
-        }
-    }
-
-    #[tokio::test]
-    async fn operational_retry_reuses_saved_bytes_and_retains_both_reports() {
-        let dir = std::env::temp_dir().join(format!("harness-verify-retry-{}", std::process::id()));
-        std::fs::create_dir(&dir).unwrap();
-        let source = dir.join("source");
-        let store = dir.join("store");
-        std::fs::create_dir(&source).unwrap();
-        std::fs::create_dir(&store).unwrap();
-        std::fs::write(source.join("Solution.lean"), "original").unwrap();
-        std::fs::write(source.join("Helper.lean"), "original helper").unwrap();
-        let pool = Pool::create(
-            &source,
-            &store,
-            Options {
-                additional_targets: [RelPath::new("Helper.lean").unwrap()].into(),
-                ..Options::default()
-            },
-            Arc::new(CrashOnce(AtomicU64::new(0))),
-        )
-        .unwrap();
-        let task = pool.task(RelPath::new("Solution.lean").unwrap()).unwrap();
-        let mut attempt = task.attempt("test").unwrap();
-        attempt.write(b"saved candidate").unwrap();
-        std::fs::write(attempt.root().join("Helper.lean"), "saved helper").unwrap();
-        let frozen = attempt.freeze().unwrap();
-        let saved = proof_files::save(&frozen, &dir).unwrap();
-        assert_eq!(proof_files::load(&task, &saved).unwrap().len(), 2);
-        let verified = verify_candidate(frozen, &dir).await.unwrap();
-        assert_eq!(verified.report(), "checked on retry");
-        let report = std::fs::read_to_string(dir.join("verification.txt")).unwrap();
-        assert!(report.contains("deliberate crash") && report.contains("checked on retry"));
-        assert_eq!(
-            std::fs::read(saved.join("Solution.lean")).unwrap(),
-            b"saved candidate"
-        );
-        drop(verified);
-        drop(pool);
-        std::fs::remove_dir_all(dir).unwrap();
-    }
-}
+#[path = "../tests/unit/verify_candidate.rs"]
+mod tests;
