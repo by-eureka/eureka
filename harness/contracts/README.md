@@ -3,3 +3,9 @@
 [Workflow contract v1](v1/workflows.json) describes the CLI workflow names and the successful outcomes each permits. A proof workflow operates on a trusted statement. A draft proposes source for review. An inspection reads the supplied source. A run may also end without a successful outcome.
 
 The provider test compares every entry with the CLI enum and the policies the controller uses. Consumers can qualify a specific harness revision by reading the contract from that checkout. Renaming or removing a supported workflow or changing what counts as verified requires coordinated consumer tests before release.
+
+## Read an agent attempt
+
+Each agent saves a `result.json` under `attempts/<id>/` and emits an `attempt_end` trace event with the same fields. Match the event's `attempt` to the result's `id`. Consumers can ignore additional fields. The [v1 attempt result schema](v1/attempt-result.schema.json) describes both records. The separate `attempts/reverification/result.json` file comes from `--verify-only` and has its own format.
+
+Only `verified` means the independent verifier accepted the candidate. A `reported` lead or a `finished` helper can return source for review. A `rejected` candidate failed verification. A `failed` attempt encountered an operational error. A `not_submitted` attempt ended without a verdict on the proof. `candidate` can be null. When present, it points to a saved file for one proof source or a directory for a multi-file project.
