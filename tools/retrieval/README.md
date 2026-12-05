@@ -9,11 +9,13 @@ From the repository root, build the agent image and start the shared service:
 scripts/setup-retrieval.sh
 ```
 
-Then add these to the usual harness command:
+Start a fresh run with the retrieval client and service network selected:
 
 ```sh
---image eureka-agent:dev --network eureka-dev-agents --mcp tools/retrieval/mcp.json
+RETRIEVAL=1 scripts/run.sh examples/core runs/with-search
 ```
+
+If you invoke the harness binary directly, pass `--image eureka-agent:dev --network eureka-dev-agents --mcp tools/retrieval/mcp.json`.
 
 ## Tools
 

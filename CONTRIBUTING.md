@@ -64,11 +64,16 @@ Use a separate worktree if the current checkout has unfinished changes. The
 root scripts are shared by both runtime setup and execution; test setup, run
 and shutdown together when changing their defaults.
 
-The required `checks` CI job combines the regression suite and native Beam /
-verifier matrix. Both branches require PRs and block direct pushes, force
+The required `checks` CI job combines the regression suite, Nix checks and native Beam/verifier matrix. Both branches require PRs and block direct pushes, force
 pushes and deletion, including administrator pushes. Dev additionally requires
 `checks` to pass with the branch up to date. Main does not inherit dev's native
 CI requirements until its runtime is promoted.
+
+## Change the documentation
+
+Describe the reader’s task and expected result in the issue before implementing a user-facing change. Use that example to get feedback, then update the guide alongside the code in the same PR. A question, correction or reproduction from a reader is enough to [open a documentation issue](https://github.com/by-eureka/eureka/issues/new).
+
+Put a first-use example in the README, a reusable procedure in `docs/`, and operator instructions beside the deployment or retrieval code. Link to the existing section for shared details. Follow the command spelling in the scripts and include an observable result. Run examples in a fresh directory and name the checks you used in the PR. These conventions follow the [Write the Docs principles](https://www.writethedocs.org/guide/writing/docs-principles/).
 
 ## Promotion to stable
 

@@ -7,10 +7,10 @@ stable `main`; see [development and promotion](../../CONTRIBUTING.md).
 
 ## Setup
 
-Install Rust 1.91+, Python 3.10+, Docker, elan, Bubblewrap, and a working systemd user session. The template's Lean toolchain must be installed on the host for independent verification.
+Start from the root of a separate Linux dev checkout with Rust 1.91+, Python 3.10+, Docker, elan and Bubblewrap. Check that `docker info` and `systemd-run --user --wait --pipe --quiet true` succeed as the user who will run Eureka. The host verifier uses the template’s Lean toolchain.
 
 ```bash
-elan toolchain install leanprover/lean4:v4.35.0
+elan toolchain install "$(cat examples/simple/lean-toolchain)"
 git submodule update --init --recursive
 scripts/build.sh
 scripts/setup-runtime.sh
@@ -20,20 +20,13 @@ scripts/setup-runtime.sh
 
 The default template, image and packages must be upgraded together. Before calling the model, the harness checks package git revisions and compares the image's compiler commit with the template's host compiler. It then uses the image's immutable ID for the run.
 
-The supported test matrix is Lean 4.35.0 and 4.36.0-rc2. Templates default to the stable 4.35 release. To upgrade, change their `lean-toolchain`, pin the corresponding Mathlib revision, regenerate the manifests, and rebuild/extract with `setup-runtime.sh`. The script selects the compiler from `examples/simple/lean-toolchain`; release checksums for both architectures are recorded in `lean-releases.json`. New releases need their official archive digests added there.
+After setup, look for the printed **Runtime image** and **Prepared packages** paths. [Start a proof run](../../docs/runs.md#start-a-proof-run) using the same checkout.
 
-```bash
-scripts/new-problem.sh /path/to/Problem.lean runs/problem Namespace.theorem_name
-scripts/run.sh runs/problem runs/proof
-scripts/watch.sh runs/proof
-scripts/stop.sh runs/proof
-scripts/restart.sh runs/proof runs/continued
-scripts/reverify.sh runs/problem /path/to/candidate.lean runs/recheck
-```
+### Change the toolchain
 
-`BASE_URL`, `MODEL`, `API_KEY_FILE`, `MAX_TURNS`, and `MAX_OUTPUT_TOKENS` configure model runs. Reverification needs neither an API key nor Docker.
+Read the template’s `lean-toolchain` and `lake-manifest.json` together. For an upgrade, pin Mathlib, regenerate the manifest, then build into a new image tag and package directory. The setup script reads the compiler from `examples/simple/lean-toolchain`. Add official archive digests for new releases to [lean-releases.json](lean-releases.json). The [native test matrix](../../.github/workflows/test.yml) records the compiler versions exercised by CI.
 
-### LiteLLM and Tapis authentication
+## LiteLLM and Tapis authentication
 
 Set `BASE_URL` to the model gateway's API base (including `/v1` if the route uses it). Eureka appends `/responses`. For a gateway that authenticates solely with a Tapis token, export `TAPIS_TOKEN` privately on the controller and run:
 
@@ -44,7 +37,7 @@ BASE_URL=https://gateway.example/v1 MODEL=served-model NO_BEARER_AUTH=true \
 
 If LiteLLM also requires a bearer key, omit `NO_BEARER_AUTH` and supply the LiteLLM key through `API_KEY_FILE`. Each `--header-env HEADER=ENV_VAR` reads its value on the controller. Use the gateway's final URL because requests with custom headers do not follow redirects. Pass the same header flags when calling `scripts/restart.sh`. The `TAPIS_TOKEN_FILE` configured for provisioning proof pods is independent of model authentication.
 
-### Nix environment for CRAFT
+## Nix environment for CRAFT
 
 Use Nix 2.27+ with flakes enabled and a Git checkout with submodules. For a downstream flake, use `git+https://github.com/by-eureka/eureka?ref=dev&submodules=1` and commit the consumer's lock file.
 
@@ -65,17 +58,7 @@ Lean 4.35's exporter can panic when a named declaration is missing. The harness 
 
 ## Optional retrieval
 
-```bash
-scripts/setup-retrieval.sh
-RETRIEVAL=1 scripts/run.sh runs/problem runs/with-search
-scripts/stop-services.sh
-```
-
-Retrieval uses the `eureka-retrieval-dev` Compose project, `eureka-retrieval:dev`
-service image, and internal `eureka-dev-agents` network. Only the retrieval
-service has outbound access; attempt containers do not. Custom networks must
-preserve that boundary. These defaults keep the stable services separate.
-See [retrieval setup](../../tools/retrieval/README.md).
+For lemma search, [set up the retrieval service](../../tools/retrieval/README.md). It runs on a separate internal network and mediates outbound searches for the agents.
 
 ## Migrating existing runs
 
@@ -84,6 +67,8 @@ The former Beam fork's gateway, remote workers and Tapis attachment format are n
 Old proof sources and handoff notes can be reused, but their Lean 4.33 project manifests and prepared packages cannot. Create a new template with the current build files, port the trusted challenge and candidate, and pass `--seed /path/to/candidate.lean` for a new run. Keep the original theorem statements intact. Run the same harness on a Docker-capable remote host when execution needs to happen there; `BASE_URL` independently selects a remote model provider.
 
 ## Tests
+
+Run the offline Rust and Python tests from the repository root. The ignored verifier, sandbox and lifecycle tests additionally need the corresponding Linux runtime.
 
 ```bash
 cargo test --locked --manifest-path harness/Cargo.toml --lib --test responses
@@ -108,46 +93,4 @@ Pass `--template /path/to/template` with the corresponding image and packages to
 
 ## TACC proof pods
 
-The Rust controller and independent verifier run on the operator's machine. Each lead and each helper gets its own TACC pod. The pod runs the upstream Beam MCP server, shell commands and a private Lean workspace. The controller opens an SSH command channel for each MCP server and keeps it open across tool calls. Tapis routes this SSH transport using a TLS hostname on port 443. The controller learns the fresh SSH host key through the authenticated Tapis control API. Only its per-attempt public key is mounted in the pod.
-
-Build a new x86 image from a dev checkout with its pinned submodule. Choose an unused release tag in the allowlisted Docker Hub repository.
-
-```bash
-export BEAM_REV="$(git -C lean-beam rev-parse HEAD)"
-export IMAGE=debganguly/infinilean:YOUR_NEW_TAG
-docker buildx bake -f harness/deploy/tapis/bake.hcl pod --load
-docker push "$IMAGE"
-```
-
-The build contexts admit only the dev template, the SDK Dockerfile and the pod entrypoint. The worker runs as an unprivileged user and its prepared Lean and Mathlib files are owned by root. Proof commands inherit a syscall filter that prevents opening internet sockets. The optional Docker retrieval network is available with the Docker backend.
-
-On the controller, prepare the matching host packages and verifier as described above. The transport also requires Python 3, OpenSSH client tools, OpenSSL, tar, and API access to the TACC Pods service. The two credential files should be private to the controller account.
-
-```bash
-export TAPIS_TOKEN_FILE=/private/path/tacc-access.token
-export API_KEY_FILE=/private/path/deepseek.key
-export IMAGE=debganguly/infinilean:eureka-dev-7b9644c-pods-20261118
-export LOGPROBS=false  # DeepSeek can omit probabilities for tool calls
-export TAPIS_SCRATCH_MIB=4096
-scripts/run.sh examples/simple runs/tapis-example \
-  --tapis-backend "$PWD/scripts/tapis-pod.py" --cpus 1 --memory-mib 8192
-```
-
-For independent problems, start one run per template with a distinct output directory. Pass `--agents 2` to give two leads the same problem. Each lead or helper creates a separate pod and uses one pod for its whole attempt, including every Beam call. A helper receives a copy of all its parent's declared proof files and returns its candidate and notes through the controller. Choose concurrency and per-pod `--cpus` and `--memory-mib` for your TACC allocation. Set `TAPIS_SCRATCH_MIB` to request and limit writable ephemeral storage per pod in MiB. TACC's nodes also need room to pull and unpack the image.
-
-The controller admits up to three pod startups at a time across processes sharing the same user cache directory. Ready pods release their startup slots and keep proving concurrently. Set `TAPIS_MAX_STARTING` consistently across those processes to tune admission for your tenant.
-
-TACC issues a public certificate per pod hostname. After deleting a ready pod the controller caches its name for a fresh pod with new SSH keys and workspace. If an available pod persistently presents the ingress controller’s default certificate, Eureka confirms deletion before trying one other previously certified name within the original startup deadline. The first receipt stays in `tapis-unrouted/`.
-
-For a golf run on an imported project, first pass the original solution to `--verify-only` with the matching local image and packages. This catches toolchain and mathlib incompatibilities before provisioning a pod.
-
-To test multi-file edits and helper isolation on two real TACC pods, set `TAPIS_TOKEN_FILE`, `IMAGE` and `TAPIS_SCRATCH_MIB` as above. The test uses a scripted model on the controller and saves the pod IDs, verification results and cleanup records under `runs/tapis-lifecycle-*`.
-
-```bash
-cargo build --locked --manifest-path harness/Cargo.toml
-HARNESS_PACKAGES="$PWD/lean-packages-dev" HARNESS_IMAGE="$IMAGE" \
-  HARNESS_TAPIS_TEST_BACKEND="$PWD/scripts/tapis-pod.py" \
-  python3 harness/tests/lifecycle.py Lifecycle.test_tapis_multi_file_patch_and_helper_handoff -v
-```
-
-Each attempt records its pod ID and runtime identity under its host artifact directory in `tapis/`. The controller captures the candidate, deletes the pod, and verifies the captured bytes against a fresh trusted template. Helpers return their candidate to the lead. If deletion fails after capture, the controller records `pod_cleanup_deferred`, verifies the private host copy, and retries cleanup before the run exits. A `deleted` marker records confirmed absence. A final cleanup failure makes the run exit with an error and leaves the attempt artifacts available for recovery. If the controller is lost, `TAPIS_TIME_TO_STOP` bounds the pod lifetime from startup (default 3600 seconds). Remove an orphan from its recorded attempt directory with `scripts/tapis-pod.py delete /path/to/attempt/tapis`. An expired TACC token must be refreshed for cleanup. A pod timeout or loss of its ephemeral storage can lose edits that have not yet been returned.
+To give each lead or helper a remote worker, follow [Run proof attempts on TACC pods](tapis/README.md). It covers image preparation, resource settings, a two-pod test and cleanup receipts.
