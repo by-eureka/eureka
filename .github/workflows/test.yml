@@ -17,6 +17,33 @@ jobs:
       - run: cargo test --locked --manifest-path harness/Cargo.toml --lib --bin harness --test responses
       - run: cargo test --locked --manifest-path worktrees/Cargo.toml
       - run: python3 -m unittest discover -s harness/tests -p 'test_*.py'
+  rust-unit-coverage:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          persist-credentials: false
+      - name: Install LLVM coverage tools
+        working-directory: ${{ runner.temp }}
+        run: |
+          rustup component add llvm-tools-preview
+          curl --fail --location --retry 3 https://github.com/taiki-e/cargo-llvm-cov/releases/download/v0.9.3/cargo-llvm-cov-x86_64-unknown-linux-gnu.tar.gz -o llvm-cov.tar.gz
+          echo '101c2f4e78b964ee777cec857550d8d55d317547d9b7cc9aaff2245bd2046e17  llvm-cov.tar.gz' | sha256sum --check -
+          tar -xzf llvm-cov.tar.gz cargo-llvm-cov
+          echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
+      - name: Measure the controller and worktree unit suites
+        run: |
+          cargo llvm-cov --locked --manifest-path harness/Cargo.toml --lib --bins --json --summary-only --output-path harness-unit.json
+          cargo llvm-cov --locked --manifest-path worktrees/Cargo.toml --lib --json --summary-only --output-path worktrees-unit.json
+          jq '.data[].totals | {lines,functions,regions}' harness-unit.json worktrees-unit.json
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: rust-unit-coverage
+          path: |
+            harness-unit.json
+            worktrees-unit.json
+          if-no-files-found: error
   nix:
     runs-on: ubuntu-24.04
     steps:
@@ -102,12 +129,13 @@ jobs:
           PACKAGES="$check_dir/packages" scripts/reverify.sh examples/core examples/solutions/core.lean "$check_dir/result"
   checks:
     if: always()
-    needs: [regression, native-beam, nix]
+    needs: [regression, native-beam, nix, rust-unit-coverage]
     runs-on: ubuntu-24.04
     steps:
       - name: Require every test job to pass
         env:
+          UNIT_COVERAGE: ${{ needs.rust-unit-coverage.result }}
           REGRESSION: ${{ needs.regression.result }}
           NIX: ${{ needs.nix.result }}
           NATIVE_BEAM: ${{ needs.native-beam.result }}
-        run: test "$REGRESSION" = success && test "$NATIVE_BEAM" = success && test "$NIX" = success
+        run: test "$UNIT_COVERAGE" = success && test "$REGRESSION" = success && test "$NATIVE_BEAM" = success && test "$NIX" = success

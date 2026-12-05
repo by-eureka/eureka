@@ -79,6 +79,13 @@ HARNESS_IMAGE=eureka-lean:dev cargo test --locked --manifest-path harness/Cargo.
 HARNESS_PACKAGES="$PWD/lean-packages-dev" HARNESS_IMAGE=eureka-lean:dev python3 harness/tests/lifecycle.py -v
 ```
 
+The `rust-unit-coverage` CI job reports lines, functions and regions per source file for the harness library, CLI and worktrees library. It includes in-source test code compiled into those targets. The [workflow](../../.github/workflows/test.yml) pins the coverage tool and records two LLVM JSON reports. To reproduce the reports on Linux with the same `cargo-llvm-cov` and `llvm-tools-preview` installed, run these from the repository root:
+
+```bash
+cargo llvm-cov --locked --manifest-path harness/Cargo.toml --lib --bins
+cargo llvm-cov --locked --manifest-path worktrees/Cargo.toml --lib
+```
+
 The lifecycle suite uses scripted HTTP responses with real Docker, Beam and verification. The optional retrieval case runs only when `HARNESS_RETRIEVAL_IMAGE` is set and its service is running. To test a host native Beam installation, set `HARNESS_BEAM_MCP` to its executable and `HARNESS_PACKAGES` to matching dependencies, then run `cargo test --locked --manifest-path harness/Cargo.toml --test beam_surface -- --ignored --nocapture`. Its `lean-toolchain` selector must resolve to that installation through elan.
 
 For a bounded real-model check, set `DEEPSEEK_API_KEY` in the environment and run:
