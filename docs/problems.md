@@ -35,6 +35,8 @@ A multi-file attempt saves `candidate/` with the original relative paths. Pass t
 | Improve a working proof | `refactor`, `golf` | Independently checked replacement. Pass `--seed` when starting from a separate solution. |
 | Record progress | `checkpoint` | Verified proof if complete, otherwise a partial candidate and report |
 
+For a golf run, add `--verify-shorter-at-limit` to verify a shorter candidate saved on the lead’s last turn. Eureka compares total lines across all editable files with their initial contents, including any seed. The ordinary verifier still decides whether to publish. The attempt records `turn_limit` and `submitted: false`.
+
 For example, with the [model and runtime configured](runs.md#start-a-proof-run), ask for a review of an existing candidate:
 
 ~~~bash
