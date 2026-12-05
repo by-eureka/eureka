@@ -1290,6 +1290,76 @@ mod tests {
     }
 
     #[test]
+    fn path_limits_count_utf8_bytes_and_preserve_lean_names() {
+        let component = format!("{}a", "é".repeat(127));
+        let path = format!("Proofs/{component}");
+        let rel = RelPath::new(&path).unwrap();
+        assert_eq!(rel.to_string(), path);
+        assert_eq!(rel.as_path(), Path::new(&path));
+        assert!(matches!(
+            RelPath::new(format!("{path}a")),
+            Err(Error::InvalidPath(_))
+        ));
+
+        let prefix = format!("{component}/").repeat(15);
+        let at_limit = format!("{prefix}{}/x", "y".repeat(254));
+        assert_eq!(at_limit.len(), 4096);
+        assert!(RelPath::new(&at_limit).is_ok());
+        assert!(matches!(
+            RelPath::new(at_limit + "x"),
+            Err(Error::InvalidPath(_))
+        ));
+    }
+
+    #[test]
+    fn capture_limits_accept_the_boundaries_and_reject_unusable_values() {
+        let allowed = Options {
+            max_file_bytes: 1,
+            max_source_bytes: 1,
+            max_entries: 1,
+            max_depth: 128,
+            ..Options::default()
+        };
+        assert!(allowed.validate().is_ok());
+        for invalid in [
+            Options {
+                max_file_bytes: 0,
+                ..allowed.clone()
+            },
+            Options {
+                max_source_bytes: 0,
+                ..allowed.clone()
+            },
+            Options {
+                max_entries: 0,
+                ..allowed.clone()
+            },
+            Options {
+                max_depth: 0,
+                ..allowed.clone()
+            },
+            Options {
+                max_depth: 129,
+                ..allowed.clone()
+            },
+            Options {
+                max_file_bytes: u64::MAX,
+                max_source_bytes: u64::MAX,
+                ..allowed.clone()
+            },
+            Options {
+                excluded_names: BTreeSet::from([String::from("nested/entry")]),
+                ..allowed
+            },
+        ] {
+            assert!(matches!(
+                invalid.validate(),
+                Err(Error::InvalidConfiguration(_))
+            ));
+        }
+    }
+
+    #[test]
     fn pruning_preserves_live_directories_and_removes_abandoned_ones() {
         let f = Fixture::new();
         let pool = f.pool();
