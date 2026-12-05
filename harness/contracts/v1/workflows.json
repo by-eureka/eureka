@@ -1,0 +1,17 @@
+{
+  "version": 1,
+  "workflows": {
+    "autoprove":     { "source": "proof",   "outcomes": ["verified"] },
+    "prove":         { "source": "proof",   "outcomes": ["verified", "reported"] },
+    "disprove":      { "source": "proof",   "outcomes": ["verified", "reported"] },
+    "draft":         { "source": "draft",   "outcomes": ["reported"] },
+    "formalize":     { "source": "draft",   "outcomes": ["reported"] },
+    "autoformalize": { "source": "draft",   "outcomes": ["reported"] },
+    "checkpoint":    { "source": "proof",   "outcomes": ["verified", "reported"] },
+    "review":        { "source": "inspect", "outcomes": ["reported"] },
+    "refactor":      { "source": "proof",   "outcomes": ["verified"] },
+    "golf":          { "source": "proof",   "outcomes": ["verified"] },
+    "learn":         { "source": "inspect", "outcomes": ["reported"] },
+    "diagnose":      { "source": "inspect", "outcomes": ["reported"] }
+  }
+}
