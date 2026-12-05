@@ -37,6 +37,10 @@ jobs:
           cargo llvm-cov --locked --manifest-path harness/Cargo.toml --lib --bins --json --summary-only --output-path harness-unit.json
           cargo llvm-cov --locked --manifest-path worktrees/Cargo.toml --lib --json --summary-only --output-path worktrees-unit.json
           jq '.data[].totals | {lines,functions,regions}' harness-unit.json worktrees-unit.json
+          jq -e '
+            [.data[].files[] | select(.filename | endswith("/harness/src/proof_files.rs")) | .summary]
+            | length == 1 and all(.[]; [.lines, .functions] | all(.[]; .count > 0 and .covered == .count))
+          ' harness-unit.json
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: rust-unit-coverage

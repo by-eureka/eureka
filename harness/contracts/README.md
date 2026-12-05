@@ -6,6 +6,10 @@ The provider test compares every entry with the CLI enum and the policies the co
 
 ## Read an agent attempt
 
-Each agent saves a `result.json` under `attempts/<id>/` and emits an `attempt_end` trace event with the same fields. Match the event's `attempt` to the result's `id`. Consumers can ignore additional fields. The [v1 attempt result schema](v1/attempt-result.schema.json) describes both records. The separate `attempts/reverification/result.json` file comes from `--verify-only` and has its own format.
+Each agent saves a `result.json` under `attempts/<id>/` and emits an `attempt_end` trace event with the same fields. Match the event's `attempt` to the result's `id`. Consumers can ignore additional fields. The [v1 attempt result schema](v1/attempt-result.schema.json) describes both records.
 
 Only `verified` means the independent verifier accepted the candidate. A `reported` lead or a `finished` helper can return source for review. A `rejected` candidate failed verification. A `failed` attempt encountered an operational error. A `not_submitted` attempt ended without a verdict on the proof. `candidate` can be null. When present, it points to a saved file for one proof source or a directory for a multi-file project.
+
+## Reverify a saved candidate
+
+`--verify-only` reads the saved file or the directory containing every declared proof file. Once independent verification runs, `attempts/reverification/result.json` contains the status, diagnostic and path to the saved candidate. A verified candidate has a null diagnostic and can be published. A rejected proof and an operational failure both keep their sources and diagnostic. If a required file is missing, the command stops before verification and produces no result. [Reverification result schema](v1/reverification-result.schema.json)
