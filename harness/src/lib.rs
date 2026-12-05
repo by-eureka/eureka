@@ -18,6 +18,7 @@ pub mod agent;
 pub mod beam;
 mod compaction;
 pub mod lean_text;
+pub mod mail;
 pub mod prompt;
 pub mod responses;
 pub mod runtime;

@@ -189,6 +189,70 @@ class Lifecycle(unittest.TestCase):
                     else:
                         self.assertIn('theorem drafted', source)
 
+    def test_swarm_imports_only_verified_results_and_resumes(self):
+        run = self.dir/'run'
+        plan = self.dir/'plan.json'
+        source = {'path': 'examples/core/Proofs/Challenge.lean', 'lines': [1, 2]}
+        original = 'theorem baseLaw (n : Nat) : n + 0 = n := by sorry\n'
+        (self.dir/'base.lean').write_text(original)
+        (self.dir/'derived.lean').write_text('theorem derived (n : Nat) : n + 0 = n := by sorry\n')
+        revision = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=ROOT, text=True).strip()
+        tasks = [
+            dict(id='base', goal='check base', sources=[source], contract=dict(file='base.lean', theorems=['baseLaw'])),
+            dict(id='draft', goal='translate', sources=[source]),
+            dict(id='derived', goal='use the base lemma', sources=[source], depends_on=['base', 'draft'],
+                 imports=['base'], contract=dict(file='derived.lean', theorems=['derived'])),
+        ]
+        plan.write_text(json.dumps(dict(revision=revision, tasks=tasks)))
+        self.args = [self.args[0], 'swarm', '--plan', str(plan), '--repo', str(ROOT), '--run', str(run),
+                     '--packages', os.environ['HARNESS_PACKAGES'], '--image', os.environ['HARNESS_IMAGE'],
+                     '--base-url', f'http://127.0.0.1:{self.server.server_port}', '--logprobs=false', '--jobs', '2']
+        path = 'Proofs/Solution.lean'
+        repair = False
+
+        def respond(body):
+            inputs = json.dumps(body['input'])
+            names = {tool['name'] for tool in body['tools']}
+            self.assertNotIn('spawn_subagents', names)
+            if 'Your swarm task is draft.' in inputs:
+                return [call('flag_finding', dict(path=source['path'], line=1, claim='check the model',
+                                                     evidence='proposed', assumptions='natural numbers')),
+                        call('send_message', {'to': 'derived', 'body': 'draft is ready'}),
+                        call('write_file', {'path': path, 'content': 'theorem proposed : True := trivial'}),
+                        call('finish_report', {'note': 'Elaborated proposal'})]
+            if 'Your swarm task is base.' in inputs:
+                if not repair:
+                    return [call('submit', {})]
+                return [call('write_file', {'path': path, 'content': original.replace('sorry', 'rfl')}),
+                        call('submit', {})]
+            self.assertIn('Your swarm task is derived.', inputs)
+            if 'handoff-draft.txt' not in inputs:
+                return [call('read_file', {'path': 'handoffs.txt'})]
+            self.assertIn('Elaborated proposal', inputs)
+            proof = 'import Proofs.Accepted.«base»\ntheorem derived (n : Nat) : n + 0 = n := baseLaw n'
+            return [call('write_file', {'path': path, 'content': proof}), call('submit', {})]
+
+        self.server.respond = respond
+        self.assertNotEqual(self.run_harness().returncode, 0)
+        records = json.loads((run/'report.json').read_text())['tasks']
+        self.assertEqual([records[k]['status'] for k in ('base', 'draft', 'derived')],
+                         ['failed', 'reported', 'blocked'])
+        previous = records['draft']['attempt']
+        flags = json.loads((run/previous/'findings.json').read_text())
+        self.assertEqual((flags['status'], flags['findings'][0]['line']), ('needs_review', 1))
+        repair = True
+        result = self.run_harness()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        records = json.loads((run/'report.json').read_text())['tasks']
+        self.assertEqual(records['draft']['attempt'], previous)
+        self.assertEqual(records['derived']['status'], 'verified')
+        self.assertTrue(records['base']['seed'])
+        self.assertIn('baseLaw n', (run/records['derived']['evidence']['candidate']).read_text())
+        self.server.respond = lambda _: self.fail('complete run called the model')
+        self.assertEqual(self.run_harness().returncode, 0)
+        (run/records['draft']['evidence']['candidate']).write_text('changed')
+        self.assertIn('saved candidate changed', self.run_harness().stderr)
+
     def test_review_detects_source_changes_before_reporting(self):
         self.args[self.args.index('--template') + 1] = str(ROOT/'examples/core')
 

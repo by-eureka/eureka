@@ -29,6 +29,19 @@ This guide follows `dev`. For a stable installation, use the [instructions on ma
 
 To have a model **find** a proof, [prepare the Docker runtime](harness/deploy/README.md#setup) and [start a proof run](docs/runs.md#start-a-proof-run). The same independent check decides whether a candidate can be published.
 
+## Run a repository swarm
+
+After setting up the [dev runtime](harness/deploy/README.md#setup) and exporting your model key, run the PETSc time-step adaptation example from the repository root.
+
+~~~bash
+git clone --depth 1 --branch v3.26.1 https://github.com/petsc/petsc.git runs/petsc
+source scripts/env.sh
+"$HARNESS" swarm --repo runs/petsc --plan examples/petsc-swarm/plan.json \
+  --run runs/tsadapt --packages "$PACKAGES" --image "$BEAM_IMAGE" --jobs 4 --logprobs=false
+~~~
+
+Each worker gets source lines from the pinned commit and its own Lean workspace. Read `runs/tsadapt/report.json` for the proposals, independently verified contracts and unfinished tasks. [Generate a plan for another repository, inspect messages or resume a run](docs/swarm.md).
+
 ## Find a guide
 
 | I want to… | Start here |

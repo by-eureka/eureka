@@ -5,7 +5,8 @@
 //! without one, and 1 on any other error.
 
 use anyhow::{Context, Result};
-use clap::Parser;
+use clap::{CommandFactory, FromArgMatches, Parser};
+mod swarm;
 use harness::agent::AgentConfig;
 use harness::responses::{Client, ModelConfig, headers_from_env};
 use harness::runtime;
@@ -26,6 +27,8 @@ use worktrees::{Options, Pool};
 #[derive(Parser, Debug)]
 #[command(version)]
 struct Cli {
+    #[command(flatten)]
+    runtime: WorkerOptions,
     /// Trusted Lean project in the agent image's layout (Proofs/Challenge.lean,
     /// Proofs/Solution.lean, config.json, the image's lakefile and manifest).
     #[arg(long)]
@@ -39,18 +42,59 @@ struct Cli {
     /// Number of independent top-level agents.
     #[arg(short = 'n', long, default_value_t = 1)]
     agents: usize,
-    /// The agent image's prepared `.lake/packages`, extracted to the host.
-    #[arg(long)]
-    packages: PathBuf,
-    /// Image containing the Lean SDK and native Beam runtime.
-    #[arg(long, default_value = "eureka-lean:dev")]
-    image: String,
     /// Execute attempts in TACC Pods using the supplied trusted scripts/tapis-pod.py.
     #[arg(long)]
     tapis_backend: Option<PathBuf>,
     /// Docker network; use an internal network to enable optional retrieval.
     #[arg(long, default_value = "none")]
     network: String,
+    /// With --workflow golf, verify a shorter saved candidate when the lead exhausts its turns.
+    #[arg(long, conflicts_with = "verify_only")]
+    verify_shorter_at_limit: bool,
+    /// Disable the sandboxed shell tool.
+    #[arg(long)]
+    no_shell: bool,
+    /// Memoize model responses here (replays identical requests for free).
+    #[arg(long)]
+    cache_dir: Option<PathBuf>,
+    /// Save requests, responses and stream events (no headers). Disable explicitly with =false.
+    #[arg(long, default_value_t = true, action = clap::ArgAction::Set,
+          num_args = 0..=1, default_missing_value = "true", require_equals = true)]
+    capture_requests: bool,
+    /// Extra stdio MCP server JSON config (name, command, args); runs in each sandbox.
+    #[arg(long)]
+    mcp: Vec<PathBuf>,
+    /// Seed each lead with a saved target file or multi-file candidate directory, keeping the trusted template unchanged.
+    #[arg(long)]
+    seed: Option<PathBuf>,
+    /// Reverify a saved file or multi-file candidate directory without calling a model or starting an agent sandbox.
+    #[arg(long, conflicts_with = "seed")]
+    verify_only: Option<PathBuf>,
+    /// JSONL trace file.
+    #[arg(long, default_value = "harness-trace.jsonl")]
+    trace: PathBuf,
+    /// Select the Lean development workflow. Regular runs prove every configured theorem.
+    #[arg(long, value_enum, default_value = "autoprove")]
+    workflow: Workflow,
+    /// The original configured theorem to negate in a disprove run (required if ambiguous).
+    #[arg(long, value_name = "THEOREM")]
+    refute: Option<String>,
+    /// Override the first user message given to each top-level agent.
+    #[arg(long)]
+    prompt: Option<String>,
+    /// Continue text-only replies until submit/finish or the turn limit; encourage persistence.
+    #[arg(long)]
+    dont_give_up: bool,
+}
+
+#[derive(clap::Args, Clone, Debug)]
+struct WorkerOptions {
+    /// The agent image's prepared `.lake/packages`, extracted to the host.
+    #[arg(long)]
+    packages: PathBuf,
+    /// Image containing the Lean SDK and native Beam runtime.
+    #[arg(long, default_value = "eureka-lean:dev")]
+    image: String,
     /// Memory limit per sandbox.
     #[arg(long, default_value_t = 12 * 1024)]
     memory_mib: u64,
@@ -78,56 +122,19 @@ struct Cli {
     effort: String,
     #[arg(long, default_value_t = 60)]
     max_turns: usize,
-    /// With --workflow golf, verify a shorter saved candidate when the lead exhausts its turns.
-    #[arg(long, conflicts_with = "verify_only")]
-    verify_shorter_at_limit: bool,
     /// Output token cap per model turn (reasoning included).
     #[arg(long, default_value_t = 32_768)]
     max_output_tokens: u32,
-    /// Disable the sandboxed shell tool.
-    #[arg(long)]
-    no_shell: bool,
-    /// Memoize model responses here (replays identical requests for free).
-    #[arg(long)]
-    cache_dir: Option<PathBuf>,
-    /// Save requests, responses and stream events (no headers). Disable explicitly with =false.
-    #[arg(long, default_value_t = true, action = clap::ArgAction::Set,
-          num_args = 0..=1, default_missing_value = "true", require_equals = true)]
-    capture_requests: bool,
     /// Require output-text token logprobs; missing scores are an error. Disable with =false.
     #[arg(long, default_value_t = true, action = clap::ArgAction::Set,
           num_args = 0..=1, default_missing_value = "true", require_equals = true)]
     logprobs: bool,
-    /// Extra stdio MCP server JSON config (name, command, args); runs in each sandbox.
-    #[arg(long)]
-    mcp: Vec<PathBuf>,
-    /// Seed each lead with a saved target file or multi-file candidate directory, keeping the trusted template unchanged.
-    #[arg(long)]
-    seed: Option<PathBuf>,
-    /// Reverify a saved file or multi-file candidate directory without calling a model or starting an agent sandbox.
-    #[arg(long, conflicts_with = "seed")]
-    verify_only: Option<PathBuf>,
-    /// JSONL trace file.
-    #[arg(long, default_value = "harness-trace.jsonl")]
-    trace: PathBuf,
     /// Lean Beam skill directory (SKILL.md plus references), used as the workflow.
     #[arg(long, default_value = "lean-beam/skills/lean-beam")]
     beam_skill: PathBuf,
-    /// Select the Lean development workflow. Regular runs prove every configured theorem.
-    #[arg(long, value_enum, default_value = "autoprove")]
-    workflow: Workflow,
-    /// The original configured theorem to negate in a disprove run (required if ambiguous).
-    #[arg(long, value_name = "THEOREM")]
-    refute: Option<String>,
-    /// Override the first user message given to each top-level agent.
-    #[arg(long)]
-    prompt: Option<String>,
-    /// Continue text-only replies until submit/finish or the turn limit; encourage persistence.
-    #[arg(long)]
-    dont_give_up: bool,
 }
 
-impl Cli {
+impl WorkerOptions {
     fn model_client(&self) -> Result<Client> {
         let api_key = if self.no_bearer_auth {
             String::new()
@@ -159,7 +166,38 @@ impl Cli {
 
 #[tokio::main]
 async fn main() -> Result<()> {
-    let cli = Cli::parse();
+    let matches = Cli::command()
+        .subcommand(swarm::command())
+        .subcommand_negates_reqs(true)
+        .args_conflicts_with_subcommands(true)
+        .get_matches();
+    let stop = CancellationToken::new();
+    if let Some(args) = matches.subcommand_matches("swarm") {
+        return swarm::dispatch(args, stop).await;
+    }
+    let cli = Cli::from_arg_matches(&matches)?;
+    let _signals = cli
+        .verify_only
+        .is_none()
+        .then(|| listen_for_shutdown(stop.clone()))
+        .transpose()?;
+    if matches!(run_worker(cli, None, stop).await?, Completion::Incomplete) {
+        std::process::exit(2);
+    }
+    Ok(())
+}
+
+enum Completion {
+    Verified(PathBuf),
+    Reported(Vec<PathBuf>),
+    Incomplete,
+}
+
+async fn run_worker(
+    cli: Cli,
+    swarm_tools: Option<Vec<Arc<dyn harness::tools::Tool>>>,
+    stop: CancellationToken,
+) -> Result<Completion> {
     anyhow::ensure!(
         !cli.verify_shorter_at_limit || cli.workflow == Workflow::Golf,
         "--verify-shorter-at-limit requires --workflow golf"
@@ -182,7 +220,7 @@ async fn main() -> Result<()> {
     let template = refutation
         .as_ref()
         .map_or(template, |dir| dir.path().join("project"));
-    let packages = std::fs::canonicalize(&cli.packages)?;
+    let packages = std::fs::canonicalize(&cli.runtime.packages)?;
     runtime::validate_packages(&template, &packages)?;
     let mut verifier = verify::LeanVerifier::from_template(&template)?;
     verifier.deps = Some(packages.clone());
@@ -250,10 +288,10 @@ async fn main() -> Result<()> {
             }
             .display()
         );
-        return Ok(());
+        return Ok(Completion::Verified(published.file()));
     }
     anyhow::ensure!(cli.agents > 0, "--agents must be positive");
-    let client = cli.model_client()?;
+    let client = cli.runtime.model_client()?;
     let tapis = cli
         .tapis_backend
         .as_ref()
@@ -268,10 +306,11 @@ async fn main() -> Result<()> {
             })
         })
         .transpose()?;
-    let image = if tapis.is_some() {
-        cli.image.clone()
+    let image = if tapis.is_some() || swarm_tools.is_some() {
+        // The swarm validated and pinned its shared image before dispatch.
+        cli.runtime.image.clone()
     } else {
-        runtime::validate_image(&cli.image, &template).await?
+        runtime::validate_image(&cli.runtime.image, &template).await?
     };
     // A seed only sets the starting file; the conversation starts fresh.
     let seed = cli
@@ -279,7 +318,7 @@ async fn main() -> Result<()> {
         .as_ref()
         .map(|p| proof_files::load(&task, p))
         .transpose()?;
-    let guides = Arc::new(Guides::load(&cli.beam_skill)?);
+    let guides = Arc::new(Guides::load(&cli.runtime.beam_skill)?);
     let harness = Arc::new(Harness {
         task,
         client,
@@ -289,14 +328,14 @@ async fn main() -> Result<()> {
             network: cli.network,
             packages,
             run_id,
-            memory_mib: cli.memory_mib,
-            cpus: cli.cpus,
+            memory_mib: cli.runtime.memory_mib,
+            cpus: cli.runtime.cpus,
             pids: 512,
             env: runtime::env(),
         },
         trace: Arc::new(trace::Trace::open(&cli.trace)?),
         agent: AgentConfig {
-            max_turns: cli.max_turns,
+            max_turns: cli.runtime.max_turns,
             cache_dir: cli.cache_dir,
             capture_requests: cli.capture_requests,
             dont_give_up: cli.dont_give_up,
@@ -319,7 +358,8 @@ async fn main() -> Result<()> {
         guides,
         shell: !cli.no_shell,
         shell_timeout: Duration::from_secs(300),
-        stop: CancellationToken::new(),
+        stop,
+        swarm_tools,
         artifacts,
         next_id: AtomicU64::new(1),
         extra_servers: cli
@@ -343,19 +383,9 @@ async fn main() -> Result<()> {
             "workflow": cli.workflow.name(), "task": prompt
         }))?,
     )?;
-    let stop = harness.stop.clone();
-    let mut terminate = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
-    let signals = tokio::spawn(async move {
-        tokio::select! { _ = tokio::signal::ctrl_c() => {}, _ = terminate.recv() => {} }
-        // Cancel instead of exiting so every attempt can stop its container
-        // and save its candidate.
-        eprintln!("stopping agents; saving candidates and joining children");
-        stop.cancel();
-    });
     let result = harness
         .independent(cli.agents, &prompt, seed.as_ref())
         .await;
-    signals.abort();
     match result? {
         (Some(published), _) => {
             println!(
@@ -368,19 +398,34 @@ async fn main() -> Result<()> {
                 .display()
             );
             println!("{}", published.report()?);
-            Ok(())
+            Ok(Completion::Verified(if multi {
+                published.root()
+            } else {
+                published.file()
+            }))
         }
         (None, reports) if !reports.is_empty() => {
-            for path in reports {
+            for path in &reports {
                 println!("REPORT {}", path.display());
             }
-            Ok(())
+            Ok(Completion::Reported(reports))
         }
         _ => {
             eprintln!("no agent completed the {} workflow", cli.workflow.name());
-            std::process::exit(2)
+            Ok(Completion::Incomplete)
         }
     }
+}
+
+fn listen_for_shutdown(stop: CancellationToken) -> Result<tokio::task::JoinHandle<()>> {
+    let mut terminate = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
+    Ok(tokio::spawn(async move {
+        tokio::select! { _ = tokio::signal::ctrl_c() => {}, _ = terminate.recv() => {} }
+        // Cancel instead of exiting so every attempt can stop its container
+        // and save its candidate.
+        eprintln!("stopping agents; saving candidates and joining children");
+        stop.cancel();
+    }))
 }
 
 #[cfg(test)]
@@ -432,7 +477,7 @@ mod tests {
             "X-Tapis-Tenant=PATH",
             "--logprobs=false",
         ]);
-        let client = cli.model_client().unwrap();
+        let client = cli.runtime.model_client().unwrap();
         let server = tokio::spawn(async move {
             let (mut socket, _) = listener.accept().await.unwrap();
             let mut bytes = Vec::new();

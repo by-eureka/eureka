@@ -38,6 +38,7 @@ fn source_lines(bytes: &[u8]) -> usize {
 /// Everything the attempts of one run share. Per-attempt state is in tools::Ctx.
 pub struct Harness {
     pub task: Task,
+    pub swarm_tools: Option<Vec<Arc<dyn Tool>>>,
     pub client: Client,
     pub sandbox: SandboxSpec,
     pub trace: Arc<Trace>,
@@ -160,7 +161,9 @@ impl Harness {
                 timeout: self.shell_timeout,
             }));
         }
-        if role == Role::Lead && self.workflow.accepts_proof() {
+        if let Some(swarm_tools) = &self.swarm_tools {
+            tools.extend(swarm_tools.iter().cloned());
+        } else if role == Role::Lead && self.workflow.accepts_proof() {
             // Only leads can spawn, so helpers never have helpers of their own.
             tools.push(Arc::new(Subagents {
                 harness: Arc::downgrade(self),
