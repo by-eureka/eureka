@@ -128,6 +128,39 @@ impl Guides {
 mod tests {
     use super::*;
     #[test]
+    fn published_workflows_match_the_cli_and_controller_outcomes() {
+        let contract: serde_json::Value =
+            serde_json::from_str(include_str!("../contracts/v1/workflows.json")).unwrap();
+        let mut workflows = BTreeMap::new();
+        for workflow in Workflow::value_variants() {
+            let name = workflow.name();
+            assert_eq!(Workflow::from_str(&name, false).unwrap(), *workflow);
+            let source = if workflow.inspects_source() {
+                "inspect"
+            } else if workflow.drafts_source() {
+                "draft"
+            } else {
+                "proof"
+            };
+            let mut outcomes = Vec::new();
+            if workflow.accepts_proof() {
+                outcomes.push("verified");
+            }
+            if workflow.accepts_report() {
+                outcomes.push("reported");
+            }
+            workflows.insert(
+                name,
+                serde_json::json!({ "source": source, "outcomes": outcomes }),
+            );
+        }
+        assert_eq!(
+            contract,
+            serde_json::json!({ "version": 1, "workflows": workflows })
+        );
+    }
+
+    #[test]
     fn serves_only_the_selected_skills_references_and_registered_guides() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("SKILL.md"), "custom skill").unwrap();
