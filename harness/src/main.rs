@@ -339,6 +339,7 @@ async fn run_worker(
             cache_dir: cli.cache_dir,
             capture_requests: cli.capture_requests,
             dont_give_up: cli.dont_give_up,
+            remind_at_limit: swarm_tools.is_some(),
         },
         instructions: {
             let mut instructions = prompt::instructions(

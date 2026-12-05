@@ -523,6 +523,9 @@ impl Job {
         if workflow.drafts_source() {
             prompt.push_str(" Once the focused model syncs, call finish_report with its source mapping, assumptions and open cases. Nonblocking linter warnings can be recorded in the note.");
         }
+        if workflow == Workflow::Autoprove {
+            prompt.push_str(" Your completion tool is submit. As soon as the named theorems are proved, call submit. One relevant flag or message suffices.");
+        }
         let cli = Cli {
             runtime: self.runtime,
             template,

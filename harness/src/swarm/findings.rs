@@ -48,7 +48,8 @@ impl Findings {
             self.ranges
                 .iter()
                 .any(|(path, [lo, hi])| path == &flag.path && (*lo..=*hi).contains(&flag.line)),
-            "cite a line in the assigned source"
+            "use the original Git path and one-based line from source.txt; assigned ranges: {:?}",
+            self.ranges
         );
         ensure!(
             [&flag.claim, &flag.evidence, &flag.assumptions]
@@ -75,7 +76,25 @@ impl Findings {
 
 impl Tool for Findings {
     fn spec(&self) -> ToolSpec {
-        ToolSpec{name:"flag_finding".into(),description:"Record a numerical or specification concern for review. Cite an original source line and give a concrete witness or supporting Lean declaration.".into(),input_schema:json!({"type":"object","properties":{"path":{"type":"string"},"line":{"type":"integer","minimum":1},"claim":{"type":"string"},"evidence":{"type":"string"},"assumptions":{"type":"string"}},"required":["path","line","claim","evidence","assumptions"],"additionalProperties":false}),read_only:false}
+        let paths: std::collections::BTreeSet<_> =
+            self.ranges.iter().map(|(path, _)| path).collect();
+        ToolSpec {
+            name: "flag_finding".into(),
+            description: "Record a numerical or specification concern for review. Cite an original source line and give a concrete witness or supporting Lean declaration.".into(),
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "path": {"type": "string", "enum": paths},
+                    "line": {"type": "integer", "minimum": 1},
+                    "claim": {"type": "string"},
+                    "evidence": {"type": "string"},
+                    "assumptions": {"type": "string"}
+                },
+                "required": ["path", "line", "claim", "evidence", "assumptions"],
+                "additionalProperties": false
+            }),
+            read_only: false,
+        }
     }
     fn call<'a>(&'a self, args: Value, _ctx: &'a Ctx) -> BoxFuture<'a, Result<String>> {
         Box::pin(async move { self.record(serde_json::from_value(args)?) })

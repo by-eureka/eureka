@@ -37,6 +37,8 @@ A task without a contract runs `autoformalize`. The `reported` status means the 
 
 For a proof that builds on another proof, list the parent's ID in both `depends_on` and `imports`. Write the child contract using the parent's declarations directly. The coordinator supplies import headers. It builds the reference from the original parent contracts and exports it before checking the solution against the accepted parent implementations. Transitive imports follow the same rule. Use disjoint Lean declaration names across imported modules. Other dependency artifacts arrive as plain text in the worker's `handoffs.txt` and `handoff-<id>.txt`.
 
+Read the [PETSc trial results and public API reproduction](../examples/petsc-swarm/README.md) for the measured input size, retries, and verified cross-module witness.
+
 ## Follow and resume a run
 
 Every attempt has a separate directory under `attempts/`. Read `template/source.txt` for the input and original line numbers. The run stores its source revision and plan fingerprint, immutable image ID, per-task times, attempt paths, evidence hashes and worker notes. While the coordinator is running, inspect its per-task checkpoints and messages.
