@@ -4,7 +4,7 @@ The Rust controller and independent verifier run on the operator's machine. Each
 
 ## Build the worker image
 
-Build a new x86 image from a dev checkout with its pinned submodule. Choose an unused release tag in the allowlisted Docker Hub repository.
+From the repository root, build a new x86 image using the dev checkout and its pinned submodule. Choose an unused release tag in the allowlisted Docker Hub repository.
 
 ```bash
 export BEAM_REV="$(git -C lean-beam rev-parse HEAD)"
@@ -29,15 +29,16 @@ scripts/run.sh examples/simple runs/tapis-example \
   --tapis-backend "$PWD/scripts/tapis-pod.py" --cpus 1 --memory-mib 8192
 ```
 
-For independent problems, start one run per template with a distinct output directory. Pass `--agents 2` to give two leads the same problem. Each lead or helper creates a separate pod and uses one pod for its whole attempt, including every Beam call. A helper receives a copy of all its parent's declared proof files and returns its candidate and notes through the controller. Choose concurrency and per-pod `--cpus` and `--memory-mib` for your TACC allocation. Set `TAPIS_SCRATCH_MIB` to request and limit writable ephemeral storage per pod in MiB. TACC's nodes also need room to pull and unpack the image.
-
 ## Size a run
 
-The controller admits up to three pod startups at a time across processes sharing the same user cache directory. Ready pods release their startup slots and keep proving concurrently. Set `TAPIS_MAX_STARTING` consistently across those processes to tune admission for your tenant.
+| Resource | How to choose it |
+| --- | --- |
+| Attempts | Use one run directory per independent problem. For two leads on the same problem, pass `--agents 2`. Each lead or helper keeps one pod for its attempt. |
+| CPU and memory | Set `--cpus` and `--memory-mib` per pod within your allocation. |
+| Disk | `TAPIS_SCRATCH_MIB` limits writable storage per pod. Allow space on the node to pull and unpack the image too. |
+| Concurrent starts | The default is three starts across controllers with the same user cache directory. Set `TAPIS_MAX_STARTING` consistently to change it. Ready pods release their startup slots. |
 
-TACC issues a public certificate per pod hostname. After deleting a ready pod the controller caches its name for a fresh pod with new SSH keys and workspace. If an available pod persistently presents the ingress controller’s default certificate, Eureka confirms deletion before trying one other previously certified name within the original startup deadline. The first receipt stays in `tapis-unrouted/`.
-
-For a golf run on an imported project, first pass the original solution to `--verify-only` with the matching local image and packages. This catches toolchain and mathlib incompatibilities before provisioning a pod.
+For a golf run on an imported project, reverify the original solution locally with matching packages before provisioning pods. [Verify a saved candidate](../../../docs/runs.md#verify-a-saved-candidate)
 
 ## Test a pod deployment
 
@@ -52,4 +53,11 @@ HARNESS_PACKAGES="$PWD/lean-packages-dev" HARNESS_IMAGE="$IMAGE" \
 
 ## Recover an interrupted attempt
 
-Each attempt records its pod ID and runtime identity under its host artifact directory in `tapis/`. The controller captures the candidate, deletes the pod, and verifies the captured bytes against a fresh trusted template. Helpers return their candidate to the lead. If deletion fails after capture, the controller records `pod_cleanup_deferred`, verifies the private host copy, and retries cleanup before the run exits. A `deleted` marker records confirmed absence. A final cleanup failure makes the run exit with an error and leaves the attempt artifacts available for recovery. If the controller is lost, `TAPIS_TIME_TO_STOP` bounds the pod lifetime from startup (default 3600 seconds). Remove an orphan from its recorded attempt directory with `scripts/tapis-pod.py delete /path/to/attempt/tapis`. An expired TACC token must be refreshed for cleanup. A pod timeout or loss of its ephemeral storage can lose edits that have not yet been returned.
+Find the pod ID and runtime identity in the attempt’s `tapis/` directory. The controller captures the candidate before deleting the pod, then verifies the host copy against the trusted template. Helpers send their candidate and notes back to their lead through the controller.
+
+| What you see | What to do |
+| --- | --- |
+| `tapis-unrouted/` | Inspect the first receipt. For a persistent default ingress certificate, Eureka confirms deletion and tries another previously certified pod name within the original startup deadline. A reused name gets fresh SSH keys and a new workspace. |
+| `pod_cleanup_deferred` | The candidate was captured. The controller can verify it and retry pod cleanup before exit. A `deleted` marker confirms the pod is gone. |
+| Final cleanup error | Use the recorded attempt directory with `scripts/tapis-pod.py delete /path/to/attempt/tapis`. Refresh an expired TACC token before retrying. |
+| Controller lost | `TAPIS_TIME_TO_STOP` bounds pod lifetime from startup (default 3600 seconds). Edits still only on the pod can be lost when its ephemeral storage expires. |

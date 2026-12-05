@@ -19,7 +19,7 @@ Set `BASE_URL` to the provider's final API base and `MODEL` to its served model 
 | Setting | When to use it |
 | --- | --- |
 | `LOGPROBS=false` | Allow responses without scored output tokens. The wrapper normally requires them. |
-| `MAX_TURNS` | Bound the number of turns. Context compaction preserves files, task instructions and a handoff, and counts toward the same run budget. |
+| `MAX_TURNS` | Bound the number of turns. Context compaction preserves files, task instructions and a handoff, without resetting the turn limit. |
 | `MAX_OUTPUT_TOKENS` | Set the per-response allowance, including reasoning. Input plus output must fit the server's context window. |
 | `RETRIEVAL=1` | Use an already configured [retrieval service](../tools/retrieval/README.md) on its internal network. |
 
@@ -40,7 +40,7 @@ Watch turns, tokens and tool errors per agent. `verified` means the verifier acc
 
 ~~~bash
 scripts/stop.sh runs/first-proof
-scripts/restart.sh runs/first-proof runs/continued
+MODEL=deepseek-flash LOGPROBS=false scripts/restart.sh runs/first-proof runs/continued
 ~~~
 
 Let the controller finish saving before restarting. The new run starts a fresh conversation from the saved candidate, handoff and verifier feedback. Reuse the model, runtime and authentication settings from the first run. The default attempt is `attempt-000001`. Pass another attempt ID as the third argument to `restart.sh`. To start directly from a proof, pass `--seed` to `scripts/run.sh`.

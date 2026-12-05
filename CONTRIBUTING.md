@@ -1,92 +1,38 @@
-# Development and stable versions
+# Contribute to Eureka
 
-I keep two long-lived branches:
-
-| Branch | Purpose | How changes land |
-| --- | --- | --- |
-| `main` | The checked stable version and repository default | A promotion or stable-fix PR, only after my explicit approval |
-| `dev` | New features, toolchain upgrades and integration work | Feature PRs with passing CI |
-
-The Beam/Lean migration belongs on `dev`. The stable baseline before this split
-is tagged `stable-baseline-2026-11-15`, at commit
-`d8afa2e729ae553d6d761494ae0ce03133ee85b3`.
-
-`dev` is a development channel, not a scheduled daily release. Passing CI does
-not automatically promote it to stable. Neither channel enables auto-merge.
+Use `dev` for new work and `main` for the checked stable version. Feature PRs target `dev`. Stable promotions and stable fixes each require my explicit approval before merge.
 
 ## Separate checkouts
 
-Keep the existing stable checkout and its services. Create a separate clone for
-development so compiler packages, builds, submodule checkouts and run artifacts
-remain independent:
+Use a dedicated clone for each channel. The [quick start](README.md#quick-start) creates a dev checkout. For stable, clone `main` and follow its own setup instructions. Keep each run with its matching checkout, packages and image.
 
-```bash
-git clone --branch dev --recurse-submodules https://github.com/by-eureka/eureka.git eureka-dev
-cd eureka-dev
-scripts/build.sh
-scripts/setup-runtime.sh
-```
-
-For a new stable checkout, use `--branch main` and follow that branch's setup
-instructions. Main retains its working runtime; do not copy dev's packages or
-setup scripts into it. Keep old run directories with their matching checkout.
-
-Development defaults:
-
-| Resource | Default |
-| --- | --- |
-| Lean/Beam image | `eureka-lean:dev` |
-| Agent image with retrieval | `eureka-agent:dev` |
-| Retrieval service image | `eureka-retrieval:dev` |
-| Prepared dependencies | `lean-packages-dev/` within the dev checkout |
-| Retrieval Compose project | `eureka-retrieval-dev` |
-| Internal agent network | `eureka-dev-agents` |
-
-`scripts/stop-services.sh` stops the development retrieval project only.
-Image tags identify the channel and can change when rebuilt; the harness pins
-each run to an immutable image ID. Rebuild into a new `PACKAGES` directory when
-upgrading dependencies. Never replace packages while a run uses them.
+[scripts/env.sh](scripts/env.sh) defines the development image names, package path, Compose project and retrieval network. The harness pins a run to an immutable image ID. Build new dependencies into a **new** `PACKAGES` directory so an active run keeps its original packages. Use `scripts/stop-services.sh` in the matching checkout to stop its retrieval project.
 
 ## Everyday work
 
-Start feature branches from the current `dev`, use issues for concrete work,
-and target PRs at `dev` explicitly:
+1. Open an issue describing the change. Create a branch from current `dev`. If the checkout has unfinished work, use a separate worktree.
 
-```bash
-git fetch origin
-git switch -c feature/my-change origin/dev
-# Make the change and run its relevant tests.
-git push -u origin feature/my-change
-gh pr create --base dev
-```
+   ~~~bash
+   git fetch origin
+   git switch -c feature/my-change origin/dev
+   ~~~
 
-Use a separate worktree if the current checkout has unfinished changes. The
-root scripts are shared by both runtime setup and execution; test setup, run
-and shutdown together when changing their defaults.
+2. Run the [checks relevant to the change](harness/deploy/README.md#tests). Changes to shared runtime defaults need setup, run and shutdown tested together.
+3. Push the feature branch, open a PR to `dev`, and link the issue. Merge after the branch is current and the required `checks` job passes. The [CI workflow](.github/workflows/test.yml) defines its regression, Nix and native Beam/verifier jobs.
 
-The required `checks` CI job combines the regression suite, Nix checks and native Beam/verifier matrix. Both branches require PRs and block direct pushes, force
-pushes and deletion, including administrator pushes. Dev additionally requires
-`checks` to pass with the branch up to date. Main does not inherit dev's native
-CI requirements until its runtime is promoted.
+   ~~~bash
+   git push -u origin feature/my-change
+   gh pr create --base dev
+   ~~~
 
 ## Change the documentation
 
-Describe the reader’s task and expected result in the issue before implementing a user-facing change. Use that example to get feedback, then update the guide alongside the code in the same PR. A question, correction or reproduction from a reader is enough to [open a documentation issue](https://github.com/by-eureka/eureka/issues/new).
+Before implementing a user-facing change, put the reader's task and expected result in the issue. Invite the reader to try the example. Update the guide in the same PR as the behavior and record which steps you tested. A question, correction or reproduction is enough to [open a documentation issue](https://github.com/by-eureka/eureka/issues/new).
 
-Put a first-use example in the README, a reusable procedure in `docs/`, and operator instructions beside the deployment or retrieval code. Link to the existing section for shared details. Follow the command spelling in the scripts and include an observable result. Run examples in a fresh directory and name the checks you used in the PR. These conventions follow the [Write the Docs principles](https://www.writethedocs.org/guide/writing/docs-principles/).
+Keep the first-use example in the README, reusable procedures in `docs/`, and operator instructions beside deployment or retrieval code. Match the names in the scripts. Link to the relevant section for shared details. [Write the Docs principles](https://www.writethedocs.org/guide/writing/docs-principles/)
 
 ## Promotion to stable
 
-Prepare a `dev` → `main` PR only when the development version is ready. Include
-the exact commit, relevant CI and real-runtime results, migration instructions,
-and any compatibility changes. Wait for my explicit approval of that promotion
-before merging. An approval to integrate into `dev` does not authorize a merge
-to `main`.
+For a promotion PR from `dev` to `main`, include the exact commit, CI and real-runtime results, migration steps and compatibility changes. Wait for my explicit approval for that change. Carry approved stable fixes back into `dev`.
 
-GitHub's PR requirement prevents direct pushes. The approval policy is a
-separate instruction: do not infer my approval from green CI, repository access,
-or the ability to press Merge. There is no automatic stable promotion job.
-
-Stable fixes follow the same approval rule and should also be carried into
-`dev`. Keep release history and the baseline tag so an earlier working version
-remains available.
+Both branches require pull requests. Keep auto-merge disabled and preserve release history, including the original [stable baseline](https://github.com/by-eureka/eureka/tree/stable-baseline-2026-11-15).

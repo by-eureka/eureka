@@ -33,10 +33,10 @@ To have a model **find** a proof, [prepare the Docker runtime](harness/deploy/RE
 
 | I want to… | Start here |
 | --- | --- |
-| Prove a theorem from my own project | [Prepare a problem and choose the verification targets](docs/problems.md) |
-| Explain, refactor or refute a theorem | [Choose a workflow and interpret its result](docs/problems.md#choose-a-workflow) |
-| Watch an agent, resume a run or inspect a candidate | [Run a proof and read the results](docs/runs.md) |
-| Set up a remote worker or a model gateway | [Runtime and deployment](harness/deploy/README.md) |
+| <a name="setting-up-a-problem"></a><a name="problems-with-several-proof-files"></a>Prove a theorem from my own project | [Prepare a problem and choose the verification targets](docs/problems.md) |
+| <a name="lean-workflows"></a>Explain, refactor or refute a theorem | [Choose a workflow and interpret its result](docs/problems.md#choose-a-workflow) |
+| <a name="running"></a><a name="watching-a-run"></a>Watch an agent, resume a run or inspect a candidate | [Run a proof and read the results](docs/runs.md) |
+| <a name="setup"></a>Set up a remote worker or a model gateway | [Runtime and deployment](harness/deploy/README.md) |
 | Give agents lemma search | [Retrieval tools](tools/retrieval/README.md) |
 | Test a change or suggest a correction | [Contribute to Eureka](CONTRIBUTING.md) |
 
