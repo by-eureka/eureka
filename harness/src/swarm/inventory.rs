@@ -73,6 +73,8 @@ impl Inventory {
                 exclusions: vec![],
                 related: vec![],
                 observations: vec![],
+                claims: vec![],
+                supporting: vec![],
                 statements: vec![],
                 depends_on: vec![],
                 imports: vec![],

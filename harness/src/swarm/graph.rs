@@ -43,11 +43,7 @@ impl Graph {
             let mut nodes = Vec::new();
             let mut edges = Vec::new();
             for t in &plan.tasks {
-                let targets = t
-                    .contract
-                    .as_ref()
-                    .map(|c| c.theorems.as_slice())
-                    .unwrap_or(&[]);
+                let targets = t.targets();
                 let text = format!("{} {} {} {}", t.id, t.goal, t.statement, targets.join(" "))
                     .to_lowercase();
                 if !query.split_whitespace().all(|q| text.contains(q)) {
@@ -108,7 +104,12 @@ fn local_key(p: &Plan, t: &Task, repo: &Path) -> Result<Value> {
         );
     }
     let mut sources = Vec::new();
-    for s in t.sources.iter().chain(&t.observations) {
+    for s in t
+        .sources
+        .iter()
+        .chain(&t.observations)
+        .chain(t.claims.iter().flat_map(|claim| &claim.sources))
+    {
         let (excerpt, _) = s.excerpt(repo, &p.revision)?;
         sources.push(digest(
             excerpt

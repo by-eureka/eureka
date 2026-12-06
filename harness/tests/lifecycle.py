@@ -352,6 +352,120 @@ class Lifecycle(unittest.TestCase):
         (run/records['draft']['evidence']['candidate']).write_text('changed')
         self.assertIn('saved candidate changed', self.run_harness().stderr)
 
+    def swarm(self, command, *args, expected=0):
+        cmd = [self.args[0], 'swarm']
+        if command:
+            cmd.append(command)
+        result = subprocess.run([*cmd, *map(str, args)], cwd=ROOT, text=True, capture_output=True, timeout=180)
+        self.assertEqual(result.returncode == 0, expected == 0, result.stdout + result.stderr)
+        self.assertFalse(self.server.errors, self.server.errors)
+        return result
+
+    def test_swarm_conditional_discharge_and_frozen_audit(self):
+        plan, run = self.dir/'plan.json', self.dir/'run'
+        src = [dict(path='examples/core/Proofs/Challenge.lean', lines=[1, 2])]
+        base = 'theorem parentLaw (n : Nat) : n + 0 = n := by sorry\n'
+        child = 'def shift (n : Nat) := n\ntheorem childLaw (n : Nat) : shift n + 0 = shift n := by sorry\n'
+        candidate = 'import Proofs.Accepted.parent\n' + child.replace('by sorry', 'parentLaw (shift n)')
+        (self.dir/'parent.lean').write_text(base)
+        (self.dir/'child.lean').write_text(child)
+        tasks = [dict(id='parent', goal='parent law', sources=src, contract=dict(file='parent.lean', theorems=['parentLaw'])),
+                 dict(id='child', goal='apply parentLaw', sources=src, depends_on=['parent'], imports=['parent'],
+                      contract=dict(file='child.lean', theorems=['childLaw']))]
+        revision = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=ROOT, text=True).strip()
+        plan.write_text(json.dumps(dict(revision=revision, tasks=tasks)))
+        context = ['--repo', ROOT, '--plan', plan, '--packages', os.environ['HARNESS_PACKAGES']]
+        worker = ['--image', os.environ['HARNESS_IMAGE'], '--no-bearer-auth', '--logprobs=false', '--max-turns', '3',
+                  '--base-url', f'http://127.0.0.1:{self.server.server_port}']
+        conditional = self.dir/'conditional'
+        def author(body):
+            self.assertIn('Your swarm task is child.', json.dumps(body['input']))
+            return [call('write_file', dict(path='Proofs/Solution.lean', content=candidate)),
+                    call('finish_report', dict(note='Uses the open parentLaw.'))]
+        self.server.respond = author
+        self.swarm('speculate', *context, *worker, '--task', 'child', '--output', conditional)
+        receipt = json.loads((conditional/'conditional.json').read_text())
+        self.assertEqual(receipt['status'], 'conditional')
+        self.assertEqual(receipt['assumed_tasks'], ['parent'])
+        self.assertTrue(any('childLaw' in line and 'parentLaw' in line for line in receipt['open_evidence']))
+        self.assertFalse(run.exists())
+        altered = self.dir/'altered.lean'
+        altered.write_text(candidate.replace(':= n\n', ':= n + 1\n'))
+        err = self.swarm('speculate', *context, *worker, '--task', 'child', '--candidate', altered,
+                         '--output', self.dir/'wrong', expected=1)
+        self.assertIn('definition body changed at shift', err.stderr)
+        def prove_parent(body):
+            self.assertIn('Your swarm task is parent.', json.dumps(body['input']))
+            return [call('write_file', dict(path='Proofs/Solution.lean', content=base.replace('by sorry', 'rfl'))),
+                    call('submit', {})]
+        self.server.respond = prove_parent
+        self.swarm(None, *context, *worker, '--run', run, '--conditional', conditional)
+        r = json.loads((run/'report.json').read_text())['tasks']
+        self.assertEqual({v['status'] for v in r.values()}, {'verified'})
+        self.assertIn('comparator replay', r['child']['evidence']['note'])
+        self.swarm('audit', *context, '--run', run, '--task', 'child', '--output', self.dir/'release')
+        audited = json.loads((self.dir/'release/audit.json').read_text())
+        self.assertEqual(audited['imports']['child']['observed'], ['parent'])
+        self.assertEqual(audited['baseline_targets'], {'child':['childLaw'], 'parent':['parentLaw']})
+
+    def test_swarm_reviews_each_advertised_theorem(self):
+        plan, run = self.dir/'claims.json', self.dir/'run'
+        src = [dict(path='examples/math-swarm/notes.md', lines=[3, 7])]
+        task = dict(id='math', goal='two claims about natural numbers', sources=src,
+                    claims=[dict(name='A.first', statement='Each shifted number equals itself.'),
+                            dict(name='A.second', statement='Apply the first identity.')])
+        revision = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=ROOT, text=True).strip()
+        plan.write_text(json.dumps(dict(revision=revision, tasks=[task])))
+        ctx = ['--repo', ROOT, '--plan', plan, '--run', run, '--packages', os.environ['HARNESS_PACKAGES']]
+        source = ('def A.shift (n : Nat) := n\n'
+                  'theorem A.first (n : Nat) : A.shift n = A.shift n := rfl\n'
+                  'theorem A.second (n : Nat) : A.shift n = A.shift n := A.first n\n'
+                  'theorem A.extra : True := True.intro\n')
+        self.server.respond = lambda _: [call('write_file', dict(path='Proofs/Solution.lean', content=source)),
+                                         call('finish_report', dict(note='Both claims elaborate.'))]
+        self.swarm(None, *ctx, '--image', os.environ['HARNESS_IMAGE'], '--no-bearer-auth', '--logprobs=false',
+                   '--max-turns', '3', '--base-url', f'http://127.0.0.1:{self.server.server_port}')
+        note, packet, card, decision = [self.dir/p for p in ('note','packet','card','decision')]
+        target = [*ctx, '--task', 'math', '--declaration', 'A.first']
+        self.swarm('prepare', *target, '--output', packet)
+        self.assertEqual(json.loads((packet/'blind.json').read_text())['targets'], ['A.first'])
+        note.write_text('For each natural number n, shift n equals itself, where shift is the identity.')
+        self.swarm('readback', '--blind', packet/'blind.json', '--reader', 'fixture reader', '--text', note, '--output', card)
+        self.swarm('assess', *target, '--source', packet/'source.json', '--card', card, '--reviewer', 'fixture reviewer',
+                   '--verdict', 'faithful', '--rationale', note, '--output', decision)
+        self.swarm('audit', *ctx, '--decision', decision, '--require-reviews', '--output', self.dir/'release', expected=1)
+        audit = json.loads((self.dir/'release/audit.json').read_text())
+        self.assertEqual(audit['claim_reviews']['math'], {'A.first':'faithful','A.second':'pending'})
+        self.assertEqual(audit['unclassified_public_theorems'], [dict(task='math',name='A.extra')])
+        self.assertFalse(audit['all_claims_faithful'])
+        for edit, updated, kind in [
+                ('proof', source.replace(':= rfl', ':= Eq.symm (Eq.refl _)'), 'recheck_proof'),
+                ('definition', source.replace(':= n\n', ':= n + 1\n'), 'reread_statement')]:
+            revised_ctx = [self.dir/('run-'+edit) if arg == run else arg for arg in ctx]
+            self.server.respond = lambda _, text=updated: [
+                call('write_file', dict(path='Proofs/Solution.lean', content=text)),
+                call('finish_report', dict(note='Revised model.'))]
+            self.swarm(None, *revised_ctx, '--image', os.environ['HARNESS_IMAGE'], '--no-bearer-auth',
+                       '--logprobs=false', '--max-turns', '3', '--base-url',
+                       f'http://127.0.0.1:{self.server.server_port}')
+            out = self.dir/('release-'+edit)
+            self.swarm('audit', *revised_ctx, '--previous', self.dir/'release', '--decision', decision, '--output', out)
+            revised_audit = json.loads((out/'audit.json').read_text())
+            self.assertTrue({'A.first','A.second'} <= set(revised_audit['impact'][kind]))
+            self.assertEqual(revised_audit['claim_reviews']['math']['A.first'], 'faithful' if edit=='proof' else 'stale')
+        # A valid reported draft can contain an additional unfinished declaration.
+        # Simulate a producer issuing such a receipt and independently audit the delivered bytes.
+        import hashlib
+        receipt = run/'tasks/math.json'
+        record = json.loads(receipt.read_text())
+        file = run/record['evidence']['candidate']
+        for invalid in (source.replace('A.second','A.missing'), source + 'theorem A.openHelper : False := by sorry\n'):
+            file.write_text(invalid)
+            record['evidence']['sha256'] = hashlib.sha256(file.read_bytes()).hexdigest()
+            receipt.write_text(json.dumps(record))
+            self.swarm('audit', *ctx, '--output', self.dir/'invalid', expected=1)
+            self.assertFalse((self.dir/'invalid/audit.json').exists())
+
     def test_review_detects_source_changes_before_reporting(self):
         self.args[self.args.index('--template') + 1] = str(ROOT/'examples/core')
 

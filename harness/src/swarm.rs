@@ -1,5 +1,6 @@
 //! Schedule distinct repository obligations. Each invocation owns one private run directory.
 mod assessment;
+mod audit;
 mod findings;
 mod graph;
 mod inventory;
@@ -27,6 +28,8 @@ use tokio_util::sync::CancellationToken;
 pub fn command() -> clap::Command {
     Swarm::command()
         .name("swarm")
+        .subcommand(audit::Audit::command().name("audit"))
+        .subcommand(audit::speculation::Speculate::command().name("speculate"))
         .subcommand(inventory::Inventory::command().name("plan"))
         .subcommand(review::Review::command().name("review"))
         .subcommand(assessment::Prepare::command().name("prepare"))
@@ -39,6 +42,15 @@ pub fn command() -> clap::Command {
 }
 
 pub async fn dispatch(args: &clap::ArgMatches, stop: CancellationToken) -> Result<()> {
+    if let Some(m) = args.subcommand_matches("speculate") {
+        let _signals = super::listen_for_shutdown(stop.clone())?;
+        return audit::speculation::Speculate::from_arg_matches(m)?
+            .run(stop)
+            .await;
+    }
+    if let Some(m) = args.subcommand_matches("audit") {
+        return audit::Audit::from_arg_matches(m)?.run().await;
+    }
     if let Some(m) = args.subcommand_matches("plan") {
         return inventory::Inventory::from_arg_matches(m)?.write();
     }
@@ -90,6 +102,9 @@ pub struct Swarm {
     retry_model: Option<String>,
     #[arg(long)]
     helper_model: Option<String>,
+    /// Checked conditional draft directories to replay once their prerequisites are verified.
+    #[arg(long)]
+    conditional: Vec<PathBuf>,
     #[command(flatten)]
     runtime: WorkerOptions,
 }
@@ -241,6 +256,8 @@ pub async fn run(mut args: Swarm, stop: CancellationToken) -> Result<()> {
         .context("another coordinator owns this run")?;
     let path = args.run.join("report.json");
     let mut report = snapshot(&path, &plan, hash)?;
+    let seeds =
+        audit::speculation::load_seeds(&args.conditional, &args.run, &report.plan_sha256, &plan)?;
     let board = harness::coordination::Board::open(
         &args.run,
         &report.plan_sha256,
@@ -252,11 +269,7 @@ pub async fn run(mut args: Swarm, stop: CancellationToken) -> Result<()> {
                 "formalize"
             },
             assignment: format!("{} {}", t.statement, t.goal),
-            targets: t
-                .contract
-                .as_ref()
-                .map(|c| c.theorems.clone())
-                .unwrap_or_default(),
+            targets: t.targets(),
         }),
     )?;
     for (id, record) in &report.tasks {
@@ -319,7 +332,8 @@ pub async fn run(mut args: Swarm, stop: CancellationToken) -> Result<()> {
                         )
                     })
                     .collect();
-                let seed = retry_candidate(&args.run, &report.tasks[&task.id])?;
+                let seed = retry_candidate(&args.run, &report.tasks[&task.id])?
+                    .or_else(|| seeds.get(&task.id).cloned());
                 let seed_as_text =
                     seed.is_some() && review::failed_to_start(&args.run, &report.tasks[&task.id])?;
                 let relative = attempt.strip_prefix(&args.run)?.to_owned();
@@ -360,6 +374,7 @@ pub async fn run(mut args: Swarm, stop: CancellationToken) -> Result<()> {
                 eprintln!("starting {}", task.id);
                 let modules = imported_modules(task, &plan, &report)?;
                 let worker = Job {
+                    conditional: false,
                     seed_as_text,
                     seed: seed.map(|s| args.run.join(s)),
                     modules,
@@ -477,16 +492,14 @@ fn catalog(task: &Task, plan: &Plan, report: &Report) -> String {
                 || task.related.contains(&t.id)
                 || task.depends_on.contains(&t.id)
         })
-        .filter_map(|t| {
-            t.contract.as_ref().map(|c| {
-                format!(
-                    "{} [{:?}] {} — {}\n",
-                    t.id,
-                    report.tasks[&t.id].status,
-                    c.theorems.join(", "),
-                    t.statement
-                )
-            })
+        .map(|t| {
+            format!(
+                "{} [{:?}] {} — {}\n",
+                t.id,
+                report.tasks[&t.id].status,
+                t.targets().join(", "),
+                t.statement
+            )
         })
         .collect()
 }
@@ -565,6 +578,7 @@ fn retry_candidate(root: &Path, record: &Record) -> Result<Option<PathBuf>> {
 }
 
 struct Job {
+    conditional: bool,
     seed_as_text: bool,
     seed: Option<PathBuf>,
     agent: harness::coordination::Agent,
@@ -629,11 +643,14 @@ impl Job {
         }
         fs::write(template.join("handoffs.txt"), handoffs)?;
         let (workflow, challenge, theorems) = match &self.task.contract {
+            Some(c) if self.conditional => {
+                (Workflow::Autoformalize, c.text.as_str(), c.theorems.clone())
+            }
             Some(c) => (Workflow::Autoprove, c.text.as_str(), c.theorems.clone()),
             None => (
                 Workflow::Autoformalize,
                 "-- Draft the assigned declarations here.\n",
-                vec!["Swarm.proposal".into()],
+                self.task.targets(),
             ),
         };
         if !self.modules.is_empty() {
@@ -682,8 +699,18 @@ impl Job {
                 " The project uses Lean Core and Std. Use these libraries for all imports.",
             );
         }
-        if workflow.drafts_source() {
+        if !self.task.claims.is_empty() {
+            fs::write(
+                template.join("claims.txt"),
+                self.task.claim_context(&self.repo, &self.revision)?,
+            )?;
+            prompt.push_str(" Read claims.txt and implement each named claim with its own statement and source scope.");
+        }
+        if workflow.drafts_source() && self.task.contract.is_none() && self.task.claims.is_empty() {
             prompt.push_str(" Name your central theorem Swarm.proposal.");
+        }
+        if self.conditional {
+            prompt.push_str(" Draft the named downstream theorems against the supplied open prerequisite statements. Leave no holes in your own proof. A later comparator will check it again after discharge.");
         }
         if self.seed_as_text {
             fs::copy(

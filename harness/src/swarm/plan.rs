@@ -76,6 +76,11 @@ pub enum Disposition {
 pub struct Task {
     pub id: String,
     pub goal: String,
+    /// Advertised results of a draft, or source context for a contracted target.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub claims: Vec<Claim>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub supporting: Vec<String>,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub statement: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -98,6 +103,41 @@ pub struct Task {
     pub imports: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub contract: Option<Contract>,
+}
+
+#[derive(Deserialize, Serialize, Clone)]
+#[serde(deny_unknown_fields)]
+pub struct Claim {
+    pub name: String,
+    pub statement: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sources: Vec<Source>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub assumptions: Vec<String>,
+}
+
+impl Task {
+    pub fn claim_context(&self, repo: &Path, revision: &str) -> Result<String> {
+        let mut text = String::new();
+        for claim in &self.claims {
+            text.push_str(&serde_json::to_string(claim)?);
+            text.push('\n');
+            for s in &claim.sources {
+                text.push_str(&s.excerpt(repo, revision)?.0);
+            }
+        }
+        Ok(text)
+    }
+
+    pub fn targets(&self) -> Vec<String> {
+        if let Some(contract) = &self.contract {
+            contract.theorems.clone()
+        } else if self.claims.is_empty() {
+            vec!["Swarm.proposal".into()]
+        } else {
+            self.claims.iter().map(|c| c.name.clone()).collect()
+        }
+    }
 }
 
 #[derive(Deserialize, Serialize, Clone)]
@@ -173,7 +213,32 @@ impl Plan {
                 "empty assignment {}",
                 t.id
             );
-            for s in t.sources.iter().chain(&t.observations) {
+            let targets = t.targets();
+            let mut names = BTreeSet::new();
+            for name in targets.iter().chain(&t.supporting) {
+                harness::verify::quoted_name(name)?;
+                ensure!(
+                    names.insert(name),
+                    "duplicate claim or supporting declaration {name}"
+                );
+            }
+            let mut described = BTreeSet::new();
+            for c in &t.claims {
+                ensure!(
+                    targets.contains(&c.name)
+                        && described.insert(&c.name)
+                        && !c.statement.trim().is_empty(),
+                    "invalid claim {} in {}",
+                    c.name,
+                    t.id
+                );
+            }
+            for s in t
+                .sources
+                .iter()
+                .chain(&t.observations)
+                .chain(t.claims.iter().flat_map(|c| &c.sources))
+            {
                 RelPath::new(&s.path)?;
                 if let Some([lo, hi]) = s.lines {
                     ensure!(lo > 0 && lo <= hi, "invalid line range in {}", t.id);

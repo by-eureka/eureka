@@ -226,6 +226,12 @@ pub(super) fn packet(
         source.push_str(&s.excerpt(repo, &plan.revision)?.0);
     }
     put("source.txt", source.as_bytes())?;
+    if !task.claims.is_empty() {
+        put(
+            "claims.txt",
+            task.claim_context(repo, &plan.revision)?.as_bytes(),
+        )?;
+    }
     let mut observations = String::new();
     for obs in &task.observations {
         observations.push_str(&obs.excerpt(repo, &plan.revision)?.0);
@@ -247,13 +253,11 @@ pub(super) fn packet(
             import.reference.as_bytes(),
         )?;
     }
-    let names = if let Some(c) = &task.contract {
+    if let Some(c) = &task.contract {
         let reference = format!("{}{}", import_header("Reference", &task.imports), c.text);
         put("Proofs/Challenge.lean", reference.as_bytes())?;
-        c.theorems.clone()
-    } else {
-        vec!["Swarm.proposal".to_string()]
-    };
+    }
+    let names = task.targets();
     // Anchor each proof term, including its original universe parameters, in the
     // root exported by Lake. A type check alone does not reference its proof.
     let mut root = String::from("import Proofs.Solution\n");

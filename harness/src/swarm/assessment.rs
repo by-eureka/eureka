@@ -1,21 +1,16 @@
 //! Separate a reader's account of the Lean statement from a source review.
-use super::{Plan, Status, checkpoint, digest, review, snapshot};
+use super::{Plan, Task, checkpoint, digest, snapshot};
 use anyhow::{Context, Result, ensure};
 use clap::{Parser, ValueEnum};
-use harness::{
-    runtime,
-    sandbox::{Sandbox, SandboxSpec},
-};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
+    collections::BTreeMap,
     fs,
     path::{Path, PathBuf},
-    time::Duration,
 };
-use worktrees::RelPath;
 
-#[derive(clap::Args)]
+#[derive(clap::Args, Clone)]
 pub struct Target {
     #[arg(long)]
     repo: PathBuf,
@@ -25,6 +20,9 @@ pub struct Target {
     run: PathBuf,
     #[arg(long)]
     task: String,
+    /// Review just this advertised theorem.
+    #[arg(long)]
+    declaration: Option<String>,
     #[arg(long)]
     packages: PathBuf,
 }
@@ -91,6 +89,8 @@ struct Card {
 #[serde(deny_unknown_fields)]
 struct Decision {
     task: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    declaration: Option<String>,
     source_sha256: String,
     source_revision: String,
     card: Card,
@@ -135,126 +135,61 @@ impl Target {
             .context("unknown obligation")?;
         let r = &report.tasks[&task.id];
         ensure!(r.status.complete(), "unfinished obligation");
-        let tmp = tempfile::tempdir()?;
-        let ev = r.evidence.as_ref().context("missing evidence")?;
-        review::packet(
-            tmp.path(),
-            &self.run,
-            &self.repo,
+        let mut names = task.targets();
+        ensure!(
+            !accept || names.len() == 1 || self.declaration.is_some(),
+            "acceptance requires one named claim; select --declaration"
+        );
+        if let Some(name) = &self.declaration {
+            ensure!(names.contains(name), "undeclared review target {name}");
+            names = vec![name.clone()];
+        }
+        let blind = super::audit::readback(
             &plan,
             task,
             &report,
-            &ev.candidate,
-        )?;
-        let project = tmp.path().join(&task.id);
-        let (module, names) = match &task.contract {
-            Some(c) => {
-                ensure!(r.status == Status::Verified, "unverified contract");
-                ("Proofs.Challenge", c.theorems.clone())
-            }
-            None => ("Proofs.Solution", vec!["Swarm.proposal".to_owned()]),
-        };
-        fs::write(
-            project.join("Inspect.lean"),
-            format!(
-                "import Lean\nimport {module}\n{}",
-                include_str!("Statement.lean")
-            ),
-        )?;
-        fs::write(project.join("targets.json"), serde_json::to_vec(&names)?)?;
-        let packages = self.packages.canonicalize()?;
-        runtime::validate_packages(&project, &packages)?;
-        if accept && task.contract.is_none() {
-            let checks =
-                review::check_projects(std::slice::from_ref(&project), 1, Some(&packages))?;
-            ensure!(
-                checks[&task.id].accepted,
-                "draft failed independent kernel replay"
-            );
-        }
-        let image = report
-            .image_id
-            .as_ref()
-            .context("missing pinned runtime image")?;
-        let spec = SandboxSpec {
-            image: image.clone(),
-            tapis: None,
-            network: "none".into(),
-            packages,
-            run_id: format!(
-                "swarm-review-{}",
-                tmp.path().file_name().unwrap().to_string_lossy()
-            ),
-            memory_mib: 4096,
-            cpus: 1.,
-            pids: 256,
-            env: runtime::env(),
-        };
-        let sandbox = Sandbox::create(&spec, "readback", &project).await?;
-        let output = inspect(&sandbox, &project, module, &names).await;
-        sandbox.close().await?;
-        let mut statement = output?;
-        statement["lean_toolchain"] =
-            json!(include_str!("../../../examples/core/lean-toolchain").trim());
-        statement["library_manifest_sha256"] = json!(digest(plan.profile.manifest().as_bytes()));
-        let passages = |sources: &[super::plan::Source]| -> Result<Vec<String>> {
-            sources
-                .iter()
-                .map(|s| {
-                    let (text, _) = s.excerpt(&self.repo, &plan.revision)?;
-                    Ok(text
-                        .split_once('\n')
-                        .context("missing excerpt")?
-                        .1
-                        .to_owned())
-                })
-                .collect()
-        };
-        let context = json!({
-            "revision":plan.revision, "task":task.id, "statement":task.statement,"goal":task.goal,
-            "profile":plan.profile, "assumptions":task.assumptions, "exclusions":task.exclusions,
-            "sources":task.sources, "passages":passages(&task.sources)?, "observations":task.observations,
-            "measurements":passages(&task.observations)?, "statement_context":super::statement_context(task,&plan)
-        });
-        Ok((statement, context))
-    }
-}
-
-async fn inspect(
-    sandbox: &Sandbox,
-    project: &Path,
-    module: &str,
-    names: &[String],
-) -> Result<Value> {
-    let target = format!("+{module}");
-    for cmd in [
-        vec!["lake", "build", &target],
-        vec!["lake", "env", "lean", "Inspect.lean"],
-    ] {
-        let log = sandbox
-            .timed_command(&cmd, Duration::from_secs(180))
-            .await?;
-        ensure!(
-            log.ends_with("--- exit status: 0 ---"),
-            "statement extraction failed: {log}"
-        );
-    }
-    let bytes = sandbox
-        .read_file(
-            project,
-            &RelPath::new("statement.json")?,
-            harness::proof_files::MAX_FILE,
+            &self.run,
+            &self.packages,
+            names,
+            accept,
         )
         .await?;
-    let statement: Value = serde_json::from_slice(&bytes)?;
-    ensure!(
-        statement["targets"] == json!(names)
-            && statement["declarations"]
-                .as_array()
-                .is_some_and(|v| !v.is_empty()),
-        "incomplete extraction"
-    );
-    Ok(statement)
+        Ok((
+            blind,
+            source_context(&self.repo, &plan, task, self.declaration.as_deref())?,
+        ))
+    }
+}
+fn source_context(repo: &Path, plan: &Plan, task: &Task, name: Option<&str>) -> Result<Value> {
+    let names = task.targets();
+    let name = name.or_else(|| (names.len() == 1).then(|| names[0].as_str()));
+    let claim = name.and_then(|n| task.claims.iter().find(|c| c.name == n));
+    let passages = |sources: &[super::plan::Source]| -> Result<Vec<String>> {
+        sources
+            .iter()
+            .map(|s| {
+                let (text, _) = s.excerpt(repo, &plan.revision)?;
+                Ok(text
+                    .split_once('\n')
+                    .context("missing excerpt")?
+                    .1
+                    .to_owned())
+            })
+            .collect()
+    };
+    let sources = claim
+        .filter(|c| !c.sources.is_empty())
+        .map_or(&task.sources, |c| &c.sources);
+    let mut context = json!({
+        "revision":plan.revision, "task":task.id, "statement":task.statement,"goal":task.goal,
+        "profile":plan.profile, "assumptions":task.assumptions, "exclusions":task.exclusions,
+        "sources":sources, "passages":passages(sources)?, "observations":task.observations,
+        "measurements":passages(&task.observations)?, "statement_context":super::statement_context(task,plan)
+    });
+    if let Some(claim) = claim {
+        context["claim"] = json!(claim);
+    }
+    Ok(context)
 }
 
 impl Prepare {
@@ -318,6 +253,7 @@ impl Assess {
             );
             Decision {
                 task: self.target.task.clone(),
+                declaration: self.target.declaration.clone(),
                 source_sha256: source_sha256.clone(),
                 source_revision: revision.as_str().context("invalid revision")?.to_owned(),
                 card: serde_json::from_slice(&fs::read(self.card.unwrap())?)?,
@@ -326,40 +262,13 @@ impl Assess {
                 rationale: fs::read_to_string(self.rationale.unwrap())?,
             }
         };
-        ensure!(
-            decision.source_revision.len() == 40
-                && decision
-                    .source_revision
-                    .bytes()
-                    .all(|c| c.is_ascii_hexdigit()),
-            "invalid reviewed revision"
-        );
-        ensure!(
-            decision.task == self.target.task && decision.source_sha256 == source_sha256,
-            "stale source assessment"
-        );
-        ensure!(
-            decision.card.statement_sha256 == fingerprint(&blind)?,
-            "stale statement read-back"
-        );
-        for s in [
-            &decision.card.reader,
-            &decision.card.readback,
-            &decision.reviewer,
-            &decision.rationale,
-        ] {
-            field(s)?
-        }
-        ensure!(
-            decision.card.reader.trim() != decision.reviewer.trim(),
-            "use a distinct reader and source reviewer"
-        );
-        if self.accept {
-            ensure!(
-                matches!(decision.verdict, Verdict::Faithful),
-                "acceptance requires a faithful source assessment"
-            );
-        }
+        decision.validate(
+            &self.target.task,
+            self.target.declaration.as_deref(),
+            &blind,
+            &source_sha256,
+            self.accept,
+        )?;
         if let Some(out) = self.output {
             create(&out, &decision)?;
         }
@@ -371,4 +280,123 @@ impl Assess {
         );
         Ok(())
     }
+}
+
+impl Decision {
+    fn validate(
+        &self,
+        task: &str,
+        declaration: Option<&str>,
+        blind: &Value,
+        source_sha256: &str,
+        accept: bool,
+    ) -> Result<()> {
+        ensure!(
+            self.source_revision.len() == 40
+                && self.source_revision.bytes().all(|c| c.is_ascii_hexdigit()),
+            "invalid reviewed revision"
+        );
+        ensure!(
+            self.declaration
+                .as_ref()
+                .is_none_or(|n| declaration == Some(n.as_str()))
+                && self.task == task
+                && self.source_sha256 == source_sha256,
+            "stale source assessment"
+        );
+        ensure!(
+            self.card.statement_sha256 == fingerprint(blind)?,
+            "stale statement read-back"
+        );
+        for s in [
+            &self.card.reader,
+            &self.card.readback,
+            &self.reviewer,
+            &self.rationale,
+        ] {
+            field(s)?
+        }
+        ensure!(
+            self.card.reader.trim() != self.reviewer.trim(),
+            "use a distinct reader and source reviewer"
+        );
+        if accept {
+            ensure!(
+                matches!(self.verdict, Verdict::Faithful),
+                "acceptance requires a faithful source assessment"
+            );
+        }
+        Ok(())
+    }
+}
+
+pub(super) fn source_hashes(
+    repo: &Path,
+    plan: &Plan,
+    selected: &BTreeMap<String, &Task>,
+) -> Result<BTreeMap<String, String>> {
+    let mut result = BTreeMap::new();
+    for t in selected.values() {
+        for name in t.targets() {
+            let mut context = source_context(repo, plan, t, Some(&name))?;
+            context.as_object_mut().unwrap().remove("revision");
+            result.insert(name, fingerprint(&context)?);
+        }
+    }
+    Ok(result)
+}
+
+/// A judgment on a group of names cannot approve a member in isolation.
+pub(super) fn summarize(
+    source_hashes: &BTreeMap<String, String>,
+    blind: &BTreeMap<&str, Value>,
+    selected: &BTreeMap<String, &super::Task>,
+    decisions: &[PathBuf],
+) -> Result<BTreeMap<String, BTreeMap<String, String>>> {
+    let mut statuses: BTreeMap<String, BTreeMap<String, String>> = selected
+        .iter()
+        .map(|(id, t)| {
+            (
+                id.clone(),
+                t.targets()
+                    .into_iter()
+                    .map(|name| (name, "pending".to_owned()))
+                    .collect(),
+            )
+        })
+        .collect();
+    for path in decisions {
+        let decision: Decision = serde_json::from_slice(&fs::read(path)?)?;
+        let task = selected
+            .get(&decision.task)
+            .context("decision outside selected package")?;
+        let names = task.targets();
+        let name = decision
+            .declaration
+            .as_ref()
+            .or_else(|| (names.len() == 1).then(|| &names[0]))
+            .context("group decision cannot cover multiple advertised claims")?;
+        let status = statuses
+            .get_mut(&decision.task)
+            .unwrap()
+            .get_mut(name)
+            .context("decision for unknown declaration")?;
+        ensure!(status == "pending", "duplicate decision for {name}");
+        *status = match decision.validate(
+            &task.id,
+            decision.declaration.as_deref(),
+            &blind[name.as_str()],
+            &source_hashes[name],
+            false,
+        ) {
+            Err(_) => "stale",
+            Ok(()) => match decision.verdict {
+                Verdict::Faithful => "faithful",
+                Verdict::Gap => "gap",
+                Verdict::Inconclusive => "inconclusive",
+            },
+        }
+        .to_owned();
+    }
+    Ok(statuses)
 }
