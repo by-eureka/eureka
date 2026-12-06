@@ -1,8 +1,8 @@
 //! CLI entry point. Run it from the repository root: the `--beam-skill`
 //! default is a relative path.
 //!
-//! Exits 0 when a proof is verified and published, 2 when every lead stopped
-//! without one, and 1 on any other error.
+//! Exits 0 for a verified proof or a finished report, 2 when no lead
+//! completes the workflow, and 1 on a runtime error.
 
 use anyhow::{Context, Result};
 use clap::Parser;
@@ -13,12 +13,13 @@ use harness::sandbox::SandboxSpec;
 use harness::search::Harness;
 use harness::workflow::{Guides, Workflow};
 use harness::{prompt, proof_files, trace, verify};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
 use std::sync::Arc;
 use std::sync::atomic::AtomicU64;
 use std::time::Duration;
 use tokio_util::sync::CancellationToken;
-use worktrees::{Options, Pool};
+use worktrees::{Options, Pool, Published, Task};
 
 /// Prove the theorems of a Lean project template with parallel LLM agents.
 ///
@@ -128,6 +129,25 @@ struct Cli {
 }
 
 impl Cli {
+    fn validate(&self) -> Result<()> {
+        anyhow::ensure!(
+            !self.verify_shorter_at_limit || self.workflow == Workflow::Golf,
+            "--verify-shorter-at-limit requires --workflow golf"
+        );
+        anyhow::ensure!(
+            self.refute.is_none() || self.workflow == Workflow::Disprove,
+            "--refute requires --workflow disprove"
+        );
+        if self.verify_only.is_none() {
+            anyhow::ensure!(self.agents > 0, "--agents must be positive");
+            anyhow::ensure!(
+                self.tapis_backend.is_none() || self.network == "none",
+                "custom Docker networks are local to the Docker backend"
+            );
+        }
+        Ok(())
+    }
+
     fn model_client(&self) -> Result<Client> {
         let api_key = if self.no_bearer_auth {
             String::new()
@@ -158,19 +178,10 @@ impl Cli {
 }
 
 #[tokio::main]
-async fn main() -> Result<()> {
+async fn main() -> Result<ExitCode> {
     let cli = Cli::parse();
-    anyhow::ensure!(
-        !cli.verify_shorter_at_limit || cli.workflow == Workflow::Golf,
-        "--verify-shorter-at-limit requires --workflow golf"
-    );
-    // Catch bad paths, unsupported Lean versions and invalid verification configuration
-    // before spending anything on the model.
+    cli.validate()?;
     let template = std::fs::canonicalize(&cli.template)?;
-    anyhow::ensure!(
-        cli.refute.is_none() || cli.workflow == Workflow::Disprove,
-        "--refute requires --workflow disprove"
-    );
     let refutation = if cli.workflow == Workflow::Disprove {
         Some(verify::refutation_template(
             &template,
@@ -221,47 +232,15 @@ async fn main() -> Result<()> {
     if let Some(candidate) = &cli.verify_only {
         // Re-check a saved file. No model or sandbox is involved, so this
         // happens before the API key is read.
-        let files = proof_files::load(&task, candidate)?;
-        let dir = artifacts.join("reverification");
-        std::fs::create_dir(&dir)?;
-        let attempt = task.attempt("reverification")?;
-        for (path, source) in files {
-            worktrees::replace_beneath(&attempt.root(), &path, source.as_bytes())?;
-        }
-        let frozen = attempt.freeze()?;
-        let candidate = proof_files::save(&frozen, &dir)?;
-        let result = harness::search::verify_candidate(frozen, &dir).await;
-        trace::artifact(
-            &dir.join("result.json"),
-            &serde_json::to_vec_pretty(&serde_json::json!({
-                "status": match &result { Ok(_) => "verified", Err(worktrees::Error::Rejected(_)) => "rejected", Err(_) => "failed" },
-                "detail": result.as_ref().err().map(ToString::to_string), "candidate": candidate
-            }))?,
-        )?;
-        let published = match task.publish(result?)? {
-            worktrees::PublishOutcome::Committed(p) | worktrees::PublishOutcome::AlreadyWon(p) => p,
-        };
-        println!(
-            "VERIFIED {}",
-            if multi {
-                published.root()
-            } else {
-                published.file()
-            }
-            .display()
-        );
-        return Ok(());
+        let published = reverify(&task, candidate, &artifacts).await?;
+        println!("VERIFIED {}", published_path(&published, multi).display());
+        return Ok(ExitCode::SUCCESS);
     }
-    anyhow::ensure!(cli.agents > 0, "--agents must be positive");
     let client = cli.model_client()?;
     let tapis = cli
         .tapis_backend
         .as_ref()
         .map(|backend| -> Result<_> {
-            anyhow::ensure!(
-                cli.network == "none",
-                "custom Docker networks are local to the Docker backend"
-            );
             Ok(harness::tapis::TapisSpec {
                 backend: backend.canonicalize()?,
                 artifacts: artifacts.clone(),
@@ -358,112 +337,55 @@ async fn main() -> Result<()> {
     signals.abort();
     match result? {
         (Some(published), _) => {
-            println!(
-                "VERIFIED {}",
-                if multi {
-                    published.root()
-                } else {
-                    published.file()
-                }
-                .display()
-            );
+            println!("VERIFIED {}", published_path(&published, multi).display());
             println!("{}", published.report()?);
-            Ok(())
+            Ok(ExitCode::SUCCESS)
         }
         (None, reports) if !reports.is_empty() => {
             for path in reports {
                 println!("REPORT {}", path.display());
             }
-            Ok(())
+            Ok(ExitCode::SUCCESS)
         }
         _ => {
             eprintln!("no agent completed the {} workflow", cli.workflow.name());
-            std::process::exit(2)
+            Ok(ExitCode::from(2))
         }
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use serde_json::json;
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    use tokio::net::TcpListener;
-
-    #[test]
-    fn custom_headers_require_an_explicit_destination() {
-        let parsed = Cli::try_parse_from([
-            "harness",
-            "--template",
-            ".",
-            "--packages",
-            ".",
-            "--store",
-            ".",
-            "--header-env",
-            "X-Tapis-Token=TAPIS_TOKEN",
-        ]);
-        assert_eq!(
-            parsed.unwrap_err().kind(),
-            clap::error::ErrorKind::MissingRequiredArgument
-        );
-    }
-
-    #[tokio::test]
-    async fn cli_provider_headers_reach_http_without_bearer_auth() {
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let address = listener.local_addr().unwrap();
-        // Use an existing variable so this test never mutates process-wide environment.
-        let expected = std::env::var("PATH").unwrap();
-        let cli = Cli::parse_from([
-            "harness",
-            "--template",
-            ".",
-            "--store",
-            ".",
-            "--packages",
-            ".",
-            "--base-url",
-            &format!("http://{address}/v1"),
-            "--no-bearer-auth",
-            "--header-env",
-            "X-Tapis-Token=PATH",
-            "--header-env",
-            "X-Tapis-Tenant=PATH",
-            "--logprobs=false",
-        ]);
-        let client = cli.model_client().unwrap();
-        let server = tokio::spawn(async move {
-            let (mut socket, _) = listener.accept().await.unwrap();
-            let mut bytes = Vec::new();
-            while !bytes.ends_with(b"\r\n\r\n") {
-                bytes.push(socket.read_u8().await.unwrap());
-            }
-            let headers = String::from_utf8(bytes).unwrap();
-            assert!(!headers.to_ascii_lowercase().contains("\r\nauthorization:"));
-            assert!(headers.contains(&format!("x-tapis-token: {expected}\r\n")));
-            assert!(headers.contains(&format!("x-tapis-tenant: {expected}\r\n")));
-            let mut body = [0; 2];
-            socket.read_exact(&mut body).await.unwrap();
-            assert_eq!(&body, b"{}");
-            let response = "data: {\"type\":\"response.completed\",\"response\":{}}\n\n";
-            socket.write_all(format!(
-                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{response}",
-                response.len()
-            ).as_bytes()).await.unwrap();
-        });
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("trace.jsonl");
-        let trace = trace::Trace::open(&path).unwrap();
-        tokio::time::timeout(
-            Duration::from_secs(5),
-            client.complete(&json!({}), &trace, "headers", Some(&trace)),
-        )
-        .await
-        .unwrap()
-        .unwrap();
-        server.await.unwrap();
-        let capture = std::fs::read_to_string(&path).unwrap();
-        assert!(!capture.contains(&std::env::var("PATH").unwrap()));
+fn published_path(published: &Published, multi: bool) -> PathBuf {
+    if multi {
+        published.root()
+    } else {
+        published.file()
     }
 }
+
+async fn reverify(task: &Task, candidate: &Path, artifacts: &Path) -> Result<Published> {
+    let files = proof_files::load(task, candidate)?;
+    let dir = artifacts.join("reverification");
+    std::fs::create_dir(&dir)?;
+    let attempt = task.attempt("reverification")?;
+    for (path, source) in files {
+        worktrees::replace_beneath(&attempt.root(), &path, source.as_bytes())?;
+    }
+    let frozen = attempt.freeze()?;
+    let candidate = proof_files::save(&frozen, &dir)?;
+    let result = harness::search::verify_candidate(frozen, &dir).await;
+    trace::artifact(
+        &dir.join("result.json"),
+        &serde_json::to_vec_pretty(&serde_json::json!({
+            "status": match &result { Ok(_) => "verified", Err(worktrees::Error::Rejected(_)) => "rejected", Err(_) => "failed" },
+            "detail": result.as_ref().err().map(ToString::to_string), "candidate": candidate
+        }))?,
+    )?;
+    let published = match task.publish(result?)? {
+        worktrees::PublishOutcome::Committed(p) | worktrees::PublishOutcome::AlreadyWon(p) => p,
+    };
+    Ok(published)
+}
+
+#[cfg(test)]
+#[path = "../tests/unit/cli.rs"]
+mod tests;
