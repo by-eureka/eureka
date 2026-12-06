@@ -128,18 +128,45 @@ async fn create_exec_and_transfer_use_the_backend_protocol() {
 async fn startup_requires_a_successful_backend_and_a_pod_identifier() {
     let backend = Backend::new();
     let missing = backend.temp.path().join("missing");
+    let (failed, started) = tokio::join!(
+        backend.spec.create("absent", &missing, "image", 128, 1.0),
+        backend.start(b"pod-one\n"),
+    );
+    let error = failed.err().expect("missing project started a pod");
+    let missing_state = backend.state("absent");
+    assert!(
+        error.to_string().contains("project missing"),
+        "missing-project startup returned {error:#}; backend recorded create arguments: {}",
+        missing_state.join("create-args").is_file()
+    );
+    assert!(!missing_state.join("pod.json").exists());
+    let (id, pod) = started.expect("concurrent valid project should still start");
+    assert_eq!(id, "pod-one");
+    assert!(backend.state("lead").join("pod.json").is_file());
+    pod.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn startup_rejects_invalid_or_blank_pod_identifiers() {
+    let backend = Backend::new();
     let error = backend
-        .spec
-        .create("lead", &missing, "image", 128, 1.0)
+        .start(&[0xff])
         .await
         .err()
-        .unwrap();
-    assert!(error.to_string().contains("project missing"));
-    assert!(backend.start(&[0xff]).await.is_err());
+        .expect("invalid UTF-8 was accepted as a pod identifier");
+    assert!(
+        error.downcast_ref::<std::string::FromUtf8Error>().is_some(),
+        "invalid pod identifier returned {error:#}"
+    );
     for reply in [b"".as_slice(), b" \n "] {
-        assert!(
-            backend.start(reply).await.is_err(),
-            "empty pod identifier was accepted"
+        let error = backend
+            .start(reply)
+            .await
+            .err()
+            .expect("empty pod identifier was accepted");
+        assert_eq!(
+            error.to_string(),
+            "Tapis startup returned an empty pod identifier"
         );
     }
 }
