@@ -18,6 +18,9 @@ for module in prepare_putnambench prepare_verina score_logprobs tapis_pods; do
   unit_tests+=("harness/tests/test_$module.py")
 done
 unit_tests+=(test_trace_report.TraceReaderTests test_prepare_verisoftbench.VeriSoftBench.test_ambiguous_or_missing_proof_fails)
+fully_covered=(harness/deploy/tapis/pod.py harness/trace_report.py
+               scripts/prepare-{ntp4vc,putnambench,verina,verisoftbench}.py
+               scripts/score-logprobs.py scripts/smoke-model.py)
 for suite in unit regression; do
   "$py" -m coverage erase
   if [[ "$suite" == unit ]]; then
@@ -28,11 +31,9 @@ for suite in unit regression; do
   "$py" -m coverage combine
   "$py" -m coverage json -o "$EUREKA_PYTHON_REPORT/$suite.json" "${sources[@]}"
   if [[ "$suite" == unit ]]; then
-    "$py" -m coverage report --fail-under=75 "${sources[@]}"
-    "$py" -m coverage report --fail-under=90 scripts/prepare-ntp4vc.py
-    "$py" -m coverage report --fail-under=100 scripts/smoke-model.py harness/deploy/tapis/pod.py scripts/score-logprobs.py harness/trace_report.py
+    "$py" -m coverage report --fail-under=91 "${sources[@]}"
   else
-    "$py" -m coverage report --fail-under=81 "${sources[@]}"
-    "$py" -m coverage report --fail-under=100 scripts/prepare-ntp4vc.py scripts/smoke-model.py harness/deploy/tapis/pod.py
+    "$py" -m coverage report --fail-under=92 "${sources[@]}"
   fi
+  "$py" -m coverage report --fail-under=100 "${fully_covered[@]}"
 done

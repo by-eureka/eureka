@@ -1,11 +1,14 @@
 """Check how a compiled benchmark policy becomes the verifier configuration."""
+from contextlib import redirect_stderr, redirect_stdout
+from io import StringIO
 import json
 from pathlib import Path
 import runpy
 import shutil
+import sys
 from tempfile import TemporaryDirectory
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -111,3 +114,32 @@ class InventoryTests(unittest.TestCase):
             self.assertCountEqual([p.name for p in package.glob('*.lean')], ['Why3.lean', 'pearl.lean', 'frama_c.lean'])
             self.assertIn('name = "ntpSupport"', (package / 'lakefile.toml').read_text())
             self.assertEqual(json.loads((root / 'preparation.json').read_text())['support_modules'], 2)
+
+
+class PreparationCommand(unittest.TestCase):
+    def test_each_mode_receives_the_resolved_reference_and_output(self):
+        main = prepare['main']
+        for options in (['--support-only'], ['--policies', 'policies.jsonl']):
+            image, batch = Mock(), Mock()
+            argv = ['prepare-ntp4vc.py', 'source-checkout', 'batch', *options]
+            with self.subTest(options=options), patch.object(sys, 'argv', argv), redirect_stdout(StringIO()) as message, \
+                 patch.dict(main.__globals__, {'support_image':image, 'templates':batch}):
+                main()
+            paths = (Path('source-checkout').resolve(), Path('batch').resolve())
+            if options == ['--support-only']:
+                image.assert_called_once_with(*paths)
+                batch.assert_not_called()
+                self.assertIn('support image context', message.getvalue())
+            else:
+                batch.assert_called_once_with(*paths, Path('policies.jsonl'))
+                image.assert_not_called()
+                self.assertIn('600 templates', message.getvalue())
+
+    def test_entrypoint_requires_one_preparation_mode(self):
+        script = ROOT / 'scripts/prepare-ntp4vc.py'
+        with patch.object(sys, 'argv', [str(script), 'source', 'out']), redirect_stderr(StringIO()) as message:
+            with self.assertRaises(SystemExit) as error:
+                runpy.run_path(str(script), run_name='__main__')
+        self.assertEqual(error.exception.code, 2)
+        self.assertIn('--support-only', message.getvalue())
+        self.assertIn('--policies', message.getvalue())

@@ -149,7 +149,7 @@ def templates(reference, output, policies):
     (output / 'problems.json').write_text(json.dumps(records, indent=2) + '\n')
 
 
-if __name__ == '__main__':
+def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('reference', type=Path)
     parser.add_argument('output', type=Path)
@@ -163,3 +163,7 @@ if __name__ == '__main__':
     else:
         templates(reference, output, args.policies)
     print(f'Prepared NTP4VC {"support image context" if args.support_only else "600 templates"}: {output}')
+
+
+if __name__ == '__main__':
+    main()
