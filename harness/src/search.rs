@@ -83,9 +83,29 @@ pub enum Verdict {
     Verified(Verified),
     Rejected(String),
     Failed(String),
+    CleanupFailed { root: PathBuf, error: String },
 }
 
 impl AttemptResult {
+    fn capture(&mut self, frozen: &Frozen, role: Role) -> Result<()> {
+        self.candidate = Some(proof_files::save(frozen, &self.artifacts)?);
+        let mut handoff = Sources::new();
+        let mut primary = None;
+        for (path, bytes) in frozen.files() {
+            let text =
+                std::str::from_utf8(bytes).with_context(|| format!("{path} is not valid UTF-8"))?;
+            if path == frozen.target() {
+                primary = Some(text.to_owned());
+            }
+            if role == Role::Subagent && frozen.files().len() > 1 {
+                handoff.insert(path.clone(), text.to_owned());
+            }
+        }
+        self.target_text = primary;
+        self.files = handoff;
+        Ok(())
+    }
+
     /// Used for result.json, the attempt_end event and child handoffs.
     /// trace_report.py reads these fields.
     pub fn report(&self) -> Value {
@@ -96,11 +116,27 @@ impl AttemptResult {
             Verdict::Verified(v) => ("verified", v.report()),
             Verdict::Rejected(s) => ("rejected", s.as_str()),
             Verdict::Failed(s) => ("failed", s.as_str()),
+            Verdict::CleanupFailed { error, .. } => ("cleanup_failed", error.as_str()),
         };
-        json!({"id": self.id, "label": self.label, "workflow": self.workflow.name(), "status": status, "detail": detail,
+        let mut report = json!({"id": self.id, "label": self.label, "workflow": self.workflow.name(), "status": status, "detail": detail,
             "submitted": self.submitted, "turns": self.turns, "usage": self.usage,
             "termination": self.termination, "note": self.note, "last_message": self.last_message,
-            "candidate": self.candidate})
+            "candidate": self.candidate});
+        if let Verdict::CleanupFailed { root, error } = &self.verdict {
+            report["root"] = json!(root);
+            report["error"] = json!(error);
+        }
+        report
+    }
+
+    fn record_end(&self, trace: &Trace) -> Result<()> {
+        let report = self.report();
+        artifact(
+            &self.artifacts.join("result.json"),
+            &serde_json::to_vec_pretty(&report)?,
+        )?;
+        trace.event(&self.id, "attempt_end", report);
+        trace.check()
     }
 }
 
@@ -369,6 +405,23 @@ impl Harness {
             if let Err(error) = children.lock().await.close().await {
                 outcome.error = Some(format!("child cleanup: {error:#}"));
             }
+            self.usage.lock().unwrap().add(&outcome.usage);
+            let mut result = AttemptResult {
+                id: id.clone(),
+                workflow: self.workflow,
+                label,
+                submitted: outcome.submitted,
+                turns: outcome.turns,
+                usage: outcome.usage,
+                verdict: Verdict::NotSubmitted,
+                termination: outcome.termination,
+                note,
+                last_message: outcome.last_message,
+                target_text: None,
+                files: Sources::new(),
+                candidate: None,
+                artifacts,
+            };
             let capture = if let Some(sandbox) = &sandbox {
                 async {
                     for path in self.task.targets() {
@@ -394,19 +447,17 @@ impl Harness {
                 } else {
                     // A live Docker writer may still hold the host bind mount.
                     std::mem::forget(attempt);
-                    artifact(
-                        &artifacts.join("result.json"),
-                        &serde_json::to_vec_pretty(
-                            &json!({"status": "cleanup_failed", "root": root, "error": format!("{error:#}")}),
-                        )?,
-                    )?;
+                    result.verdict = Verdict::CleanupFailed {
+                        root: root.clone(),
+                        error: format!("{error:#}"),
+                    };
+                    result.record_end(&self.trace)?;
                     bail!(
                         "{id}: cannot stop sandbox; retained {}: {error:#}",
                         root.display()
                     );
                 }
             }
-            self.usage.lock().unwrap().add(&outcome.usage);
             // Freeze the declared files once the captured host copy has no sandbox writers.
             let frozen = tokio::task::spawn_blocking(move || {
                 capture?;
@@ -423,37 +474,14 @@ impl Harness {
                 Ok::<_, anyhow::Error>(frozen)
             })
             .await?;
-            let mut result = AttemptResult {
-                id: id.clone(),
-                workflow: self.workflow,
-                label,
-                submitted: outcome.submitted,
-                turns: outcome.turns,
-                usage: outcome.usage,
-                verdict: Verdict::NotSubmitted,
-                termination: outcome.termination,
-                note,
-                last_message: outcome.last_message,
-                target_text: None,
-                files: Sources::new(),
-                candidate: None,
-                artifacts,
-            };
-            let frozen = match frozen {
-                Ok(frozen) => {
-                    result.candidate = Some(proof_files::save(&frozen, &result.artifacts)?);
-                    if role == Role::Subagent && frozen.files().len() > 1 {
-                        for (path, bytes) in frozen.files() {
-                            result
-                                .files
-                                .insert(path.clone(), String::from_utf8(bytes.to_vec())?);
-                        }
-                    }
-                    result.target_text = Some(String::from_utf8(frozen.bytes().to_vec())?);
-                    Some(frozen)
-                }
+
+            let frozen = match frozen.and_then(|frozen| {
+                result.capture(&frozen, role)?;
+                Ok(frozen)
+            }) {
+                Ok(frozen) => Some(frozen),
                 Err(error) => {
-                    outcome.error = Some(format!("capture: {error}"));
+                    outcome.error = Some(format!("capture: {error:#}"));
                     None
                 }
             };
@@ -499,16 +527,10 @@ impl Harness {
                 (None, _) if result.submitted => Verdict::Finished,
                 _ => Verdict::NotSubmitted,
             };
-            let report = result.report();
-            artifact(
-                &result.artifacts.join("result.json"),
-                &serde_json::to_vec_pretty(&report)?,
-            )?;
-            self.trace.event(&id, "attempt_end", report);
+            result.record_end(&self.trace)?;
             if let Verdict::Failed(error) = &result.verdict {
                 eprintln!("{id}: {error}");
             }
-            self.trace.check()?;
             Ok(result)
         })
     }
@@ -760,3 +782,7 @@ fn child_report(joined: Result<Result<AttemptResult>, tokio::task::JoinError>) -
 #[cfg(test)]
 #[path = "../tests/unit/verify_candidate.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "../tests/unit/search.rs"]
+mod orchestration_tests;

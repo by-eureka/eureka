@@ -568,6 +568,54 @@ exec "$REAL_SYSTEMD_RUN" "$@"
         self.assertEqual(self.records(store), [])
         self.assertEqual(list(store.glob('pool-*/results/**/winner')), [])
 
+    def test_failed_docker_cleanup_retains_worktree_and_accounts_for_the_attempt(self):
+        self.server.respond = lambda _: [call('submit', {})]
+        real_docker = shutil.which('docker')
+        self.assertIsNotNone(real_docker)
+        marker = self.dir / 'retained-container'
+        shim = self.dir / 'docker'
+        shim.write_text('''#!/bin/sh
+set -eu
+if [ "$1" = rm ] && [ "$2" = -f ] && [ ! -f "$RETAINED_CONTAINER" ]; then
+    case "$3" in
+        harness-pool-*) echo "$3" > "$RETAINED_CONTAINER"
+                        echo "injected Docker cleanup failure" >&2
+                        exit 1 ;;
+    esac
+fi
+exec "$REAL_DOCKER" "$@"
+''')
+        shim.chmod(0o700)
+        env = {'PATH': str(self.dir) + os.pathsep + os.environ['PATH'],
+               'REAL_DOCKER': real_docker, 'RETAINED_CONTAINER': str(marker)}
+        try:
+            result = self.run_harness(env_overrides=env)
+            self.assertNotEqual(result.returncode, 0, result.stderr)
+            self.assertIn('cannot stop sandbox', result.stderr)
+            row, = self.records()
+            self.assert_attempt_contract(row)
+            self.assertEqual(row['status'], 'cleanup_failed')
+            self.assertTrue(row['submitted'])
+            self.assertIsNone(row['candidate'])
+            self.assertEqual(row['detail'], row['error'])
+            self.assertIn('injected Docker cleanup failure', row['error'])
+            self.assertEqual(row['turns'], 1)
+            self.assertEqual((row['usage']['input_tokens'], row['usage']['output_tokens']), (11, 7))
+            source = Path('Proofs/Solution.lean')
+            self.assertEqual((Path(row['root']) / source).read_bytes(), (Path(self.args[self.args.index('--template') + 1]) / source).read_bytes())
+            events = [json.loads(line) for line in (self.dir / 'trace.jsonl').read_text().splitlines()]
+            self.assertNotIn('verification_start', [event['event'] for event in events])
+            self.assertFalse(list(self.dir.glob('pool-*/results/**/winner')))
+            end, = (event for event in events if event['event'] == 'run_end')
+            self.assertEqual(end['usage'], row['usage'])
+            name = marker.read_text().strip()
+            remaining = subprocess.check_output([real_docker, 'ps', '-aq', '--filter', f'name=^/{name}$'], text=True)
+            self.assertEqual(remaining.strip(), '', 'the final prune must stop this run’s writer')
+        finally:
+            if marker.exists():
+                name = marker.read_text().strip()
+                subprocess.run([real_docker, 'rm', '-f', name], capture_output=True, timeout=30)
+
     @unittest.skipUnless(os.getenv('HARNESS_TAPIS_TEST_BACKEND'), 'set HARNESS_TAPIS_TEST_BACKEND for the two-pod test')
     def test_tapis_multi_file_patch_and_helper_handoff(self):
         backend = os.environ['HARNESS_TAPIS_TEST_BACKEND']
