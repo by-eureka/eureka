@@ -1,7 +1,11 @@
 //! Separate a reader's account of the Lean statement from a source review.
-use super::{Plan, Task, checkpoint, digest, snapshot};
 use anyhow::{Context, Result, ensure};
 use clap::{Parser, ValueEnum};
+use harness::campaign::{
+    checkpoint,
+    plan::{Plan, Source, Task, digest},
+    snapshot, statement_context,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
@@ -164,7 +168,7 @@ fn source_context(repo: &Path, plan: &Plan, task: &Task, name: Option<&str>) -> 
     let names = task.targets();
     let name = name.or_else(|| (names.len() == 1).then(|| names[0].as_str()));
     let claim = name.and_then(|n| task.claims.iter().find(|c| c.name == n));
-    let passages = |sources: &[super::plan::Source]| -> Result<Vec<String>> {
+    let passages = |sources: &[Source]| -> Result<Vec<String>> {
         sources
             .iter()
             .map(|s| {
@@ -184,7 +188,7 @@ fn source_context(repo: &Path, plan: &Plan, task: &Task, name: Option<&str>) -> 
         "revision":plan.revision, "task":task.id, "statement":task.statement,"goal":task.goal,
         "profile":plan.profile, "assumptions":task.assumptions, "exclusions":task.exclusions,
         "sources":sources, "passages":passages(sources)?, "observations":task.observations,
-        "measurements":passages(&task.observations)?, "statement_context":super::statement_context(task,plan)
+        "measurements":passages(&task.observations)?, "statement_context":statement_context(task,plan)
     });
     if let Some(claim) = claim {
         context["claim"] = json!(claim);
@@ -350,7 +354,7 @@ pub(super) fn source_hashes(
 pub(super) fn summarize(
     source_hashes: &BTreeMap<String, String>,
     blind: &BTreeMap<&str, Value>,
-    selected: &BTreeMap<String, &super::Task>,
+    selected: &BTreeMap<String, &Task>,
     decisions: &[PathBuf],
 ) -> Result<BTreeMap<String, BTreeMap<String, String>>> {
     let mut statuses: BTreeMap<String, BTreeMap<String, String>> = selected

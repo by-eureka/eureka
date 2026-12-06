@@ -1,12 +1,15 @@
 //! Portable source review packets and accounting across all attempts in a stopped run.
-use super::{
-    Plan, Report, Status, Task, candidate_bytes, checkpoint, digest, import_header,
-    imported_modules, retry_candidate, snapshot,
-};
 use anyhow::{Context, Result, ensure};
 use clap::Parser;
+use harness::campaign::{
+    Report, Status,
+    attempts::{Attempt, directories, retry_candidate, worker_dir},
+    candidate_bytes, checkpoint, import_header, imported_modules,
+    plan::{Library, Plan, Task, digest},
+    snapshot, statement_context,
+};
 use harness::responses::Usage;
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use serde_json::json;
 use std::{
     collections::BTreeMap,
@@ -38,14 +41,6 @@ pub struct Review {
     jobs: usize,
 }
 
-#[derive(Debug, Deserialize, Serialize)]
-struct Attempt {
-    turns: usize,
-    usage: Usage,
-    termination: String,
-    status: String,
-}
-
 #[derive(Default, Serialize)]
 struct Totals {
     attempts: usize,
@@ -59,49 +54,6 @@ struct Totals {
     verified_theorems: usize,
     reported_models: usize,
     unfinished_tasks: usize,
-}
-
-fn directories(path: &Path) -> Result<Vec<PathBuf>> {
-    let mut dirs = Vec::new();
-    for entry in fs::read_dir(path)? {
-        let entry = entry?;
-        ensure!(
-            entry.file_type()?.is_dir(),
-            "unexpected entry {}",
-            entry.path().display()
-        );
-        dirs.push(entry.path());
-    }
-    dirs.sort();
-    Ok(dirs)
-}
-
-fn worker_dir(attempt: &Path, store: &str) -> Result<Option<PathBuf>> {
-    let path = attempt.join(store);
-    if !path.try_exists()? {
-        return Ok(None);
-    }
-    let pools = directories(&path)?;
-    ensure!(pools.len() <= 1, "multiple pools for one swarm attempt");
-    Ok(pools
-        .first()
-        .map(|p| p.join("attempts"))
-        .filter(|p| p.is_dir()))
-}
-
-pub(super) fn failed_to_start(run: &Path, record: &super::Record) -> Result<bool> {
-    let Some(attempt) = &record.attempt else {
-        return Ok(false);
-    };
-    let Some(workers) = worker_dir(&run.join(attempt), "store")? else {
-        return Ok(false);
-    };
-    let path = workers.join("attempt-000001/result.json");
-    if !path.try_exists()? {
-        return Ok(false);
-    }
-    let result: Attempt = serde_json::from_slice(&fs::read(path)?)?;
-    Ok(result.termination == "startup_error" && result.turns == 0)
 }
 
 #[derive(Default, Serialize)]
@@ -202,7 +154,7 @@ fn histories(run: &Path, report: &Report, totals: &mut Totals) -> Result<Histori
 
 // Hash an unambiguous, sorted inventory. A previous review only applies if the
 // prompt, pinned excerpts, imports, toolchain, targets and candidate still match.
-pub(super) fn packet(
+fn packet(
     out: &Path,
     run: &Path,
     repo: &Path,
@@ -237,10 +189,7 @@ pub(super) fn packet(
         observations.push_str(&obs.excerpt(repo, &plan.revision)?.0);
     }
     put("observations.txt", observations.as_bytes())?;
-    put(
-        "statements.txt",
-        super::statement_context(task, plan).as_bytes(),
-    )?;
+    put("statements.txt", statement_context(task, plan).as_bytes())?;
     put("assignment.json", &serde_json::to_vec_pretty(task)?)?;
     put("Proofs/Solution.lean", &candidate_bytes(run, candidate)?)?;
     for import in imported_modules(task, plan, report)? {
@@ -285,7 +234,7 @@ pub(super) fn packet(
     put("lakefile.toml", lakefile.as_bytes())?;
     put(
         "lean-toolchain",
-        include_bytes!("../../../examples/core/lean-toolchain"),
+        include_bytes!("../../examples/core/lean-toolchain"),
     )?;
     put("lake-manifest.json", plan.profile.manifest().as_bytes())?;
     let hash = digest(&serde_json::to_vec(&hashes)?);
@@ -297,8 +246,8 @@ pub(super) fn packet(
 }
 
 #[derive(Serialize)]
-pub(super) struct Replay {
-    pub(super) accepted: bool,
+struct Replay {
+    accepted: bool,
     exit_code: Option<i32>,
 }
 
@@ -365,7 +314,7 @@ fn replay(project: &Path, lake: &Path, packages: Option<&Path>) -> Result<Replay
     })
 }
 
-pub(super) fn check_projects(
+fn check_projects(
     projects: &[PathBuf],
     jobs: usize,
     packages: Option<&Path>,
@@ -377,7 +326,7 @@ pub(super) fn check_projects(
         .args(["which", "lake"])
         .env(
             "ELAN_TOOLCHAIN",
-            include_str!("../../../examples/core/lean-toolchain").trim(),
+            include_str!("../../examples/core/lean-toolchain").trim(),
         )
         .output()
         .context("resolve the pinned Lean toolchain")?;
@@ -504,9 +453,7 @@ impl Review {
             .map(|p| p.canonicalize())
             .transpose()?;
         ensure!(
-            projects.is_empty()
-                || plan.profile.library == super::plan::Library::Core
-                || packages.is_some(),
+            projects.is_empty() || plan.profile.library == Library::Core || packages.is_some(),
             "Mathlib draft replay needs --packages pointing to the pinned dependencies"
         );
         let replays = check_projects(&projects, self.jobs, packages.as_deref())?;

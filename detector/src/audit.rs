@@ -1,8 +1,11 @@
 //! Compile one release closure, then kernel-replay only its frozen objects in a fresh sandbox.
-//! Audit.lean comes from facebookresearch/autoform-bot at 00933ba4744655036f777ce15c14e216bf5b8d8c.
-use super::{Plan, Report, Task, candidate_bytes, checkpoint, digest, snapshot};
 use anyhow::{Context, Result, ensure};
 use clap::Parser;
+use harness::campaign::{
+    Report, Status, candidate_bytes, checkpoint, closure, import_header,
+    plan::{Plan, Task, digest},
+    snapshot,
+};
 use harness::{
     runtime,
     sandbox::{Sandbox, SandboxSpec},
@@ -17,17 +20,17 @@ use std::{
 };
 use worktrees::{RelPath, read_beneath};
 
+pub(super) mod conditional;
 mod impact;
-pub(super) mod speculation;
 
 const CHECKER: &str = concat!(
-    include_str!("autoform/Audit.lean"),
+    include_str!("../probes/vendor/Audit.lean"),
     "\n",
-    include_str!("Statement.lean"),
+    include_str!("../probes/Statement.lean"),
     "\n",
-    include_str!("Observe.lean")
+    include_str!("../probes/Observe.lean")
 );
-const TOOLCHAIN: &str = include_str!("../../../examples/core/lean-toolchain");
+const TOOLCHAIN: &str = include_str!("../../examples/core/lean-toolchain");
 const MAX_OBJECT: u64 = 128 << 20;
 
 #[derive(Parser)]
@@ -56,25 +59,6 @@ pub struct Audit {
     /// Compare declaration and import evidence with an earlier strict release audit.
     #[arg(long)]
     previous: Option<PathBuf>,
-}
-
-fn closure<'a>(plan: &'a Plan, roots: &[String]) -> Result<BTreeMap<String, &'a Task>> {
-    let by_id: BTreeMap<_, _> = plan.tasks.iter().map(|t| (t.id.as_str(), t)).collect();
-    let mut todo = if roots.is_empty() {
-        by_id.keys().map(|id| id.to_string()).collect()
-    } else {
-        roots.to_vec()
-    };
-    let mut result = BTreeMap::new();
-    while let Some(id) = todo.pop() {
-        let t = *by_id
-            .get(id.as_str())
-            .with_context(|| format!("unknown task {id}"))?;
-        if result.insert(id, t).is_none() {
-            todo.extend(t.imports.iter().cloned())
-        }
-    }
-    Ok(result)
 }
 
 #[derive(Serialize, Deserialize)]
@@ -151,7 +135,7 @@ impl Package {
             ensure!(
                 matches!(
                     (t.contract.is_some(), r.status),
-                    (true, super::Status::Verified) | (false, super::Status::Reported)
+                    (true, Status::Verified) | (false, Status::Reported)
                 ),
                 "unfinished release module {id}"
             );
@@ -185,7 +169,7 @@ impl Package {
             sources.insert(path, digest(bytes));
         }
         let ids: Vec<_> = self.sources.keys().cloned().collect();
-        let imports = super::import_header("Accepted", &ids);
+        let imports = import_header("Accepted", &ids);
         publish(&root.join("Proofs.lean"), imports.as_bytes())?;
         sources.insert("Proofs.lean".into(), digest(imports.as_bytes()));
         publish(
@@ -458,8 +442,7 @@ impl Package {
             if let Some(c) = &t.contract {
                 sources.insert(
                     id.clone(),
-                    format!("{}{}", super::import_header("Accepted", &t.imports), c.text)
-                        .into_bytes(),
+                    format!("{}{}", import_header("Accepted", &t.imports), c.text).into_bytes(),
                 );
                 targets.insert(id.clone(), t.targets());
             }
@@ -604,7 +587,7 @@ pub(super) async fn readback(
     let selected = closure(plan, std::slice::from_ref(&task.id))?;
     let mut package = if task.contract.is_some() {
         ensure!(
-            report.tasks[&task.id].status == super::Status::Verified,
+            report.tasks[&task.id].status == Status::Verified,
             "unverified contract"
         );
         Package::contracts(&selected)

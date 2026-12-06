@@ -2,7 +2,7 @@
 """Integration tests with real sandboxes, Beam, the Lake verifier and a scripted model.
 The optional TACC test uses the operator's Pods allocation.
 
-Build the harness and native runtime image, then from the repository root:
+Build both CLIs with scripts/build.sh --detector and the native runtime image, then from the repository root:
     python3 -m pip install -r harness/tests/requirements.txt  # in a test venv
     export HARNESS_PACKAGES=/path/to/lean-packages
     export HARNESS_IMAGE=eureka-lean:dev

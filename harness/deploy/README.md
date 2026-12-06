@@ -78,6 +78,7 @@ cargo test --locked --manifest-path harness/Cargo.toml --test lake_verifier -- -
 HARNESS_IMAGE=eureka-lean:dev cargo test --locked --manifest-path harness/Cargo.toml --test sandbox -- --ignored --nocapture
 python3 -m venv .venv
 .venv/bin/pip install -r harness/tests/requirements.txt
+scripts/build.sh --detector
 HARNESS_PACKAGES="$PWD/lean-packages-dev" HARNESS_IMAGE=eureka-lean:dev .venv/bin/python harness/tests/lifecycle.py -v
 ```
 

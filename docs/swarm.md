@@ -56,7 +56,7 @@ Interrupt with Ctrl-C to stop dispatch and allow active workers to save their ca
 
 The coordinator gives each ready obligation one owner. On resume it prioritizes earlier attempts and shared prerequisites in the initial ready queue. Each lead has a private Lean workspace. Set `--helper-budget 1` to allow one optional helper per obligation attempt. The lead can spawn it from a synchronized seed, continue working, and collect its candidate with `wait_subagents`. The lead chooses which edits to submit. All descendants share the budget. With `--jobs J --helper-budget H` there are at most `J × (1 + H)` active worker sandboxes.
 
-The design borrows ready-leaf selection, exclusive ownership, isolated authoring and repair-first dispatch from AutoformBot. Eureka has one coordinator per run. Its run lock and attempt identities give it local ownership and recovery. Operators can use separate model names for drafting, proof, retry and helper work. The review index counts cached input, input and output by role and recorded model, including workers that ran on unsuccessful attempts. Legacy receipts lacking a model name appear under `unrecorded`. Compare those totals with accepted results, retries and exclusions when evaluating a routing change. [AutoformBot worker](https://github.com/facebookresearch/autoform-bot/blob/00933ba4744655036f777ce15c14e216bf5b8d8c/autoform_cli/work_loop/worker.py) · [AutoformBot claims](https://github.com/facebookresearch/autoform-bot/blob/00933ba4744655036f777ce15c14e216bf5b8d8c/autoform_cli/claims.py) · [Cursor swarm economics](https://cursor.com/blog/agent-swarm-model-economics)
+Eureka has one coordinator per run. Its run lock and attempt identities give it local ownership and recovery. Operators can use separate model names for drafting, proof, retry and helper work. The review index counts cached input, input and output by role and recorded model, including workers that ran on unsuccessful attempts. Legacy receipts lacking a model name appear under `unrecorded`. Compare those totals with accepted results, retries and exclusions when evaluating a routing change. [Cursor swarm economics](https://cursor.com/blog/agent-swarm-model-economics)
 
 The obligation graph displays sources, targets, blockers and imported results. Its `statements` edges give a worker a trusted statement before the proof is ready. Its `related` edges supply context and may form cycles. The optional coverage ledger records mapped, decomposed, deferred or excluded areas with a rationale. A project profile chooses Core or the pinned Mathlib and gives workers the mathematical context. An obligation can also list assumptions, exclusions and pinned observations.
 
@@ -69,23 +69,23 @@ The second command reads a consistent SQLite snapshot. Edges identify per-agent 
 
 ## Check a statement against its source
 
-A project can require both a proof check and a faithful source assessment. Start from a completed task, extract the blind statement, and give the reader only `blind.json`. Give a separate reviewer the resulting account and `source.json`. That packet records the Git commit, cited passages, assumptions, exclusions and any assigned observations. Reader and reviewer labels are self-declared. Supply their texts as UTF-8 files.
+Build the standalone detector with `scripts/build.sh --detector` and source `scripts/env.sh` to set `$DETECTOR`. A project can require both a proof check and a faithful source assessment. Start from a completed task, extract the blind statement, and give the reader only `blind.json`. Give a separate reviewer the resulting account and `source.json`. That packet records the Git commit, cited passages, assumptions, exclusions and any assigned observations. Reader and reviewer labels are self-declared. Supply their texts as UTF-8 files.
 
 ~~~bash
 target=(--repo . --plan examples/math-swarm/plan.json --run runs/endomaps
         --packages runs/empty-packages --task common)
-"$HARNESS" swarm prepare "${target[@]}" --output runs/common-review
-"$HARNESS" swarm readback --blind runs/common-review/blind.json --reader reader-one \
+"$DETECTOR" prepare "${target[@]}" --output runs/common-review
+"$DETECTOR" readback --blind runs/common-review/blind.json --reader reader-one \
   --text readback.txt --output runs/common-review/card.json
-"$HARNESS" swarm assess "${target[@]}" --source runs/common-review/source.json \
+"$DETECTOR" assess "${target[@]}" --source runs/common-review/source.json \
   --card runs/common-review/card.json --reviewer reviewer-two --verdict faithful \
   --rationale rationale.txt --output runs/common-review/decision.json
-"$HARNESS" swarm assess "${target[@]}" --check runs/common-review/decision.json --accept
+"$DETECTOR" assess "${target[@]}" --check runs/common-review/decision.json --accept
 ~~~
 
-`assess --check` checks freshness for faithful, gap and inconclusive verdicts. Add `--accept` to require a faithful judgment and proof evidence. For a contract this uses its independently verified receipt and matching candidate hash. For a draft it also kernel-replays the frozen package in a fresh sandbox. `swarm review --check-models` runs independent draft replays in bulk. For Mathlib pass `--packages` with the prepared, pinned packages.
+`assess --check` checks freshness for faithful, gap and inconclusive verdicts. Add `--accept` to require a faithful judgment and proof evidence. For a contract this uses its independently verified receipt and matching candidate hash. For a draft it also kernel-replays the frozen package in a fresh sandbox. `eureka-detector review --check-models` runs independent draft replays in bulk. For Mathlib pass `--packages` with the prepared, pinned packages.
 
-Preview a revision with `swarm revise --repo REPO --from-plan OLD --from-run RUN --plan NEW --dry-run`. Replace `--dry-run` with `--run NEW_RUN` to copy eligible artifacts and write `impact.json`. The old run remains available. Proof reuse requires matching contracts, toolchain, library and dependency fingerprints. A draft also depends on the assignment, cited text and referenced statements. Recheck a source decision against the new run. The probe follows the elaborated statement into project definitions and records its pinned library boundary. If the source coverage changes while the theorem stays the same, its proof and source assessment can have different outcomes. [AutoformBot review procedure](https://github.com/facebookresearch/autoform-bot/blob/00933ba4744655036f777ce15c14e216bf5b8d8c/autoform_cli/reference/skeleton-and-review.md)
+Preview a revision with `swarm revise --repo REPO --from-plan OLD --from-run RUN --plan NEW --dry-run`. Replace `--dry-run` with `--run NEW_RUN` to copy eligible artifacts and write `impact.json`. The old run remains available. Proof reuse requires matching contracts, toolchain, library and dependency fingerprints. A draft also depends on the assignment, cited text and referenced statements. Recheck a source decision against the new run. The probe follows the elaborated statement into project definitions and records its pinned library boundary. If the source coverage changes while the theorem stays the same, its proof and source assessment can have different outcomes.
 
 ## Proposed multi-host execution
 
@@ -99,32 +99,30 @@ The first distributed acceptance test needs two independent hosts. Interrupt a w
 
 ## Audit a release
 
-Choose a task as a release root. The audit includes its transitive proof imports. Repeat `--task` to assemble more roots, or omit it to require the entire plan. The following example checks both endomorphism theorems and includes the existing review of the common fixed-point characterization.
+Build the detector with `scripts/build.sh --detector` and source `scripts/env.sh`. Choose a task as a release root. The audit includes its transitive proof imports. Repeat `--task` to assemble more roots, or omit it to require the entire plan. The following example checks both endomorphism theorems and includes the existing review of the common fixed-point characterization.
 
 ~~~bash
-"$HARNESS" swarm audit --repo . --plan examples/math-swarm/plan.json --run runs/endomaps \
+"$DETECTOR" audit --repo . --plan examples/math-swarm/plan.json --run runs/endomaps \
   --packages runs/empty-packages --task common --decision examples/math-swarm/review/decision.json \
   --output runs/common-release
 ~~~
 
-The Rust controller builds a fresh project from the recorded candidates. After the build container exits, it copies only the expected compiled Lean modules into a new directory. A second offline container loads those objects with the pinned libraries, checks declaration safety and axioms, and replays the root package. For contracts it also builds the operator's original statements separately and compares their elaborated types and reachable definitions. A missing target, a changed definition, an unfinished helper or a failed replay stops the audit. Every advertised target must be a public theorem in its assigned module. Multiple roots in one package must have distinct declaration names.
+The detector builds a fresh project from the recorded candidates. After the build container exits, it copies only the expected compiled Lean modules into a new directory. A second offline container loads those objects with the pinned libraries, checks declaration safety and axioms, and replays the root package. For contracts it also builds the operator's original statements separately and compares their elaborated types and reachable definitions. A missing target, a changed definition, an unfinished helper or a failed replay stops the audit. Every advertised target must be a public theorem in its assigned module. Multiple roots in one package must have distinct declaration names.
 
 `audit.json` records the selected targets, source and object digests, kernel result, image, toolchain, checker and per-claim review status. The coverage table gives the count of planned, selected and faithfully reviewed claims in each source area. `observed.json` records the module imports and the constants used by declaration types and bodies. Unclassified public theorems can include generated constructors' equality lemmas. Classify the source-level claims you intend to advertise before interpreting these counts.
 
 For a draft with multiple results, give the task a `claims` array. Each entry has a Lean `name`, an intended `statement`, and optional `assumptions` and pinned `sources`. A task can also list `supporting` declaration names. Contracts take their target list from `contract.theorems`. Legacy drafts use `Swarm.proposal`. See the [two CGNE claims](../examples/petsc-numerics/cgne-claims.json).
 
-Add `--declaration NAME` to `swarm prepare` and `swarm assess` to review a particular theorem. Pass its decision to the package audit with `--decision FILE`. Repeat for each reviewed claim. With `--require-reviews`, any pending, stale, inconclusive or gap decision produces a nonzero exit after the kernel-checked receipt has been written. The decision labels still identify their authors by self-report. Supply `--previous OLD_RELEASE` on a new audit to see which elaborated statements, proofs, source judgments and module import scopes need another look. Each release gets a fresh kernel check.
+Add `--declaration NAME` to `eureka-detector prepare` and `eureka-detector assess` to review a particular theorem. Pass its decision to the package audit with `--decision FILE`. Repeat for each reviewed claim. With `--require-reviews`, any pending, stale, inconclusive or gap decision produces a nonzero exit after the kernel-checked receipt has been written. The decision labels still identify their authors by self-report. Supply `--previous OLD_RELEASE` on a new audit to see which elaborated statements, proofs, source judgments and module import scopes need another look. Each release gets a fresh kernel check.
 
 ## Work ahead of an unfinished lemma
 
-A worker can draft against named operator contracts while their proofs are in progress. The command below uses the mathematical example's saved candidate. Omit `--candidate` to start a drafting worker with the ordinary model and runtime options.
+A worker can draft against named operator contracts while their proofs are in progress. The command below uses the mathematical example's saved candidate. To start a drafting worker, use `harness swarm speculate` with the ordinary model and runtime options and omit `--candidate`. The worker hands the saved candidate to the detector.
 
 ~~~bash
-"$HARNESS" swarm speculate --repo . --plan examples/math-swarm/plan.json --task common \
+"$DETECTOR" speculate --repo . --plan examples/math-swarm/plan.json --task common \
   --packages runs/empty-packages --candidate examples/math-swarm/verified/Proofs/Accepted/common.lean \
   --output runs/common-conditional
 ~~~
 
 The conditional audit opens the named theorem contracts in the transitive import closure, checks the candidate's statement against the operator baseline, and records the actual remaining assumptions in `conditional.json`. The output has its own directory. Supply `--conditional runs/common-conditional` to a normal `swarm` run with the same plan. Once all ordinary prerequisites finish, the coordinator passes the saved proof through its independent comparator with the discharged imports. Only a successful comparator result can supply a verified dependency to another worker.
-
-The [AutoformBot implementation walkthrough](autoform-bot/soundness.md) traces the upstream checks behind this design. The [source index](autoform-bot/source-index.md) links to the exact upstream revision.

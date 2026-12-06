@@ -5,12 +5,13 @@ This example starts from a short mathematical note. Three tasks have operator-wr
 Run from the repository root in a checkout containing the note's pinned commit. The plan uses Lean Core.
 
 ~~~bash
+scripts/build.sh --detector
 source scripts/env.sh
 mkdir -p runs/empty-packages
 "$HARNESS" swarm --repo . --plan examples/math-swarm/plan.json --run runs/endomaps \
   --packages runs/empty-packages --image "$BEAM_IMAGE" --jobs 4 --logprobs=false
 "$HARNESS" swarm graph --repo . --plan examples/math-swarm/plan.json --run runs/endomaps
-"$HARNESS" swarm review --repo . --plan examples/math-swarm/plan.json --run runs/endomaps \
+"$DETECTOR" review --repo . --plan examples/math-swarm/plan.json --run runs/endomaps \
   --output runs/endomaps-review --check-models --jobs 2
 ~~~
 

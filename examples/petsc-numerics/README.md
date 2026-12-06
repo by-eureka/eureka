@@ -22,12 +22,13 @@ For the revision experiment we changed the shared tolerance from `2⁻⁴⁰` to
 Use a dev checkout with the runtime prepared and the pinned PETSc commit available. Repeat the worker command with the same run directory to resume.
 
 ~~~bash
+scripts/build.sh --detector
 source scripts/env.sh
 mkdir -p runs/empty-packages
 git clone --depth 1 --branch v3.26.1 https://github.com/petsc/petsc.git runs/petsc
 "$HARNESS" swarm --repo runs/petsc --plan examples/petsc-numerics/solvers.json \
   --run runs/solvers --packages runs/empty-packages --image "$BEAM_IMAGE" --jobs 4 --logprobs=false
-"$HARNESS" swarm review --repo runs/petsc --plan examples/petsc-numerics/solvers.json \
+"$DETECTOR" review --repo runs/petsc --plan examples/petsc-numerics/solvers.json \
   --run runs/solvers --output runs/solver-review --check-models --jobs 4
 ~~~
 

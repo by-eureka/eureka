@@ -182,7 +182,7 @@ impl Plan {
                 c.text = String::from_utf8(worktrees::read_beneath(
                     file.parent().unwrap(),
                     &rel,
-                    harness::proof_files::MAX_FILE,
+                    crate::proof_files::MAX_FILE,
                 )?)?;
                 ensure!(
                     !c.theorems.is_empty() && c.theorems.iter().all(|s| !s.trim().is_empty()),
@@ -194,7 +194,7 @@ impl Plan {
         Ok((plan, format!("{:x}", fingerprint.finalize())))
     }
 
-    pub(super) fn validate(&self) -> Result<()> {
+    pub fn validate(&self) -> Result<()> {
         ensure!(!self.tasks.is_empty(), "empty task list");
         let ids: BTreeSet<_> = self.tasks.iter().map(|t| t.id.as_str()).collect();
         ensure!(ids.len() == self.tasks.len(), "duplicate task id");
@@ -216,7 +216,7 @@ impl Plan {
             let targets = t.targets();
             let mut names = BTreeSet::new();
             for name in targets.iter().chain(&t.supporting) {
-                harness::verify::quoted_name(name)?;
+                crate::verify::quoted_name(name)?;
                 ensure!(
                     names.insert(name),
                     "duplicate claim or supporting declaration {name}"
@@ -314,7 +314,7 @@ impl Plan {
 }
 
 /// Release each edge once, including on resume. Failed parents never release children.
-pub(super) struct Ready<'a> {
+pub struct Ready<'a> {
     tasks: BTreeMap<&'a str, &'a Task>,
     pending: BTreeMap<&'a str, usize>,
     children: BTreeMap<&'a str, Vec<&'a str>>,
@@ -373,7 +373,7 @@ impl<'a> Ready<'a> {
     }
 }
 
-pub(super) fn git(repo: &Path, args: &[&str]) -> Result<Vec<u8>> {
+pub fn git(repo: &Path, args: &[&str]) -> Result<Vec<u8>> {
     let out = Command::new("git")
         .args(["--no-replace-objects", "--literal-pathspecs"])
         .arg("-C")
@@ -395,7 +395,7 @@ impl Source {
         let bytes = git(repo, &["cat-file", "-s", &object])?;
         let size: u64 = std::str::from_utf8(&bytes)?.trim().parse()?;
         ensure!(
-            size <= harness::proof_files::MAX_FILE,
+            size <= crate::proof_files::MAX_FILE,
             "oversized source blob {}",
             self.path
         );

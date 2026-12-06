@@ -16,6 +16,7 @@
 
 pub mod agent;
 pub mod beam;
+pub mod campaign;
 mod compaction;
 pub mod coordination;
 pub mod lean_text;

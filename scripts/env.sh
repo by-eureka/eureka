@@ -8,7 +8,8 @@ export AGENT_IMAGE=${AGENT_IMAGE:-eureka-agent:dev}
 export RETRIEVAL_IMAGE=${RETRIEVAL_IMAGE:-eureka-retrieval:dev}
 export RETRIEVAL_PROJECT=${RETRIEVAL_PROJECT:-eureka-retrieval-dev}
 export RETRIEVAL_NETWORK=${RETRIEVAL_NETWORK:-eureka-dev-agents}
-HARNESS=$ROOT/harness/target/debug/harness
+HARNESS=${CARGO_TARGET_DIR:-$ROOT/harness/target}/debug/harness
+DETECTOR=${EUREKA_DETECTOR:-${CARGO_TARGET_DIR:-$ROOT/harness/target}/debug/eureka-detector}
 # User services skip shell startup files. Verification needs elan's Lake and Bubblewrap.
 export PATH="${ELAN_HOME:-$HOME/.elan}/bin:$HOME/.local/bin:$PATH"
 

@@ -1,76 +1,60 @@
 //! Schedule distinct repository obligations. Each invocation owns one private run directory.
-mod assessment;
-mod audit;
+mod conditional;
+mod detector;
 mod findings;
 mod graph;
 mod inventory;
-mod plan;
-mod review;
 
 use super::{Cli, Completion, WorkerOptions, run_worker};
 use anyhow::{Context, Result, bail, ensure};
 use clap::{CommandFactory, FromArgMatches, Parser};
+use harness::campaign::{
+    Evidence, Module, Record, Report, Status,
+    attempts::{failed_to_start, retry_candidate},
+    candidate_bytes, checkpoint, import_header, imported_modules,
+    plan::{self, Plan, Task, digest},
+    snapshot, statement_context,
+};
 use harness::workflow::Workflow;
-use plan::{Plan, Task, digest};
-use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::BTreeSet,
     fs,
-    io::Write,
     os::unix::fs::DirBuilderExt,
-    path::{Path, PathBuf},
+    path::PathBuf,
     time::{SystemTime, UNIX_EPOCH},
 };
 use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
 
 pub fn command() -> clap::Command {
-    Swarm::command()
+    let command = Swarm::command()
         .name("swarm")
-        .subcommand(audit::Audit::command().name("audit"))
-        .subcommand(audit::speculation::Speculate::command().name("speculate"))
+        .subcommand(conditional::Speculate::command().name("speculate"))
         .subcommand(inventory::Inventory::command().name("plan"))
-        .subcommand(review::Review::command().name("review"))
-        .subcommand(assessment::Prepare::command().name("prepare"))
-        .subcommand(assessment::Readback::command().name("readback"))
-        .subcommand(assessment::Assess::command().name("assess"))
         .subcommand(graph::Graph::command().name("graph"))
         .subcommand(graph::Revise::command().name("revise"))
         .subcommand_negates_reqs(true)
-        .args_conflicts_with_subcommands(true)
+        .args_conflicts_with_subcommands(true);
+    detector::aliases(command)
 }
 
 pub async fn dispatch(args: &clap::ArgMatches, stop: CancellationToken) -> Result<()> {
     if let Some(m) = args.subcommand_matches("speculate") {
         let _signals = super::listen_for_shutdown(stop.clone())?;
-        return audit::speculation::Speculate::from_arg_matches(m)?
-            .run(stop)
-            .await;
-    }
-    if let Some(m) = args.subcommand_matches("audit") {
-        return audit::Audit::from_arg_matches(m)?.run().await;
+        return conditional::Speculate::from_arg_matches(m)?.run(stop).await;
     }
     if let Some(m) = args.subcommand_matches("plan") {
         return inventory::Inventory::from_arg_matches(m)?.write();
-    }
-    if let Some(m) = args.subcommand_matches("review") {
-        return review::Review::from_arg_matches(m)?.write();
-    }
-    if let Some(m) = args.subcommand_matches("prepare") {
-        return assessment::Prepare::from_arg_matches(m)?.run().await;
-    }
-    if let Some(m) = args.subcommand_matches("readback") {
-        return assessment::Readback::from_arg_matches(m)?.write();
-    }
-    if let Some(m) = args.subcommand_matches("assess") {
-        return assessment::Assess::from_arg_matches(m)?.run().await;
     }
     if let Some(m) = args.subcommand_matches("graph") {
         return graph::Graph::from_arg_matches(m)?.write();
     }
     if let Some(m) = args.subcommand_matches("revise") {
         return graph::Revise::from_arg_matches(m)?.write();
+    }
+    if let Some((name, options)) = args.subcommand() {
+        return detector::forward(name, options);
     }
     let _signals = super::listen_for_shutdown(stop.clone())?;
     run(Swarm::from_arg_matches(args)?, stop).await
@@ -109,134 +93,11 @@ pub struct Swarm {
     runtime: WorkerOptions,
 }
 
-#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Debug)]
-#[serde(rename_all = "snake_case")]
-enum Status {
-    Pending,
-    Running,
-    Reported,
-    Verified,
-    Failed,
-    Blocked,
-}
-impl Status {
-    fn complete(self) -> bool {
-        matches!(self, Self::Reported | Self::Verified)
-    }
-}
-
-#[derive(Serialize, Deserialize, Clone)]
-struct Evidence {
-    candidate: PathBuf,
-    sha256: String,
-    note: String,
-}
-
-#[derive(Serialize, Deserialize)]
-struct Record {
-    status: Status,
-    attempt: Option<PathBuf>,
-    #[serde(default)]
-    seed: Option<PathBuf>,
-    #[serde(default)]
-    model: Option<String>,
-    started: Option<u64>,
-    finished: Option<u64>,
-    evidence: Option<Evidence>,
-    detail: Option<String>,
-}
-
-impl Default for Record {
-    fn default() -> Self {
-        Self {
-            status: Status::Pending,
-            attempt: None,
-            seed: None,
-            model: None,
-            started: None,
-            finished: None,
-            evidence: None,
-            detail: None,
-        }
-    }
-}
-
-#[derive(Serialize, Deserialize)]
-struct Report {
-    plan_sha256: String,
-    revision: String,
-    #[serde(default)]
-    image_id: Option<String>,
-    tasks: BTreeMap<String, Record>,
-}
-
 fn now() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_secs()
-}
-
-fn checkpoint(path: &Path, report: &impl Serialize) -> Result<()> {
-    let mut temp = tempfile::NamedTempFile::new_in(path.parent().unwrap())?;
-    serde_json::to_writer_pretty(&mut temp, report)?;
-    temp.write_all(b"\n")?;
-    temp.as_file().sync_all()?;
-    temp.persist(path)?;
-    fs::File::open(path.parent().unwrap())?.sync_all()?;
-    Ok(())
-}
-
-fn snapshot(path: &Path, plan: &Plan, hash: String) -> Result<Report> {
-    if !path.try_exists()? {
-        return Ok(Report {
-            plan_sha256: hash,
-            revision: plan.revision.clone(),
-            image_id: None,
-            tasks: plan
-                .tasks
-                .iter()
-                .map(|t| (t.id.clone(), Record::default()))
-                .collect(),
-        });
-    }
-    let mut r: Report = serde_json::from_slice(&fs::read(path)?)?;
-    ensure!(
-        r.plan_sha256 == hash && r.revision == plan.revision,
-        "run belongs to a different plan or contract"
-    );
-    ensure!(
-        r.tasks.len() == plan.tasks.len() && plan.tasks.iter().all(|t| r.tasks.contains_key(&t.id)),
-        "inconsistent saved task list"
-    );
-    for (id, record) in &mut r.tasks {
-        let receipt = path
-            .parent()
-            .unwrap()
-            .join("tasks")
-            .join(format!("{id}.json"));
-        if receipt.try_exists()? {
-            *record = serde_json::from_slice(&fs::read(receipt)?)?;
-        }
-
-        if record.status.complete() {
-            let ev = record.evidence.as_ref().context("missing evidence")?;
-            ensure!(
-                digest(&candidate_bytes(path.parent().unwrap(), &ev.candidate)?) == ev.sha256,
-                "saved candidate changed for {id}"
-            );
-        }
-    }
-    Ok(r)
-}
-
-fn candidate_bytes(run: &Path, file: &Path) -> Result<Vec<u8>> {
-    let path = worktrees::RelPath::new(file.to_str().context("invalid candidate path")?)?;
-    Ok(worktrees::read_beneath(
-        run,
-        &path,
-        harness::proof_files::MAX_FILE,
-    )?)
 }
 
 pub async fn run(mut args: Swarm, stop: CancellationToken) -> Result<()> {
@@ -256,8 +117,7 @@ pub async fn run(mut args: Swarm, stop: CancellationToken) -> Result<()> {
         .context("another coordinator owns this run")?;
     let path = args.run.join("report.json");
     let mut report = snapshot(&path, &plan, hash)?;
-    let seeds =
-        audit::speculation::load_seeds(&args.conditional, &args.run, &report.plan_sha256, &plan)?;
+    let seeds = conditional::load_seeds(&args.conditional, &args.run, &report.plan_sha256, &plan)?;
     let board = harness::coordination::Board::open(
         &args.run,
         &report.plan_sha256,
@@ -335,7 +195,7 @@ pub async fn run(mut args: Swarm, stop: CancellationToken) -> Result<()> {
                 let seed = retry_candidate(&args.run, &report.tasks[&task.id])?
                     .or_else(|| seeds.get(&task.id).cloned());
                 let seed_as_text =
-                    seed.is_some() && review::failed_to_start(&args.run, &report.tasks[&task.id])?;
+                    seed.is_some() && failed_to_start(&args.run, &report.tasks[&task.id])?;
                 let relative = attempt.strip_prefix(&args.run)?.to_owned();
                 let agent = board.activate(
                     &task.id,
@@ -469,21 +329,6 @@ pub async fn run(mut args: Swarm, stop: CancellationToken) -> Result<()> {
     Ok(())
 }
 
-fn statement_context(task: &Task, plan: &Plan) -> String {
-    plan.tasks
-        .iter()
-        .filter(|p| task.statements.contains(&p.id))
-        .map(|p| {
-            format!(
-                "{} (operator statement)\n{}\n{}\n",
-                p.id,
-                p.statement,
-                p.contract.as_ref().expect("validated statement").text
-            )
-        })
-        .collect()
-}
-
 fn catalog(task: &Task, plan: &Plan, report: &Report) -> String {
     plan.tasks
         .iter()
@@ -502,79 +347,6 @@ fn catalog(task: &Task, plan: &Plan, report: &Report) -> String {
             )
         })
         .collect()
-}
-
-struct Module {
-    id: String,
-    reference: String,
-    evidence: Evidence,
-}
-
-// A verified parent can itself import earlier results. Materialize the full closure.
-// Only operator contracts appear under Reference. Generated Lean stays under Accepted.
-fn imported_modules(task: &Task, plan: &Plan, report: &Report) -> Result<Vec<Module>> {
-    let mut modules = Vec::new();
-    let mut pending = task.imports.clone();
-    let mut seen = BTreeSet::new();
-    while let Some(id) = pending.pop() {
-        if !seen.insert(id.clone()) {
-            continue;
-        }
-        let parent = plan
-            .tasks
-            .iter()
-            .find(|t| t.id == id)
-            .context("missing import")?;
-        let record = &report.tasks[&id];
-        ensure!(
-            record.status == Status::Verified,
-            "import {id} lacks a verified candidate"
-        );
-        let code = &parent
-            .contract
-            .as_ref()
-            .context("import lacks a contract")?
-            .text;
-        let reference = format!("{}{}", import_header("Reference", &parent.imports), code);
-        modules.push(Module {
-            id,
-            reference,
-            evidence: record
-                .evidence
-                .as_ref()
-                .context("missing import evidence")?
-                .clone(),
-        });
-        pending.extend(parent.imports.iter().cloned());
-    }
-    Ok(modules)
-}
-
-fn import_header(tree: &str, ids: &[String]) -> String {
-    ids.iter()
-        .map(|id| format!("import Proofs.{tree}.«{id}»\n"))
-        .collect()
-}
-
-// Swarm workers have exactly one pool and one lead. A hard interruption may
-// precede pool allocation or candidate capture; fall back to the prior seed.
-fn retry_candidate(root: &Path, record: &Record) -> Result<Option<PathBuf>> {
-    if let Some(previous) = &record.attempt {
-        let store = root.join(previous).join("store");
-        if store.try_exists()? {
-            for entry in fs::read_dir(store)? {
-                let pool = entry?;
-                if !pool.file_name().to_string_lossy().starts_with("pool-") {
-                    continue;
-                }
-                let file = pool.path().join("attempts/attempt-000001/candidate.lean");
-                if file.try_exists()? {
-                    return Ok(Some(file.strip_prefix(root)?.to_owned()));
-                }
-            }
-        }
-    }
-    Ok(record.seed.clone())
 }
 
 struct Job {
