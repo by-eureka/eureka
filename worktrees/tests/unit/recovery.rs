@@ -457,3 +457,186 @@ fn invalid_proof_modules_leave_no_result_slots_and_a_new_target_can_still_win() 
     );
     assert!(!f.source.join("Proofs/Main.lean").exists());
 }
+
+#[test]
+fn invalid_pool_locations_and_policy_ids_do_not_allocate_a_run() {
+    struct Policy(String);
+    impl Verifier for Policy {
+        fn policy_id(&self) -> &str {
+            &self.0
+        }
+        fn verify(&self, _: &Verification<'_>) -> Result<String, VerifyError> {
+            Ok("accepted".into())
+        }
+    }
+
+    let fixture = Fixture::new();
+    let nested = fixture.source.join("runs");
+    fs::create_dir(&nested).unwrap();
+    let error = Pool::create(
+        &fixture.source,
+        &nested,
+        Options::default(),
+        Arc::new(Accept),
+    )
+    .err()
+    .unwrap();
+    assert_eq!(
+        error.to_string(),
+        "invalid configuration: store must be outside the template"
+    );
+    assert_eq!(fs::read_dir(&nested).unwrap().count(), 0);
+
+    let max = MAX_REPORT / 4;
+    for invalid in [String::new(), "x".repeat(max + 1)] {
+        let error = Pool::create(
+            &fixture.source,
+            &fixture.store,
+            Options::default(),
+            Arc::new(Policy(invalid)),
+        )
+        .err()
+        .unwrap();
+        assert_eq!(
+            error.to_string(),
+            "invalid configuration: policy ID is empty or too long"
+        );
+        assert_eq!(fs::read_dir(&fixture.store).unwrap().count(), 0);
+    }
+    let policy = Arc::new(Policy("x".repeat(max)));
+    let pool = Pool::create(
+        &fixture.source,
+        &fixture.store,
+        Options::default(),
+        policy.clone(),
+    )
+    .unwrap();
+    let reopened = Pool::open(pool.store(), Options::default(), policy).unwrap();
+    assert!(task(&reopened).winner().unwrap().is_none());
+}
+
+#[test]
+fn capturing_a_nested_project_counts_directories_and_excludes_build_outputs() {
+    let f = Fixture::new();
+    fs::create_dir_all(f.source.join("Proofs/Parts")).unwrap();
+    fs::write(f.source.join("Proofs/Parts/Lemma.lean"), b"proof").unwrap();
+    fs::create_dir_all(f.source.join("Proofs/.lake/build/deeper")).unwrap();
+    fs::write(f.source.join("Proofs/.lake/build/deeper/cache"), b"ignored").unwrap();
+    let dest = f._dir.path.join("copy");
+    let mut options = Options {
+        max_entries: 4,
+        max_depth: 1,
+        ..Options::default()
+    };
+    let error = copy_template(&f.source, &dest, &options).unwrap_err();
+    assert_eq!(error.to_string(), "capture limit exceeded: directory depth");
+    assert!(!dest.exists());
+    options.max_depth = 2;
+    options.max_entries = 3;
+    let error = copy_template(&f.source, &dest, &options).unwrap_err();
+    assert_eq!(error.to_string(), "capture limit exceeded: entry count");
+    assert!(!dest.exists());
+    options.max_entries = 4;
+    copy_template(&f.source, &dest, &options).unwrap();
+    assert_eq!(
+        fs::read(dest.join("Proofs/Parts/Lemma.lean")).unwrap(),
+        b"proof"
+    );
+    assert_eq!(fs::read(dest.join("Solution.lean")).unwrap(), b"original");
+    assert!(!dest.join("Proofs/.lake").exists());
+}
+
+#[test]
+fn a_verifier_that_rewrites_lean_source_leaves_the_frozen_submission_retryable() {
+    use std::sync::atomic::AtomicBool;
+    struct Formatter(AtomicBool);
+    impl Verifier for Formatter {
+        fn policy_id(&self) -> &str {
+            "formatting-check-v1"
+        }
+        fn verify(&self, input: &Verification<'_>) -> Result<String, VerifyError> {
+            if self.0.swap(false, Ordering::SeqCst) {
+                fs::write(
+                    input.root().join(input.target().as_path()),
+                    b"formatted proof",
+                )?;
+            }
+            Ok("check passed".into())
+        }
+    }
+
+    let f = Fixture::new();
+    let pool = Pool::create(
+        &f.source,
+        &f.store,
+        Options::default(),
+        Arc::new(Formatter(AtomicBool::new(true))),
+    )
+    .unwrap();
+    let task = task(&pool);
+    let mut attempt = task.attempt("formatter").unwrap();
+    attempt.write(b"original proof").unwrap();
+    let frozen = attempt.freeze().unwrap();
+    let error = frozen.clone().verify().err().unwrap();
+    assert!(matches!(error, Error::VerificationInputsChanged));
+    assert_eq!(
+        error.to_string(),
+        "verifier changed protected source inputs"
+    );
+    assert!(task.winner().unwrap().is_none());
+    assert_eq!(
+        fs::read_dir(pool.store().join("scratch")).unwrap().count(),
+        0
+    );
+    let outcome = task.publish(frozen.verify().unwrap()).unwrap();
+    assert_eq!(
+        fs::read(outcome.published().file()).unwrap(),
+        b"original proof"
+    );
+}
+
+#[test]
+fn reopened_controllers_recover_the_winner_only_after_its_report_is_restored() {
+    let f = Fixture::new();
+    let pool = f.pool();
+    let original = task(&pool);
+    let reopened = Pool::open(pool.store(), Options::default(), Arc::new(Accept)).unwrap();
+    let other = task(&reopened);
+
+    let mixed_up = other
+        .publish(verified(&original, b"unpublished"))
+        .unwrap_err();
+    assert!(matches!(mixed_up, Error::WrongTask));
+    assert_eq!(
+        mixed_up.to_string(),
+        "verified candidate belongs to a different pool or target"
+    );
+    assert!(other.winner().unwrap().is_none());
+
+    let result = original
+        .publish(verified(&original, b"first proof"))
+        .unwrap();
+    let published = result.published();
+    let report = published.dir.join("report");
+    fs::remove_file(&report).unwrap();
+    let missing = published.report().unwrap_err();
+    assert!(matches!(&missing, Error::Io(e) if e.kind() == io::ErrorKind::NotFound));
+    assert!(
+        missing
+            .to_string()
+            .starts_with("filesystem operation failed: ")
+    );
+    assert!(matches!(other.winner(), Err(Error::CorruptStore(path)) if path == published.dir));
+
+    fs::create_dir(&report).unwrap();
+    assert!(
+        matches!(published.report(), Err(Error::UnsupportedEntry(path)) if path == Path::new("report"))
+    );
+    assert!(matches!(other.winner(), Err(Error::CorruptStore(path)) if path == published.dir));
+    fs::remove_dir(&report).unwrap();
+    fs::write(report, "accepted").unwrap();
+    let retry = other.publish(verified(&other, b"later proof")).unwrap();
+    assert!(matches!(retry, PublishOutcome::AlreadyWon(_)));
+    assert_eq!(retry.published().report().unwrap(), "accepted");
+    assert_eq!(fs::read(retry.published().file()).unwrap(), b"first proof");
+}
