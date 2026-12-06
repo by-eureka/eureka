@@ -947,7 +947,7 @@ exec "$REAL_DOCKER" "$@"
         self.server.respond = respond
         self.args[self.args.index('--image') + 1] = os.environ['HARNESS_RETRIEVAL_IMAGE']
         result = self.run_harness('--network', os.getenv('HARNESS_RETRIEVAL_NETWORK', 'eureka-dev-agents'),
-                                  '--mcp', str(ROOT/'tools/retrieval/mcp.json'))
+                                  '--mcp', str(ROOT/'tools/retrieval/mcp.json'), timeout=420)
         self.assertEqual(result.returncode, 2, result.stderr)
         self.assertEqual(len(observed), 4, result.stderr)
         self.assertIn('Nat.add_comm', observed[0])

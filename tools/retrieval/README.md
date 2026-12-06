@@ -68,3 +68,5 @@ HARNESS_RETRIEVAL_IMAGE=eureka-agent:dev python3 harness/tests/lifecycle.py Life
 It uses scripted model responses and only the local searches, so it costs nothing.
 
 Upstream code and provider attribution are in [NOTICE](NOTICE).
+
+[Prepared Mathlib CI](../../.github/workflows/retrieval-lifecycle.yml) runs the same case on changes to the harness or retrieval service. It checks the published image's Mathlib revision, builds the index, and runs both searches from the sandbox.
