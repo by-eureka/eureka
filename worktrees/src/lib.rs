@@ -681,7 +681,8 @@ impl Task {
     }
 
     /// Lookup is safe during publication. An incomplete restored result returns
-    /// CorruptStore; restore the missing files before retrying publication.
+    /// CorruptStore. Restore the proof files and their original project dependencies
+    /// before retrying publication.
     pub fn winner(&self) -> Result<Option<Published>, Error> {
         let dir = self.result_dir.join("winner");
         match fs::symlink_metadata(&dir) {
@@ -725,6 +726,27 @@ impl Task {
         for target in self.targets() {
             let (parent, name) = parent_beneath(&project, target)?;
             if !parent.symlink_metadata(name)?.is_file() {
+                return Err(Error::CorruptStore(dir.clone()));
+            }
+        }
+        // The proof modules were edited by the agent. The rest of the published
+        // project must still match the pool's baseline, including empty directories.
+        for (path, baseline) in &self.pool.0.snapshot.0 {
+            if path == &self.target || self.pool.0.options.additional_targets.contains(path) {
+                continue;
+            }
+            let (parent, name) = parent_beneath(&project, path)?;
+            let metadata = parent.symlink_metadata(&name)?;
+            let matches = match baseline {
+                Entry::Directory => metadata.is_dir(),
+                Entry::File { bytes, executable } => {
+                    metadata.is_file()
+                        && metadata.permissions().mode() & 0o111 == *executable
+                        && read_regular(&parent, &name, bytes.len() as u64)?.as_slice()
+                            == bytes.as_ref()
+                }
+            };
+            if !matches {
                 return Err(Error::CorruptStore(dir.clone()));
             }
         }

@@ -842,10 +842,13 @@ exec "$REAL_DOCKER" "$@"
         config['theorem_names'] = ['first', 'second']
         (template / 'config.json').write_text(json.dumps(config))
         first, second = 'theorem first : True := by sorry', 'theorem second : True := by sorry'
-        (template / helper).write_text(first + '\n')
+        support = 'Proofs/Support.lean'
+        (template / support).write_text('theorem EurekaSupport.witness : True := trivial\n')
+        header = 'import Proofs.Support\n'
+        (template / helper).write_text(header + first + '\n')
         (template / primary).write_text('import Proofs.Helper\n' + second + '\n')
         (template / 'Proofs/Challenge.lean').write_text(first + '\n' + second + '\n')
-        solved_first, solved_second = first.replace('sorry', 'trivial'), second.replace('sorry', 'exact first')
+        solved_first, solved_second = first.replace('sorry', 'exact EurekaSupport.witness'), second.replace('sorry', 'exact first')
         def batch(last):
             return (f'*** Begin Patch\n*** Update File: {helper}\n@@\n-{first}\n+{solved_first}\n'
                     f'*** Update File: {last}\n@@\n-{second}\n+{solved_second}\n*** End Patch')
@@ -860,7 +863,7 @@ exec "$REAL_DOCKER" "$@"
                     return [call('read_file', {'path': helper}), call('read_file', {'path': primary})]
                 self.assertIn(solved_first, outputs[-2])
                 self.assertIn(solved_second, outputs[-1])
-                return [call('write_file', {'path': helper, 'content': solved_first + ' -- child only\n'}),
+                return [call('write_file', {'path': helper, 'content': header + solved_first + ' -- child only\n'}),
                         call('finish', {'note': 'checked both sources'})]
             lead_turn += 1
             if lead_turn == 1:
@@ -889,8 +892,12 @@ exec "$REAL_DOCKER" "$@"
         self.assert_attempt_contract(child)
         self.assertEqual(lead['status'], 'verified')
         self.assertEqual(child['status'], 'finished')
-        self.assertEqual((Path(lead['candidate']) / helper).read_text(), solved_first + '\n')
+        self.assertEqual((Path(lead['candidate']) / helper).read_text(), header + solved_first + '\n')
         self.assertIn('child only', (Path(child['candidate']) / helper).read_text())
+
+        winner, = store.glob('pool-*/results/**/winner/project')
+        for path in [support, 'lakefile.toml', 'lean-toolchain', 'proof-files.json', 'Proofs/Challenge.lean']:
+            self.assertEqual((winner / path).read_bytes(), (template / path).read_bytes(), path)
 
     def test_truncated_submission_and_stream_context_limit_recover_to_a_verified_proof(self):
         requests = []

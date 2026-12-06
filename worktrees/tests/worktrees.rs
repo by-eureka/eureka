@@ -590,6 +590,9 @@ fn restarted_controller_requires_the_complete_published_result() {
     let extra = RelPath::new("Proofs/Aux.lean").unwrap();
     fs::create_dir(f.source.join("Proofs")).unwrap();
     fs::write(f.source.join(extra.as_path()), b"lemma").unwrap();
+    fs::create_dir(f.source.join("Support")).unwrap();
+    fs::write(f.source.join("Support/Base.lean"), "def base := 2").unwrap();
+    fs::create_dir(f.source.join("Generated")).unwrap();
     let options = Options {
         additional_targets: [extra.clone()].into(),
         ..Options::default()
@@ -606,6 +609,9 @@ fn restarted_controller_requires_the_complete_published_result() {
     let dir = result.root().parent().unwrap().to_owned();
     let saved = f.dir.join("saved");
     for member in [
+        "project/Support/Base.lean",
+        "project/Generated",
+        "project/lakefile.toml",
         "project/Proofs/Aux.lean",
         "project/Solution.lean",
         "report",
