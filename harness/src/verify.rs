@@ -13,6 +13,7 @@ use worktrees::{Pool, Verification, Verifier, VerifyError};
 
 pub struct LeanVerifier {
     lake: PathBuf,
+    systemd_run: PathBuf,
     policy: String,
     solution_module: String,
     challenge_module: String,
@@ -160,6 +161,10 @@ impl LeanVerifier {
     }
 
     pub fn from_template(template: &Path) -> anyhow::Result<Self> {
+        Self::from_template_with_elan(template, Path::new("elan"))
+    }
+
+    fn from_template_with_elan(template: &Path, elan: &Path) -> anyhow::Result<Self> {
         let toolchain = std::fs::read_to_string(template.join("lean-toolchain"))?;
         let toolchain = toolchain.trim();
         anyhow::ensure!(!toolchain.is_empty(), "empty lean-toolchain");
@@ -170,7 +175,7 @@ impl LeanVerifier {
             "missing lake-manifest.json; prepare the trusted template first"
         );
         // Resolve once: verification must not follow a changed default toolchain.
-        let resolved = Command::new("elan")
+        let resolved = Command::new(elan)
             .args(["which", "lake"])
             .env("ELAN_TOOLCHAIN", toolchain)
             .current_dir(template)
@@ -239,6 +244,7 @@ impl LeanVerifier {
         reference_names.extend(parsed.permitted_axioms);
         Ok(Self {
             lake,
+            systemd_run: "systemd-run".into(),
             policy,
             solution_module: parsed.solution_module,
             challenge_module: parsed.challenge_module,
@@ -266,7 +272,7 @@ impl LeanVerifier {
             .write(true)
             .open(pool.store().join("challenge.lock"))?;
         lock.lock()?;
-        if cached.is_file() {
+        if cached.metadata().is_ok_and(|m| m.is_file() && m.len() > 0) {
             return Ok(cached);
         }
         // Publish only complete exports. All leads and verification retries for
@@ -283,7 +289,7 @@ impl LeanVerifier {
         let export = dir.join("challenge.ndjson");
         let bin = self.lake.parent().expect("validated Lean binary directory");
         let sdk = bin.parent().expect("Lean SDK root");
-        let mut command = Command::new("systemd-run");
+        let mut command = Command::new(&self.systemd_run);
         command
             .args([
                 "--user",
@@ -369,7 +375,14 @@ impl LeanVerifier {
                 String::from_utf8_lossy(&output.stderr)
             )));
         }
-        std::fs::File::open(&export)?.sync_all()?;
+        let file = std::fs::File::open(&export)?;
+        if file.metadata()?.len() == 0 {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "empty trusted challenge export",
+            ));
+        }
+        file.sync_all()?;
         std::fs::rename(export, &cached)?;
         std::fs::File::open(pool.store())?.sync_all()?;
         Ok(cached)
@@ -383,7 +396,7 @@ impl Verifier for LeanVerifier {
 
     fn verify(&self, input: &Verification<'_>) -> Result<String, VerifyError> {
         let path = std::env::var("PATH").unwrap_or_default();
-        let mut command = Command::new("systemd-run");
+        let mut command = Command::new(&self.systemd_run);
         command
             .args(["--user", "--wait", "--pipe", "--quiet", "--collect"])
             .arg(format!(
@@ -487,6 +500,10 @@ fn tail(text: &str, max: usize) -> String {
     let start = text.ceil_char_boundary(text.len() - max);
     text[start..].trim().to_owned()
 }
+
+#[cfg(test)]
+#[path = "../tests/unit/verifier_templates.rs"]
+mod template_tests;
 
 #[cfg(test)]
 mod tests {
