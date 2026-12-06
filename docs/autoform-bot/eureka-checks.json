@@ -293,5 +293,85 @@
     "recheck_proof": [],
     "reread_statement": []
   },
-  "mathlib_review_provenance": "An older card used Mathlib's notation ℕ. The trusted formatter printed Nat, which changed the blind packet and reopened the source judgment."
+  "mathlib_review_provenance": "An older card used Mathlib's notation ℕ. The trusted formatter printed Nat, which changed the blind packet and reopened the source judgment.",
+  "integrated_tableaux": {
+    "kernel": "kernel trust clean (84 root-package declaration(s) audited)",
+    "targets": {
+      "rk-1fe": [
+        "Method1fe.shape",
+        "Method1fe.primary",
+        "Method1fe.fsal"
+      ],
+      "rk-2a": [
+        "Method2a.shape",
+        "Method2a.primary",
+        "Method2a.embedded",
+        "Method2a.fsal"
+      ],
+      "rk-2b": [
+        "Method2b.shape",
+        "Method2b.primary",
+        "Method2b.fsal"
+      ],
+      "rk-3": [
+        "Method3.shape",
+        "Method3.primary",
+        "Method3.fsal"
+      ],
+      "rk-3bs": [
+        "Method3bs.shape",
+        "Method3bs.primary",
+        "Method3bs.embedded",
+        "Method3bs.fsal"
+      ],
+      "rk-4": [
+        "Method4.shape",
+        "Method4.primary",
+        "Method4.fsal"
+      ],
+      "rk-5bs": [
+        "Method5bs.shape",
+        "Method5bs.primary",
+        "Method5bs.embedded",
+        "Method5bs.fsal"
+      ],
+      "rk-5dp": [
+        "Method5dp.shape",
+        "Method5dp.primary",
+        "Method5dp.embedded",
+        "Method5dp.fsal"
+      ],
+      "rk-5f": [
+        "Method5f.shape",
+        "Method5f.primary",
+        "Method5f.embedded",
+        "Method5f.fsal"
+      ],
+      "rk-6vr": [
+        "Method6vr.shape",
+        "Method6vr.primary",
+        "Method6vr.embedded",
+        "Method6vr.fsal"
+      ],
+      "rk-7vr": [
+        "Method7vr.shape",
+        "Method7vr.primary",
+        "Method7vr.embedded",
+        "Method7vr.fsal"
+      ],
+      "rk-8vr": [
+        "Method8vr.shape",
+        "Method8vr.primary",
+        "Method8vr.embedded",
+        "Method8vr.fsal"
+      ],
+      "rk-algebra": [
+        "RK.constantIncrement"
+      ]
+    },
+    "artifact_sha256": "525e0eaf2198ed156734e39bb14fb64e44a3e6679f127114c32e4d769c9e05a8",
+    "all_claims_faithful": false,
+    "contract_modules": 13,
+    "contract_theorems": 45
+  }
 }
