@@ -186,12 +186,14 @@ def read_startup_probe(state, argv, timeout):
     # These reads run after staging and use the pinned SSH host key on every connection.
     command = ssh(state, ["exec", *argv])
     deadline = time.monotonic() + timeout
-    for attempt in range(3):
+    attempt = 0
+    while True:
         result = subprocess.run(command, capture_output=True, timeout=seconds_left(deadline))
         if result.returncode != 255 or attempt == 2:
             result.check_returncode()
             return result.stdout
         backoff(deadline, 2 ** attempt)
+        attempt += 1
 
 
 def delete(state):

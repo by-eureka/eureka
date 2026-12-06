@@ -15,6 +15,7 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
+import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 ANSWER = re.compile(r'^(?:noncomputable )?abbrev (\w+)\s*:.*:=\s*sorry\s*$')
@@ -52,12 +53,22 @@ def proof_input(source, name):
 def prepare(reference, output):
     if output.exists():
         raise ValueError(f'{output} already exists; use a new directory')
+    output.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=output.parent) as tmp:
+        batch = Path(tmp) / 'batch'
+        records = write_batch(reference, batch, output)
+        batch.rename(output)
+    return records
+
+
+def write_batch(reference, output, destination):
     revision = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=reference,
                                        text=True).strip()
     inputs = []
     for path in sorted((reference / 'lean4/src').glob('putnam_*.lean')):
-        raw = path.read_text()
-        text, answers = proof_input(raw, path.stem)
+        raw = path.read_bytes()
+        source = raw.decode('utf-8').replace('\r\n', '\n').replace('\r', '\n')
+        text, answers = proof_input(source, path.stem)
         if not text.startswith('import Mathlib\n'):
             raise ValueError(f'{path.stem}: unexpected import header')
         # Keep the prepared runtime's Lake configuration identical. This local
@@ -95,10 +106,10 @@ def prepare(reference, output):
         records.append({'key': key, 'question_id': number, 'theorem_name': key,
             'variant': 'with_answer', 'source_revision': revision,
             'source_path': str(path.relative_to(reference)),
-            'source_sha256': hashlib.sha256(raw.encode()).hexdigest(),
+            'source_sha256': hashlib.sha256(raw).hexdigest(),
             'input_sha256': hashlib.sha256(text.encode()).hexdigest(),
-            'official_answers': answers, 'template': str(template),
-            'prompt_file': str(prompt_file), 'run': str(output / 'problems' / key)})
+            'official_answers': answers, 'template': str(destination / 'templates' / key),
+            'prompt_file': str(destination / 'prompts' / prompt_file.name), 'run': str(destination / 'problems' / key)})
     (output / 'problems.json').write_text(json.dumps(records, indent=2) + '\n')
     shutil.copy2(reference / 'lean4/LICENSE', output / 'LICENSE')
     return records
