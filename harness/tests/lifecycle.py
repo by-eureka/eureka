@@ -224,6 +224,23 @@ class Lifecycle(unittest.TestCase):
                     else:
                         self.assertIn('theorem drafted', source)
 
+    def test_unfinished_refutation_keeps_the_receipt_and_releases_its_temporary_template(self):
+        scratch = self.dir / 'cli-tmp'
+        scratch.mkdir()
+        self.args[self.args.index('--template') + 1] = str(ROOT / 'examples/core')
+        self.server.respond = lambda _: [message('I have no counterexample.')]
+        result = self.run_harness('--workflow', 'disprove', '--refute', 'add_comm_nat',
+                                  env_overrides={'TMPDIR': str(scratch)})
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertNotIn('VERIFIED ', result.stdout)
+        self.assertNotIn('REPORT ', result.stdout)
+        receipt, = self.records()
+        self.assertEqual(receipt['workflow'], 'disprove')
+        self.assertFalse(receipt['submitted'])
+        self.assertIn('theorem EurekaRefutation.refutation', Path(receipt['candidate']).read_text())
+        self.assert_attempt_contract(receipt)
+        self.assertEqual(list(scratch.glob('*/project/config.json')), [])
+
     def test_review_detects_source_changes_before_reporting(self):
         self.args[self.args.index('--template') + 1] = str(ROOT/'examples/core')
 
