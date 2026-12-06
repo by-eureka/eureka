@@ -3,7 +3,7 @@ use anyhow::{Context, Result, ensure};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 use tokio::process::Command;
 
 #[derive(Clone, Debug)]
@@ -43,7 +43,13 @@ impl TapisSpec {
             "Tapis pod startup: {}",
             String::from_utf8_lossy(&output.stderr)
         );
-        Ok((String::from_utf8(output.stdout)?.trim().to_owned(), pod))
+        let name = String::from_utf8(output.stdout)?;
+        let name = name.trim();
+        ensure!(
+            !name.is_empty(),
+            "Tapis startup returned an empty pod identifier"
+        );
+        Ok((name.to_owned(), pod))
     }
 
     pub async fn prune(&self) -> Result<()> {
@@ -104,31 +110,21 @@ impl TapisPod {
         let mut command = self.action(if input.is_some() { "write" } else { "read" });
         let mut child = command.arg(path).stdin(Stdio::piped()).spawn()?;
         let mut stdin = child.stdin.take().unwrap();
-        let mut stdout = child.stdout.take().unwrap().take(limit + 1);
-        let mut stderr = child.stderr.take().unwrap().take(16 * 1024);
+        let stdout = child.stdout.take().unwrap();
+        let stderr = child.stderr.take().unwrap();
         tokio::time::timeout(Duration::from_secs(60), async {
             let send = async {
                 if let Some(bytes) = input {
                     stdin.write_all(bytes).await?;
                 }
                 drop(stdin);
-                Ok::<(), std::io::Error>(())
+                Ok::<(), anyhow::Error>(())
             };
-            let mut bytes = Vec::new();
-            let mut detail = Vec::new();
-            tokio::try_join!(
+            let (_, bytes, detail) = tokio::try_join!(
                 send,
-                async { stdout.read_to_end(&mut bytes).await.map(|_| ()) },
-                async { stderr.read_to_end(&mut detail).await.map(|_| ()) }
+                read_limited(stdout, limit, "remote file exceeds size limit"),
+                read_limited(stderr, 16 * 1024 - 1, "remote error output exceeds limit"),
             )?;
-            ensure!(
-                bytes.len() as u64 <= limit,
-                "remote file exceeds size limit"
-            );
-            ensure!(
-                detail.len() < 16 * 1024,
-                "remote error output exceeds limit"
-            );
             ensure!(
                 child.wait().await?.success(),
                 "Tapis file operation failed: {}",
@@ -140,3 +136,22 @@ impl TapisPod {
         .context("Tapis file operation timed out")?
     }
 }
+
+// Report a full stream before its producer can block waiting for the other pipe.
+async fn read_limited(
+    stream: impl AsyncRead + Unpin,
+    limit: u64,
+    message: &str,
+) -> Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    stream
+        .take(limit.saturating_add(1))
+        .read_to_end(&mut bytes)
+        .await?;
+    ensure!(bytes.len() as u64 <= limit, "{message}");
+    Ok(bytes)
+}
+
+#[cfg(test)]
+#[path = "../tests/unit/tapis.rs"]
+mod tests;
