@@ -88,7 +88,9 @@ cargo llvm-cov --locked --manifest-path harness/Cargo.toml --lib --bins
 cargo llvm-cov --locked --manifest-path worktrees/Cargo.toml --lib
 ```
 
-The lifecycle suite uses scripted HTTP responses with real Docker, Beam and verification. The optional retrieval case runs only when `HARNESS_RETRIEVAL_IMAGE` is set and its service is running. To test a host native Beam installation, set `HARNESS_BEAM_MCP` to its executable and `HARNESS_PACKAGES` to matching dependencies, then run `cargo test --locked --manifest-path harness/Cargo.toml --test beam_surface -- --ignored --nocapture`. Its `lean-toolchain` selector must resolve to that installation through elan.
+On Linux, install `coverage==7.13.4` in your test virtual environment and run `bash harness/tests/python-coverage.sh /tmp/eureka-helper-coverage` with the environment active. The `harness-python-coverage` CI artifact contains `unit.json` for isolated tests and `regression.json` for the full helper suite. Both reports count every tracked Python program in `scripts/` and `harness/` outside the tests. Retrieval has its own report.
+
+The lifecycle suite uses scripted HTTP responses with real Docker, Beam and verification. The prepared Mathlib CI job also runs the model smoke CLI and checks the saved proof for each example. The optional retrieval case runs only when `HARNESS_RETRIEVAL_IMAGE` is set and its service is running. To test a host native Beam installation, set `HARNESS_BEAM_MCP` to its executable and `HARNESS_PACKAGES` to matching dependencies, then run `cargo test --locked --manifest-path harness/Cargo.toml --test beam_surface -- --ignored --nocapture`. Its `lean-toolchain` selector must resolve to that installation through elan.
 
 For a bounded real-model check, set `DEEPSEEK_API_KEY` in the environment and run:
 

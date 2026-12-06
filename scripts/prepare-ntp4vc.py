@@ -49,7 +49,8 @@ def inventory(reference):
             visit(imported)
 
     for number, path in enumerate(paths, 1):
-        source = (reference / path).read_text()
+        raw = (reference / path).read_bytes()
+        source = raw.decode('utf-8')
         namespaces = re.findall(r'^namespace\s+(\S+)', source, re.M)
         names = re.findall(r'^theorem\s+([^\s(:]+)', source, re.M)
         if len(namespaces) != 1 or len(names) != 1 or len(re.findall(r'\bsorry\b', source)) != 1:
@@ -60,7 +61,7 @@ def inventory(reference):
                         'source_path': path, 'source_revision': revision,
                         'category': path.split('/')[2],
                         'theorem_name': namespaces[0] + '.' + names[0],
-                        'input_sha256': hashlib.sha256(source.encode()).hexdigest()})
+                        'input_sha256': hashlib.sha256(raw).hexdigest()})
     return records, support
 
 
@@ -100,8 +101,17 @@ def support_image(reference, output):
 
 def templates(reference, output, policies):
     records, _ = inventory(reference)
-    allowed = {row['module'].rsplit('.', 1)[-1]: row['permitted_axioms']
-               for row in map(json.loads, policies.read_text().splitlines())}
+    allowed = {}
+    for row in map(json.loads, policies.read_text().splitlines()):
+        key = row['module'].rsplit('.', 1)[-1]
+        axioms = row['permitted_axioms']
+        if key in allowed:
+            raise ValueError(f'{key}: duplicate compiled axiom policy')
+        if not isinstance(axioms, list) or not all(isinstance(name, str) for name in axioms):
+            raise ValueError(f'{key}: expected a list of axiom names')
+        if 'sorryAx' in axioms or any('_native.' in name for name in axioms):
+            raise ValueError(f'{key}: an admission/native assertion is not a benchmark axiom')
+        allowed[key] = axioms
     if set(allowed) != {r['key'] for r in records}:
         raise ValueError('A compiled axiom policy is required for every original input')
     if (output / 'templates').exists():
@@ -110,8 +120,6 @@ def templates(reference, output, policies):
     for record in records:
         key = record['key']
         axioms = allowed[key]
-        if 'sorryAx' in axioms or any('_native.' in name for name in axioms):
-            raise ValueError(f'{key}: an admission/native assertion is not a benchmark axiom')
         template = output / 'templates' / key
         (template / 'Proofs').mkdir(parents=True)
         for name in ('lakefile.toml', 'lake-manifest.json', 'lean-toolchain'):

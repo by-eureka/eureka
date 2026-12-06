@@ -17,7 +17,25 @@ jobs:
       - run: cargo fmt --manifest-path worktrees/Cargo.toml --check
       - run: cargo test --locked --manifest-path harness/Cargo.toml --lib --bin harness --test responses --test cli_exit
       - run: cargo test --locked --manifest-path worktrees/Cargo.toml
-      - run: python3 -m unittest discover -s harness/tests -p 'test_*.py'
+  python-coverage:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          persist-credentials: false
+      - name: Measure isolated units and the full Linux helper suite
+        run: |
+          python3 -m venv "$RUNNER_TEMP/python-helpers"
+          export PYTHON="$RUNNER_TEMP/python-helpers/bin/python"
+          "$PYTHON" -m pip install coverage==7.13.4
+          bash harness/tests/python-coverage.sh "$RUNNER_TEMP/helper-reports"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: ${{ !cancelled() }}
+        with:
+          name: harness-python-coverage
+          path: ${{ runner.temp }}/helper-reports/*.json
+          if-no-files-found: error
   retrieval:
     name: Retrieval search and MCP contract
     runs-on: ubuntu-24.04
@@ -222,14 +240,15 @@ jobs:
           PACKAGES="$check_dir/packages" scripts/reverify.sh examples/core examples/solutions/core.lean "$check_dir/result"
   checks:
     if: always()
-    needs: [regression, native-beam, nix, rust-unit-coverage, retrieval]
+    needs: [regression, native-beam, nix, rust-unit-coverage, retrieval, python-coverage]
     runs-on: ubuntu-24.04
     steps:
       - name: Require every test job to pass
         env:
           UNIT_COVERAGE: ${{ needs.rust-unit-coverage.result }}
           RETRIEVAL: ${{ needs.retrieval.result }}
+          PYTHON_COVERAGE: ${{ needs.python-coverage.result }}
           REGRESSION: ${{ needs.regression.result }}
           NIX: ${{ needs.nix.result }}
           NATIVE_BEAM: ${{ needs.native-beam.result }}
-        run: test "$UNIT_COVERAGE" = success && test "$RETRIEVAL" = success && test "$REGRESSION" = success && test "$NATIVE_BEAM" = success && test "$NIX" = success
+        run: test "$PYTHON_COVERAGE" = success && test "$UNIT_COVERAGE" = success && test "$RETRIEVAL" = success && test "$REGRESSION" = success && test "$NATIVE_BEAM" = success && test "$NIX" = success

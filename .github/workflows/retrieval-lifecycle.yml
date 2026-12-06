@@ -6,6 +6,7 @@ on:
       - 'tools/retrieval/**'
       - 'scripts/setup-retrieval.sh'
       - 'scripts/env.sh'
+      - 'scripts/smoke-model.py'
       - 'harness/**'
       - 'lean-beam'
       - 'examples/simple/**'
@@ -64,7 +65,7 @@ jobs:
           container=$(docker create "$BEAM_IMAGE")
           trap 'docker rm "$container" >/dev/null' EXIT
           docker cp "$container:/opt/beam-project/.lake/packages/." "$HARNESS_PACKAGES/"
-          "$RUNNER_TEMP/lifecycle/bin/python" harness/tests/lifecycle.py -v Lifecycle.test_retrieval_in_sandbox
+          "$RUNNER_TEMP/lifecycle/bin/python" harness/tests/lifecycle.py -v Lifecycle.test_retrieval_in_sandbox Lifecycle.test_model_smoke_cli_verifies_both_examples
       - name: Show retrieval service logs on failure
         if: failure()
         run: docker compose -p "$RETRIEVAL_PROJECT" -f tools/retrieval/compose.yaml logs --no-color --tail 80

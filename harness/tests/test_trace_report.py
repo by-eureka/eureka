@@ -18,7 +18,7 @@ reporter = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(reporter)
 
 
-class TraceReaderTests(unittest.TestCase):
+class TraceFixture(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
@@ -28,6 +28,8 @@ class TraceReaderTests(unittest.TestCase):
     def event(self, kind, **fields):
         return json.dumps(dict(event=kind, attempt='attempt-000001', ts_ms=1000, **fields)) + '\n'
 
+
+class TraceReaderTests(TraceFixture):
     def test_partial_append_is_counted_once_when_complete(self):
         line = self.event('model', turn=1, usage={'input_tokens': 100, 'cached_input_tokens': 80})
         split = len(line) // 2
@@ -97,6 +99,8 @@ class TraceReaderTests(unittest.TestCase):
                          (100, 70, 10, 5))
         self.assertEqual(row['compactions'], 1)
 
+
+class TraceCliTests(TraceFixture):
     def test_json_works_without_site_packages_and_never_has_color(self):
         self.path.write_text(self.event('attempt_start'))
         result = subprocess.run([sys.executable, '-S', str(SCRIPT), str(self.path),
