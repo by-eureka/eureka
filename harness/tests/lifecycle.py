@@ -8,6 +8,9 @@ Build the harness and native runtime image, then from the repository root:
     export HARNESS_IMAGE=eureka-lean:dev
     python3 harness/tests/lifecycle.py -v
 
+Set HARNESS_CORE_ONLY=1 for a Lean-core image and an empty packages directory.
+The Mathlib import test requires prepared packages.
+
 test_retrieval_in_sandbox also needs HARNESS_RETRIEVAL_IMAGE and the retrieval service.
 """
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -22,6 +25,7 @@ import threading
 import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
+CORE_ONLY = os.getenv('HARNESS_CORE_ONLY') == '1'
 PROOF = 'theorem add_comm_nat (a b : Nat) : a + b = b + a := Nat.add_comm a b\n\ntheorem two_mul_eq (n : Nat) : 2 * n = n + n := Nat.two_mul n\n'
 
 
@@ -91,7 +95,8 @@ class Lifecycle(unittest.TestCase):
         self.server.errors = []
         self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
         self.thread.start()
-        self.args = [str(ROOT/'harness/target/debug/harness'), '--template', str(ROOT/'examples/simple'),
+        self.template = ROOT / 'examples' / ('core' if CORE_ONLY else 'simple')
+        self.args = [str(ROOT/'harness/target/debug/harness'), '--template', str(self.template),
                      '--store', str(self.dir), '--packages', os.environ['HARNESS_PACKAGES'],
                      '--image', os.environ['HARNESS_IMAGE'],
                      '--beam-skill', str(ROOT/'lean-beam/skills/lean-beam'), '--trace', str(self.dir/'trace.jsonl'),
@@ -281,6 +286,7 @@ class Lifecycle(unittest.TestCase):
         self.assertIn('theorem twice_zero', (candidate/target).read_text())
 
     def test_missing_packages_stop_before_model_requests(self):
+        self.args[self.args.index('--template') + 1] = str(ROOT / 'examples/simple')
         packages = self.dir / 'empty-packages'
         packages.mkdir()
         self.args[self.args.index('--packages') + 1] = str(packages)
@@ -292,7 +298,7 @@ class Lifecycle(unittest.TestCase):
 
     def test_workspace_setup_failure_stops_before_model_requests(self):
         template = self.dir / 'template'
-        shutil.copytree(ROOT / 'examples/simple', template,
+        shutil.copytree(self.template, template,
                         ignore=shutil.ignore_patterns('.lake', '.beam'))
         solution = template / 'Proofs/Solution.lean'
         solution.write_text('import MissingDependency\n' + solution.read_text())
@@ -307,11 +313,18 @@ class Lifecycle(unittest.TestCase):
 
     def test_wrong_package_revision_stops_before_model_requests(self):
         template = self.dir / 'template'
-        shutil.copytree(ROOT / 'examples/simple', template,
-                        ignore=shutil.ignore_patterns('.lake', '.beam'))
+        shutil.copytree(ROOT / 'examples/core', template, ignore=shutil.ignore_patterns('.lake', '.beam'))
+        packages = self.dir / 'prepared'
+        package = packages / 'Dependency'
+        package.mkdir(parents=True)
+        subprocess.run(['git', 'init', '-q'], cwd=package, check=True)
+        subprocess.run(['git', '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid',
+                        '-c', 'commit.gpgsign=false', 'commit', '-qm', 'prepared revision', '--allow-empty'],
+                       cwd=package, check=True)
+        self.args[self.args.index('--packages') + 1] = str(packages)
         manifest_path = template / 'lake-manifest.json'
         manifest = json.loads(manifest_path.read_text())
-        manifest['packages'][0]['rev'] = '0' * 40
+        manifest['packages'] = [{'name': 'Dependency', 'type': 'git', 'rev': '0' * 40}]
         manifest_path.write_text(json.dumps(manifest))
         self.args[self.args.index('--template') + 1] = str(template)
         self.server.respond = lambda _: self.fail('mismatched dependency called the model')
@@ -320,6 +333,7 @@ class Lifecycle(unittest.TestCase):
         self.assertIn('does not match manifest revision', result.stderr)
         self.assertEqual(self.records(), [])
 
+    @unittest.skipIf(CORE_ONLY, 'requires prepared Mathlib packages')
     def test_mathlib_imports_work_from_readonly_packages(self):
         template = self.dir / 'template'
         shutil.copytree(ROOT / 'examples/simple', template,
@@ -401,7 +415,7 @@ class Lifecycle(unittest.TestCase):
         self.assertEqual(row['usage']['output_tokens'], 7)
         folder = Path(row['candidate']).parent
         self.assertTrue((folder/'response-0001.json').is_file())
-        self.assertEqual((folder/'candidate.lean').read_bytes(), (ROOT/'examples/simple/Proofs/Solution.lean').read_bytes())
+        self.assertEqual((folder/'candidate.lean').read_bytes(), (self.template/'Proofs/Solution.lean').read_bytes())
         trace = [json.loads(line) for line in (self.dir/'trace.jsonl').read_text().splitlines()]
         self.assertTrue(any(e['event']=='agent_error' and 'logprobs requested' in e['error'] for e in trace))
         self.assertFalse(any(e['event']=='tool_start' for e in trace))
@@ -840,12 +854,12 @@ exec "$REAL_SYSTEMD_RUN" "$@"
         # The template still has sorries, so this fails, but the candidate and
         # report must still be saved.
         self.server.respond = lambda _: self.fail('verify-only called the model')
-        result = self.run_harness('--verify-only', str(ROOT/'examples/simple/Proofs/Solution.lean'))
+        result = self.run_harness('--verify-only', str(self.template/'Proofs/Solution.lean'))
         self.assertNotEqual(result.returncode, 0)
         row, = self.records()
         self.assertIn(row['status'], ('rejected', 'failed'))
         candidate = Path(row['candidate'])
-        self.assertEqual(candidate.read_bytes(), (ROOT/'examples/simple/Proofs/Solution.lean').read_bytes())
+        self.assertEqual(candidate.read_bytes(), (self.template/'Proofs/Solution.lean').read_bytes())
         self.assertTrue(candidate.with_name('verification.txt').stat().st_size)
 
     @unittest.skipUnless(os.getenv('HARNESS_RETRIEVAL_IMAGE'), 'set HARNESS_RETRIEVAL_IMAGE and start retrieval')
@@ -880,7 +894,7 @@ exec "$REAL_SYSTEMD_RUN" "$@"
         self.assertTrue(observed[2].startswith('ERROR:'), observed[2])
         self.assertIn('Nat.mul_comm', observed[3])
         record, = self.records()
-        self.assertEqual(Path(record['candidate']).read_bytes(), (ROOT/'examples/simple/Proofs/Solution.lean').read_bytes())
+        self.assertEqual(Path(record['candidate']).read_bytes(), (self.template/'Proofs/Solution.lean').read_bytes())
 
     def test_extra_mcp_preserves_its_schema_and_arguments(self):
         # Only Beam gets `workspace` injected; other servers see it untouched.
