@@ -306,7 +306,9 @@ fn cache_path(config: &AgentConfig, body: &Value, endpoint: &str) -> Option<Path
 fn cached_completion(config: &AgentConfig, body: &Value, endpoint: &str) -> Option<Completion> {
     // An unreadable entry is a miss.
     let text = std::fs::read(cache_path(config, body, endpoint)?).ok()?;
-    serde_json::from_slice(&text).ok()
+    serde_json::from_slice::<Completion>(&text)
+        .ok()?
+        .for_replay()
 }
 
 fn store_completion(config: &AgentConfig, body: &Value, completion: &Completion, endpoint: &str) {

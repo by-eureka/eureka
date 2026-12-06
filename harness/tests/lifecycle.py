@@ -849,6 +849,39 @@ exec "$REAL_DOCKER" "$@"
         self.assertEqual((Path(lead['candidate']) / helper).read_text(), solved_first + '\n')
         self.assertIn('child only', (Path(child['candidate']) / helper).read_text())
 
+    def test_truncated_submission_and_stream_context_limit_recover_to_a_verified_proof(self):
+        requests = []
+        def respond(body):
+            requests.append(body)
+            if len(requests) == 1:
+                self.server.response_extra = {'status': 'incomplete', 'incomplete_details': {'reason': 'max_output_tokens'}}
+                return [message('partial reasoning'), dict(call('submit', {}), status='incomplete', call_id='premature')]
+            if len(requests) == 2:
+                self.assertIn('max_output_tokens', body['input'][-1]['content'][0]['text'])
+                self.assertFalse(any(item.get('call_id') == 'premature' for item in body['input']))
+                self.server.response_extra = {}
+                self.server.disconnect_once = True
+                self.server.stream_prefix = [dict(type='error', **context_error()['error'])]
+                return []
+            if len(requests) == 3:
+                self.assertEqual(body['tool_choice'], 'none')
+                self.server.stream_prefix = []
+                return [message('Resume the addition proofs.')]
+            self.assertEqual(len(requests), 4)
+            self.assertIn('Resume the addition proofs.', json.dumps(body['input']))
+            return [call('write_file', {'path': 'Proofs/Solution.lean', 'content': PROOF}), call('submit', {})]
+
+        self.server.respond = respond
+        result = self.run_harness('--no-shell')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual([body['tool_choice'] for body in requests], ['auto', 'auto', 'none', 'auto'])
+        record, = self.records()
+        self.assert_attempt_contract(record)
+        self.assertEqual(record['status'], 'verified')
+        self.assertEqual(Path(record['candidate']).read_text(), PROOF)
+        events = list(map(json.loads, (self.dir/'trace.jsonl').read_text().splitlines()))
+        self.assertEqual([e['call_id'] for e in events if e['event'] == 'tool'], ['call-write_file', 'call-submit'])
+
     def test_model_failure_keeps_usage_and_candidate(self):
         # The second request fails with a 400. Usage and the candidate must survive.
         turns = 0

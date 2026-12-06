@@ -11,6 +11,12 @@ pub(crate) enum Reply {
     ForRequest(fn(&Value) -> Vec<Value>),
     Items(Vec<Value>),
     Terminal(&'static str, Vec<Value>, Value),
+    Events(Vec<Value>),
+    Stream {
+        bytes: &'static [u8],
+        hold_open: bool,
+    },
+    Http(&'static str, Value),
     ContextLimit,
     Wait(tokio::sync::oneshot::Sender<()>),
 }
@@ -69,10 +75,20 @@ impl Model {
                 requests.push(serde_json::from_slice(&body).unwrap());
                 let (status, mime, response) = match reply {
                     Reply::ForRequest(answer) => ("200 OK", "text/event-stream", stream("response.completed", answer(requests.last().unwrap()), json!({}))),
+                    Reply::Events(events) => ("200 OK", "text/event-stream", events.iter().map(|event| format!("data: {event}\n\n")).collect()),
+                    Reply::Http(status, body) => (status, "application/json", body.to_string()),
                     Reply::ContextLimit => ("400 Bad Request", "application/json",
                         json!({"error":{"code":"context_length_exceeded","message":"input is too long"}}).to_string()),
                     Reply::Items(items) => ("200 OK", "text/event-stream", stream("response.completed", items, json!({}))),
                     Reply::Terminal(event, items, data) => ("200 OK", "text/event-stream", stream(event, items, data)),
+                    Reply::Stream {bytes, hold_open} => {
+                        reader.get_mut().write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n").await.unwrap();
+                        reader.get_mut().write_all(bytes).await.unwrap();
+                        if hold_open {
+                            assert_eq!(reader.read(&mut [0]).await.unwrap(), 0);
+                        }
+                        continue;
+                    }
                     Reply::Wait(started) => {
                         started.send(()).unwrap();
                         assert_eq!(reader.read(&mut [0]).await.unwrap(), 0, "the cancelled request must close");
