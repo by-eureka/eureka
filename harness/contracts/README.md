@@ -15,3 +15,9 @@ A `cleanup_failed` receipt means Docker could still write to the attempt. The co
 ## Reverify a saved candidate
 
 `--verify-only` reads the saved file or the directory containing every declared proof file. Once independent verification runs, `attempts/reverification/result.json` contains the status, diagnostic and path to the saved candidate. A verified candidate has a null diagnostic and can be published. A rejected proof and an operational failure both keep their sources and diagnostic. If a required file is missing, the command stops before verification and produces no result. [Reverification result schema](v1/reverification-result.schema.json)
+
+## Read a Lean command batch
+
+The `lean_check` tool returns a JSON array in request order. Each item contains the command and either its Lean verdict and messages, raw tool text, or a shortened preview. A shortened item carries `truncated: true`. It keeps its Lean verdict when Beam supplied one. An invalid batch or an MCP transport error produces a tool error. The agent can submit up to 32 commands in one call. [Lean check result schema](v1/lean-check-result.schema.json)
+
+The native Lean 4.35 CI job saves the tool event from its oversized batch as the downloadable `native-lean-check` artifact. It contains one JSONL record for replay in trace readers.
