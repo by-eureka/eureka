@@ -20,6 +20,7 @@ from pathlib import Path
 import re
 import subprocess
 import shutil
+import sys
 import tempfile
 import threading
 import unittest
@@ -442,6 +443,39 @@ class Lifecycle(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn('does not match manifest revision', result.stderr)
         self.assertEqual(self.records(), [])
+
+    @unittest.skipIf(CORE_ONLY, 'requires prepared Mathlib packages')
+    def test_model_smoke_cli_verifies_both_examples(self):
+        output = self.dir / 'model-smoke'
+        solutions = {
+            'arithmetic': PROOF,
+            'mathlib': ('import Mathlib\n'
+                        'theorem square_nonnegative (x : ℝ) : 0 ≤ x ^ 2 := sq_nonneg x\n'
+                        'theorem reverse_twice (xs : List Nat) : xs.reverse.reverse = xs := by simp\n'),
+        }
+        requests = []
+        def respond(body):
+            case = 'mathlib' if (output / 'mathlib').exists() else 'arithmetic'
+            requests.append((case, body['model']))
+            return [call('write_file', {'path': 'Proofs/Solution.lean', 'content': solutions[case]}), call('submit', {})]
+        self.server.respond = respond
+        self.server.reject_logprobs = True
+        base_url = f'http://127.0.0.1:{self.server.server_port}'
+        cmd = [sys.executable, str(ROOT / 'scripts/smoke-model.py'), '--packages', os.environ['HARNESS_PACKAGES'],
+               '--image', os.environ['HARNESS_IMAGE'], '--output', str(output), '--base-url', base_url, '--model', 'smoke-fixture']
+        result = subprocess.run(cmd, cwd=ROOT, env=dict(os.environ, DEEPSEEK_API_KEY='local-test-only'),
+                                capture_output=True, text=True, timeout=1350)
+        self.assertFalse(self.server.errors, self.server.errors)
+        logs = '\n'.join(p.read_text()[-1500:] for p in output.glob('*/run.log'))
+        self.assertEqual(result.returncode, 0, (result.stderr, logs))
+        rows = json.loads((output / 'results.json').read_text())
+        self.assertEqual([r['case'] for r in rows], list(solutions))
+        self.assertEqual(set(requests), {(name, 'smoke-fixture') for name in solutions})
+        for row in rows:
+            self.assertEqual((row['verified'], row['exit_code'], row['base_url'], row['logprobs']), (True, 0, base_url, False))
+            receipt, = self.records(Path(row['artifacts']) / 'store')
+            self.assertEqual(receipt['status'], 'verified')
+            self.assertEqual(Path(receipt['candidate']).read_text().strip(), solutions[row['case']].strip())
 
     @unittest.skipIf(CORE_ONLY, 'requires prepared Mathlib packages')
     def test_mathlib_imports_work_from_readonly_packages(self):
