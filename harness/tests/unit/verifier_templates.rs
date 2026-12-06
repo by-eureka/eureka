@@ -418,3 +418,20 @@ fn bounded_verifier_reports_preserve_the_verdict_and_complete_unicode_characters
     assert_eq!(tail(report, suffix.len()), suffix);
     assert_eq!(tail(report, 0), "");
 }
+
+#[test]
+fn invalid_template_files_stop_public_setup_and_leave_the_original_project_intact() {
+    let p = Project::new();
+    fs::write(p.root().join("lean-toolchain"), " ").unwrap();
+    let error = LeanVerifier::from_template(p.root()).err().unwrap();
+    assert_eq!(error.to_string(), "empty lean-toolchain");
+    fs::create_dir(p.root().join("proof-files.json")).unwrap();
+    let error = refutation_template(p.root(), None).unwrap_err();
+    assert!(error.to_string().contains("proof-files.json"));
+    assert!(p.root().join("proof-files.json").is_dir());
+    assert!(
+        !p.root()
+            .join("Proofs/EurekaRefutationChallenge.lean")
+            .exists()
+    );
+}

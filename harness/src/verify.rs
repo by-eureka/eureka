@@ -139,7 +139,8 @@ pub fn refutation_template(
     std::fs::write(
         root.join("proof-files.json"),
         serde_json::to_vec(&[solution_path])?,
-    )?;
+    )
+    .context("write refutation proof-files.json")?;
     Ok(scratch)
 }
 
