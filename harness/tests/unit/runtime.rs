@@ -1,6 +1,6 @@
 use super::*;
 use serde_json::json;
-use std::{fs, os::unix::fs::PermissionsExt};
+use std::{fs, os::unix::fs::symlink};
 use tempfile::{TempDir, tempdir};
 
 fn manifest(root: &Path, packages: serde_json::Value) {
@@ -132,18 +132,10 @@ impl ImageTools {
     fn new() -> Self {
         let tmp = tempdir().unwrap();
         let root = tmp.path();
-        let executable = r#"#!/bin/sh
-set -eu
-operation="$(basename "$0").$1"
-cd "$(dirname "$0")"
-printf '%s\n' "$@" > "$operation.args"
-if [ -e "$operation.fail" ]; then echo "fixture refused $operation" >&2; exit 1; fi
-cat "$operation.out"
-"#;
+        let executable =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/image_probe.sh");
         for tool in ["docker", "elan"] {
-            let path = root.join(tool);
-            fs::write(&path, executable).unwrap();
-            fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
+            symlink(&executable, root.join(tool)).unwrap();
         }
         fs::write(root.join("lean-toolchain"), "leanprover/lean4:v4.35.0\n").unwrap();
         fs::write(
@@ -220,15 +212,8 @@ async fn missing_or_mismatched_compilers_fail_before_the_agent_starts() {
     ] {
         let tools = ImageTools::new();
         fs::write(tools.0.path().join(file), "other-revision").unwrap();
-        assert!(
-            tools
-                .validate()
-                .await
-                .unwrap_err()
-                .to_string()
-                .contains(message),
-            "{file}"
-        );
+        let error = tools.validate().await.unwrap_err();
+        assert!(error.to_string().contains(message), "{file}: {error:#}");
     }
     let tools = ImageTools::new();
     fs::remove_file(tools.0.path().join("lean-toolchain")).unwrap();
