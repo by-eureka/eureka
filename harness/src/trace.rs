@@ -21,6 +21,16 @@ pub struct Trace {
 }
 
 impl Trace {
+    pub(crate) fn open_capture(enabled: bool, path: &Path) -> Result<Option<Self>> {
+        if enabled {
+            Ok(Some(
+                Self::open(path).with_context(|| format!("open {}", path.display()))?,
+            ))
+        } else {
+            Ok(None)
+        }
+    }
+
     pub fn open(path: &Path) -> Result<Self> {
         let file = OpenOptions::new()
             .create(true)

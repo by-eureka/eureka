@@ -69,9 +69,7 @@ pub(crate) async fn compact(
         if capture {
             json_artifact(&dir.join(format!("{stem}-request.json")), &body)?;
         }
-        let stream = capture
-            .then(|| Trace::open(&dir.join(format!("{stem}-stream.jsonl"))))
-            .transpose()?;
+        let stream = Trace::open_capture(capture, &dir.join(format!("{stem}-stream.jsonl")))?;
         match client
             .complete(&body, &ctx.trace, &ctx.id, stream.as_ref())
             .await

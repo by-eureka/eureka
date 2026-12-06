@@ -515,6 +515,51 @@ fn cache_replacement_preserves_an_open_reader_and_distinguishes_endpoints() {
 
 struct StalledTool(tokio::sync::Notify);
 
+#[tokio::test]
+async fn cache_storage_failures_allow_the_attempt_to_finish_without_partial_entries() {
+    for block_parent in [true, false] {
+        let mut attempt = Attempt::new().await;
+        let cache = attempt.dir.path().join("cache");
+        attempt.config.cache_dir = Some(cache.clone());
+        let model = Model::new(vec![Reply::Items(vec![message("complete")])], false).await;
+        if block_parent {
+            fs::write(&cache, b"occupied").unwrap();
+        } else {
+            let body = model
+                .client
+                .body(RULES, &[Item::user(TASK)], &[], Some(&attempt.ctx.id));
+            fs::create_dir_all(
+                cache_path(&attempt.config, &body, model.client.endpoint()).unwrap(),
+            )
+            .unwrap();
+        }
+        let out = attempt.run(&model, &[]).await;
+        assert_eq!(out.termination, "no_tool_calls");
+        assert_eq!(out.last_message.as_deref(), Some("complete"));
+        assert!(out.error.is_none());
+        assert_eq!(model.finish().await.len(), 1);
+        if block_parent {
+            assert_eq!(fs::read(cache).unwrap(), b"occupied");
+        } else {
+            let entries: Vec<_> = fs::read_dir(cache).unwrap().collect();
+            assert_eq!(entries.len(), 1);
+            assert!(entries[0].as_ref().unwrap().path().is_dir());
+        }
+    }
+}
+
+#[tokio::test]
+async fn an_unwritable_stream_reports_its_path_before_sending_the_request() {
+    let attempt = Attempt::new().await;
+    fs::create_dir(attempt.ctx.artifacts.join("stream-0001.jsonl")).unwrap();
+    let model = Model::new(vec![], false).await;
+    let out = attempt.run(&model, &[]).await;
+    assert_eq!(out.termination, "error");
+    assert!(out.error.unwrap().contains("stream-0001.jsonl"));
+    assert_eq!(out.usage.input_tokens, 0);
+    assert!(model.finish().await.is_empty());
+}
+
 impl Tool for StalledTool {
     fn spec(&self) -> crate::beam::ToolSpec {
         crate::beam::ToolSpec {

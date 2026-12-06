@@ -112,14 +112,10 @@ async fn run_loop(
         let (completion, cached) = match previous {
             Some(c) => (c, true),
             None => {
-                let capture = config
-                    .capture_requests
-                    .then(|| {
-                        crate::trace::Trace::open(
-                            &ctx.artifacts.join(format!("stream-{requests:04}.jsonl")),
-                        )
-                    })
-                    .transpose()?;
+                let capture = crate::trace::Trace::open_capture(
+                    config.capture_requests,
+                    &ctx.artifacts.join(format!("stream-{requests:04}.jsonl")),
+                )?;
                 let c = tokio::select! {
                     biased;
                     // Check cancellation first so a stopped attempt doesn't take another turn.
