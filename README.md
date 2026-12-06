@@ -42,6 +42,8 @@ source scripts/env.sh
 
 Each worker gets source lines from the pinned commit and its own Lean workspace. Read `runs/tsadapt/report.json` for the proposals, independently verified contracts and unfinished tasks. [Generate a plan for another repository, inspect messages or resume a run](docs/swarm.md).
 
+The same scheduler can start from an informal mathematical note. The endomap example shows a worker reusing a checked lemma and a reviewer comparing the resulting statement to the original passage. The larger PETSc campaign includes solver models, captured coefficients and executable checks. [Mathematics example](examples/math-swarm/README.md) · [PETSc numerical campaign](examples/petsc-numerics/README.md)
+
 ## Find a guide
 
 | I want to… | Start here |

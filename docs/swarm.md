@@ -1,6 +1,6 @@
 # Coordinate a repository proof run
 
-Use the [PETSc example](../README.md#run-a-repository-swarm) to run a group of Lean workers on one host. The coordinator schedules independent tasks up to `--jobs`. Each task has one lead, one isolated workspace, and the CPU, memory and model-turn limits shown by `harness swarm --help`. Source code and peer notes sent to a model go to the configured provider. Docker workers use the dev image with networking disabled.
+Use the [PETSc example](../README.md#run-a-repository-swarm) to run a group of Lean workers on one host. The coordinator schedules independent tasks up to `--jobs`. Each task has one lead and its own workspace. Each worker uses the CPU, memory and model-turn limits shown by `harness swarm --help`. Source code and peer notes sent to a model go to the configured provider. Docker workers use the dev image with networking disabled.
 
 ## Start with your repository
 
@@ -29,7 +29,7 @@ The coordinator uses an explicit dependency graph so a run can be inspected, bou
 
 ## Share discoveries and reuse proofs
 
-Workers address each other by task ID. The model can use `list_peers`, `send_message` and `read_messages` during a run. Inboxes support pagination and repeat reads. A task can send up to 32 messages of 2 KiB each per invocation. Inboxes live in the coordinator process. The sender's trace records deliveries. Task completion makes the candidate and note available to dependents on disk across restarts.
+Workers address each other by task ID. The `coordinate` tool can send directly, broadcast, publish or subscribe to a topic, observe events by cursor, discover agents and declarations, and read or update a shared entry by revision. Writes take a request ID. Retrying the same request returns its original action ID. Direct sends allow 32 messages per attempt, each up to 2 KiB. A resource lock expires and supplies a fencing token for guarded writes. The compatibility tools `list_peers`, `send_message` and `read_messages` use the same persistent board. A restarted lead can read messages from an earlier attempt.
 
 Workers can call `flag_finding` to record a concrete concern, an original source line, supporting evidence and assumptions. The controller checks the location against that worker's assigned ranges and saves each observation for human review. Findings survive a later worker failure. Inspect `attempts/*/findings.json` across all attempts, including retries.
 
@@ -51,3 +51,38 @@ jq -c 'select(.event == "swarm_message") | {from,to,body}' runs/tsadapt/attempts
 On exit, `report.json` collects the records, including failed tasks and their blocked dependents. Candidate paths there are relative to the run directory. Inspect the attempt's `store/pool-*/attempts/attempt-000001/result.json` for model usage and the worker verdict. For a verified task, replay the candidate with `scripts/reverify.sh` using that attempt's template.
 
 Interrupt with Ctrl-C to stop dispatch and allow active workers to save their candidates. Repeat the same command and run directory to retry unfinished work. The coordinator checks the plan, contract bytes and completed candidate hashes before reusing evidence. When available it seeds the next attempt from the last saved Lean file. Increase `--max-turns` on a retry if agents exhausted their budgets. A new or edited plan needs a new run directory. The [managed-run guide](runs.md) covers the underlying single-project artifacts and verifier.
+
+## Delegate a proof and inspect its history
+
+The coordinator gives each ready obligation one owner. On resume it prioritizes earlier attempts and shared prerequisites in the initial ready queue. Each lead has a private Lean workspace. Set `--helper-budget 1` to allow one optional helper per obligation attempt. The lead can spawn it from a synchronized seed, continue working, and collect its candidate with `wait_subagents`. The lead chooses which edits to submit. All descendants share the budget. With `--jobs J --helper-budget H` there are at most `J × (1 + H)` active worker sandboxes.
+
+The design borrows ready-leaf selection, exclusive ownership, isolated authoring and repair-first dispatch from AutoformBot. Eureka has one coordinator per run. Its run lock and attempt identities give it local ownership and recovery. Operators can use separate model names for drafting, proof, retry and helper work. The review index counts cached input, input and output by role and recorded model, including workers that ran on unsuccessful attempts. Legacy receipts lacking a model name appear under `unrecorded`. Compare those totals with accepted results, retries and exclusions when evaluating a routing change. [AutoformBot worker](https://github.com/facebookresearch/autoform-bot/blob/00933ba4744655036f777ce15c14e216bf5b8d8c/autoform_cli/work_loop/worker.py) · [AutoformBot claims](https://github.com/facebookresearch/autoform-bot/blob/00933ba4744655036f777ce15c14e216bf5b8d8c/autoform_cli/claims.py) · [Cursor swarm economics](https://cursor.com/blog/agent-swarm-model-economics)
+
+The obligation graph displays sources, targets, blockers and imported results. Its `statements` edges give a worker a trusted statement before the proof is ready. Its `related` edges supply context and may form cycles. The optional coverage ledger records mapped, decomposed, deferred or excluded areas with a rationale. A project profile chooses Core or the pinned Mathlib and gives workers the mathematical context. An obligation can also list assumptions, exclusions and pinned observations.
+
+~~~bash
+"$HARNESS" swarm graph --repo . --plan examples/math-swarm/plan.json --query fixed
+"$HARNESS" swarm graph --repo . --plan examples/math-swarm/plan.json --run runs/endomaps --actions
+~~~
+
+The second command reads a consistent SQLite snapshot. Edges identify per-agent order, delegated workers, collected handoffs, prerequisite results, delivered observations and shared revisions read by a worker. An explicit `after` edge records the worker's declared reliance on a prior action. A commit records the artifact digest and distinguishes a reported draft from a verified contract. A run from an older controller can restore its terminal evidence on resume. Its earlier actions have no recorded history.
+
+## Check a statement against its source
+
+A project can require both a proof check and a faithful source assessment. Start from a completed task, extract the blind statement, and give the reader only `blind.json`. Give a separate reviewer the resulting account and `source.json`. That packet records the Git commit, cited passages, assumptions, exclusions and any assigned observations. Reader and reviewer labels are self-declared. Supply their texts as UTF-8 files.
+
+~~~bash
+target=(--repo . --plan examples/math-swarm/plan.json --run runs/endomaps
+        --packages runs/empty-packages --task common)
+"$HARNESS" swarm prepare "${target[@]}" --output runs/common-review
+"$HARNESS" swarm readback --blind runs/common-review/blind.json --reader reader-one \
+  --text readback.txt --output runs/common-review/card.json
+"$HARNESS" swarm assess "${target[@]}" --source runs/common-review/source.json \
+  --card runs/common-review/card.json --reviewer reviewer-two --verdict faithful \
+  --rationale rationale.txt --output runs/common-review/decision.json
+"$HARNESS" swarm assess "${target[@]}" --check runs/common-review/decision.json --accept
+~~~
+
+`assess --check` checks freshness for faithful, gap and inconclusive verdicts. Add `--accept` to require a faithful judgment and proof evidence. For a contract this uses its independently verified receipt and matching candidate hash. For a draft it also replays the named proposition in the sandboxed Lake checker. `swarm review --check-models` runs independent draft replays in bulk. For Mathlib pass `--packages` with the prepared, pinned packages.
+
+Preview a revision with `swarm revise --repo REPO --from-plan OLD --from-run RUN --plan NEW --dry-run`. Replace `--dry-run` with `--run NEW_RUN` to copy eligible artifacts and write `impact.json`. The old run remains available. Proof reuse requires matching contracts, toolchain, library and dependency fingerprints. A draft also depends on the assignment, cited text and referenced statements. Recheck a source decision against the new run. The probe follows the elaborated statement into project definitions and records its pinned library boundary. If the source coverage changes while the theorem stays the same, its proof and source assessment can have different outcomes. [AutoformBot review procedure](https://github.com/facebookresearch/autoform-bot/blob/00933ba4744655036f777ce15c14e216bf5b8d8c/autoform_cli/reference/skeleton-and-review.md)

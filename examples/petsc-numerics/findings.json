@@ -1,0 +1,617 @@
+[
+  {
+    "attempt": "ksp-bcgsl-iW6LKm",
+    "findings": [
+      {
+        "assumptions": "delta > 0 (accurate-update path active); norms modelled as exact naturals (no floating-point roundoff); guards are read after the max updates of l.269-270 as in C; restartT/restartX passed as opaque booleans, so the reachability of the (5,3) state is not model-checked, only its logical consequence.",
+        "claim": "The accurate-update test at line 273 can miss a restart because it guards on `rnmax_true` while `bUpdateX` (line 272) guards on `rnmax_computed`, and the reset at line 277 lets `rnmax_true` fall strictly below `rnmax_computed`.",
+        "evidence": "Lean witness `Swarm.normStep_branch_witness` (Proofs/Solution.lean): with rnmax_computed=5, rnmax_true=3, zeta=1, the state where bUpdateX is false (e.g. zeta0=4 so zeta0>rnmax_computed) and restartT fires (`zeta < delta*rnmax_true` with delta=1/2, `zeta0 <= rnmax_true` false too—so the disjunct must be reached with zeta0<=3) yields (rnmax_computed, rnmax_true) = (5, 1); the invariant `rnmax_true <= rnmax_computed` (theorem `Swarm.proposal`) shows the two maxima are not kept in lock step, so the l.273 guard `zeta0 <= rnmax_true` is strictly stronger than the l.272 guard `zeta0 <= rnmax_computed`.",
+        "line": 273,
+        "path": "src/ksp/ksp/impls/bcgsl/bcgsl.c"
+      }
+    ],
+    "revision": "6a416413e7b2a40f0a13d928bcbb657bfe50a5b0",
+    "status": "needs_review",
+    "task": "ksp-bcgsl"
+  },
+  {
+    "attempt": "ksp-bicg-albx54",
+    "findings": [
+      {
+        "assumptions": "Model: 1x1 scalar shadow, vectors -> Int, inner product -> Int multiplication, A -> additive/ℤ-homogeneous L : Int -> Int, precond. Z = B (identity preconditioner). The C code operates over PetscScalar (typically Real or Complex); the Int model is a symbolic abstraction chosen to keep arithmetic exact (no rounding). Truncation only matters if one reads Int division as the actual numeric step size; the invariant proof treats `a` as an unconstrained input.",
+        "claim": "The Lean scalar model represents the step-size division `a = beta / dpi` (bicg.c:77) as Int division, which truncates; it is faithful to PetscScalar division only when `dpi` divides `beta` exactly (or under a rational/real reinterpretation). Otherwise the model's `a` differs from the value actually computed and used in the two AXPYs (bicg.c:78, 80).",
+        "evidence": "Concrete witness in the same Int scalar shadow used by Proofs/Solution.lean: with beta = 3 and dpi = 2 (e.g. Zr = Pl = 1 so dpi = Zr*Pl = 2, and Zr*Rl = beta = 3), Int division gives `3 / 2 = 1`, whereas PetscScalar (Real) division gives 1.5. Then `stepX a p` and `stepR L a p` use `a = 1` in the model vs `a = 1.5` in C. The only branch witness currently checked (Swarm.witness_branch_split) uses exactly divisible integers (`6 / 2 = 3`), so it does not exercise the truncation case. The invariant Swarm.proposal itself is division-free and unaffected (stepX/stepR take `a` as a free parameter).",
+        "line": 77,
+        "path": "src/ksp/ksp/impls/bicg/bicg.c"
+      }
+    ],
+    "revision": "6a416413e7b2a40f0a13d928bcbb657bfe50a5b0",
+    "status": "needs_review",
+    "task": "ksp-bicg"
+  },
+  {
+    "attempt": "ksp-cg-ZR2O8w",
+    "findings": [
+      {
+        "assumptions": "Model assumptions: integer arithmetic (no rounding), 2x2 real-symmetric operator, B modelled only through z = Br, one call to the natural-norm branch with i = 0; betaold = 1.0 initialized at line 122 is irrelevant since the beta == 0 break precedes the sign check. If PETSc instead intends the natural norm to be a preconditioned norm (sqrt(r'Br)) then this is intended semantics, but then a zero r'Br with r != 0 makes the termination test non-monotone and dependent on B's definiteness, which the code elsewhere treats as a failure mode (KSP_DIVERGED_INDEFINITE_PC, line 226).",
+        "claim": "In the KSP_NORM_NATURAL branch, dp = sqrt(|beta|) with beta = r'Br is reported as the residual norm and is the sole convergence measure. With an indefinite preconditioner B, beta can vanish while the residual is nonzero, so the loop exits at lines 219-222 with KSP_CONVERGED_ATOL spuriously.",
+        "evidence": "Lean witness `Swarm.indefinite_pc_beta_zero_witness` in Proofs/Solution.lean: with B = diag(1,-1) and r = (1,1), z = Br = (1,-1) gives beta = z'r = 1*1 + (-1)*1 = 0 while r'r = 2, i.e. r = (1,1) != 0. Verified by `decide`, no axioms. Control flow: line 177 sets beta = z'r, line 179 sets dp = sqrt|beta| = 0, line 201/219 (`if (beta == 0.0)`) declares convergence; the residual-norm checks that would catch this (lines 172/309) are bypassed because normtype != KSP_NORM_UNPRECONDITIONED. The sign-change divergence check at line 224 needs beta*betaold < 0 and cannot fire when beta is exactly 0.",
+        "line": 179,
+        "path": "src/ksp/ksp/impls/cg/cg.c"
+      }
+    ],
+    "revision": "6a416413e7b2a40f0a13d928bcbb657bfe50a5b0",
+    "status": "needs_review",
+    "task": "ksp-cg"
+  },
+  {
+    "attempt": "ksp-cg-singlereduction-Wika5o",
+    "findings": [
+      {
+        "assumptions": "Model is scalar/exact-integer arithmetic; assumes A symmetric so z'*A*p = p'*A*z. Real C uses floating point, so even with the correct beta the computed dpi at line 469 accrues rounding error and the identity is only approximate. Does not model the eig/scaling uses of dpi (lines 459/481).",
+        "claim": "The i>0 fast update `dpi = delta - beta*beta*dpiold/(betaold*betaold)` (with b = beta/betaold, lines 456/469) equals the true p_new'*A*p_new only if the new search direction is A-orthogonal to the previous one, i.e. c = p'*A*z = -(b*dpiold). The code performs no check that this invariant holds; when it fails the scalar p'*A*p is wrong.",
+        "evidence": "Model in Proofs/Solution.lean: cgDpi delta b c dpiold = delta + 2*b*c + b*(b*dpiold) (true value from p_new=z+b*p, symmetry z'Az=Az'z); codeDpi delta b dpiold = delta - b*b*dpiold. Swarm.proposal proves equality under hypothesis c = -(b*dpiold). Swarm.witnessNoOrth: delta=0,b=1,c=0,dpiold=1 gives cgDpi=1 vs codeDpi=-1, so the branches differ. In classic CG the invariant c=-b*dpiold holds exactly because beta is chosen so p_new is A-orthogonal to p_old; the code implicitly assumes the exact-arithmetic CG identity.",
+        "line": 469,
+        "path": "src/ksp/ksp/impls/cg/cg.c"
+      }
+    ],
+    "revision": "6a416413e7b2a40f0a13d928bcbb657bfe50a5b0",
+    "status": "needs_review",
+    "task": "ksp-cg-singlereduction"
+  },
+  {
+    "attempt": "ksp-cgls-fdnjkA",
+    "findings": [
+      {
+        "assumptions": "A is m×n with m ≥ n and may be rank-deficient; the search direction p is nonzero but may lie in the null space of A (e.g. after a converged normal-equation residual, or when A has a nontrivial null space and roundoff reintroduces a null-space component). No assumption is made that PetscScalar arithmetic guards division by zero; the code's only guard is KSPCheckNorm, which rejects NaN/Inf, not exact zeros.",
+        "claim": "The step size alpha = gamma/alpha at l.66 divides by ||A p||_2^2 with no zero guard: l.63-65 only compute the norm and square it (KSPCheckNorm at l.64 checks NaN/Inf, not zero), so a null-space search direction A p = 0 yields alpha = gamma/0 = Inf/NaN, and x/r are then updated with non-finite values at l.67-68 (my formal model keeps alpha = gamma/Q with Q = ||q||^2 > 0, so this branch is outside the modelled domain).",
+        "evidence": "Model witness in Proofs/Solution.lean: Q := dot q q, and the residual identity holds only for Q ≠ 0 (the theorem is stated for q = (3,1), Q = 10; `#eval (dot q q) = 10`). If instead q = (0,0) then Q = 0 and l.66 computes gamma/Q. Relatedly, l.79 beta = gamma/oldgamma has the same exposure (oldgamma = ||A^T r_k||^2 can be 0 at a least-squares fixed point yet the converged test at l.76 may not fire if the reported norm type is KSP_NORM_NONE, since l.74 only sets rnorm when normtype ≠ KSP_NORM_NONE).",
+        "line": 66,
+        "path": "src/ksp/ksp/impls/cg/cgls.c"
+      }
+    ],
+    "revision": "6a416413e7b2a40f0a13d928bcbb657bfe50a5b0",
+    "status": "needs_review",
+    "task": "ksp-cgls"
+  },
+  {
+    "attempt": "ksp-cgne-y1KOIQ",
+    "findings": [
+      {
+        "assumptions": "Exact (non-floating) structure of the identity is Lean-checked as Swarm.proposal with hypothesis dpi != 0; the zero-dpi scenario is outside the theorem, so the division-by-zero conclusion is a reading of the C control flow, not a Lean-verified float claim. Assumes Pmat = A'A (CGNE's normal matrix) and p != 0 with A p = 0.",
+        "claim": "`a = beta/dpi` is formed with no zero test on `dpi`; `KSPCheckDot(ksp, dpi)` at line 135 only rejects NaN/Inf, so a singular normal matrix (dpi = 0 with beta != 0) divides by zero and poisons X and R.",
+        "evidence": "Model witness (exact arithmetic): n = 1, dot u v = u*v, z = (1), r = (1), K z = (0) (i.e. A'Az = 0 though z != 0, A singular). Then beta = <z,r> = 1 != 0 so the beta == 0 exit at lines 109-112 is not taken, while dpi = <z,Kz> = 0. Swarm.proposal requires exactly hdp : dot z (K z) != 0; without it the denominator is 0. In IEEE arithmetic line 136 yields a = +inf, line 138 makes X = inf*P = inf, and line 139 computes R = R - inf*Z = inf - inf = NaN, so the next VecXDot at line 107 is NaN and the convergence test at line 156 reports KSP_DIVERGED_NANORINF rather than a singular-operator diagnosis.",
+        "line": 136,
+        "path": "src/ksp/ksp/impls/cg/cgne/cgne.c"
+      }
+    ],
+    "revision": "6a416413e7b2a40f0a13d928bcbb657bfe50a5b0",
+    "status": "needs_review",
+    "task": "ksp-cgne"
+  },
+  {
+    "attempt": "ksp-cgs-nub03g",
+    "findings": [
+      {
+        "assumptions": "Exact arithmetic (no rounding), commutativity of the inner product, rp = R at line 56, and the CGS scalar rho is used as the (only) residual functional. The claim is about the *value* reported/used for convergence, not about correctness of the computed iterate; on exit the solver still recomputes nothing (KSPUnwindPreconditioner, line 120, does not fix rnorm).",
+        "claim": "Under KSP_NORM_NATURAL the reported stopping value is dp = |rho| with rho = (r, rp) (line 92), where rp is the *initial* residual, perturbed by the \"Isaac Hasbani\" fill at lines 62-73. Hence dp is neither the residual 2-norm nor its square once rp != r: the convergence test/KSPSetTolerances semantics for NATURAL differ from the Euclidean residual norm.",
+        "evidence": "Finite witness, checked in Proofs/Solution.lean (Swarm.proposal, last conjuncts, closed by `decide`): with r = (2,3) and rp = (1,1), rho = (r,rp) = 2*1 + 3*1 = 5, so dp = |rho| = 5, while (r,r) = 13 and |r|^2 = 13. The other branch (line 97, VecNorm) would report dp^2 = 13. Also, the fill at lines 69-71 is provably invisible in the *initial* rho (filled coordinates are exactly those with r_i = 0): with r = (0,1), rp_perturbed = (1,1) and rp_plain = (0,1) both give rho = 1, yet the same two rp values give rho = 5 vs 3 against r = (2,3) — so the trick biases every later scalar rho and with it the step length a = rhoold/s (line 86) and the recycle coefficient b = rho/rhoold (line 110).",
+        "line": 95,
+        "path": "src/ksp/ksp/impls/cgs/cgs.c"
+      }
+    ],
+    "revision": "6a416413e7b2a40f0a13d928bcbb657bfe50a5b0",
+    "status": "needs_review",
+    "task": "ksp-cgs"
+  },
+  {
+    "attempt": "ksp-cgs-rTziKR",
+    "findings": [
+      {
+        "assumptions": "Exact arithmetic on reals; integers used as an exactly-embeddable submodel of PetscScalar (vector entries here are exact integers, so no rounding enters); rp is the fixed initial residual copy of line 56 with the zero entries overwritten by VecMax (lines 62--73), so it is not recomputed as (r,r) later; r is the preconditioned residual maintained by lines 37, 91; a = (u,q,p) etc. have no bearing on the two functionals. This is a scaling/consistency observation about the stopping test only: it does not assert divergence or a specific false-convergence trajectory of KSPSolve_CGS, and it is conditional on the model of these two lines being the only contributions to dp.",
+        "claim": "For KSP_NORM_NATURAL the convergence functional is not used consistently across iterations: the initial dp is ||r||_2^2 (line 41 then `dp *= dp` at line 43), but every later dp is `PetscAbsScalar(rho)` = |(r, rp)| (line 95). These two functionals of the preconditioned residual are not proportional, yet both are handed to the same `(*ksp->converged)(ksp, its, dp, ...)` test (lines 52 and 107) with the user's single rtol/atol, so iteration 0 and iterations >= 1 compare quantities in different units; the same residual can appear to \"drop\" purely from the switch. (The other branch, line 97, reports ||r||_2, not its square, differing again.)",
+        "evidence": "Lean-checked (Proofs/Solution.lean, core Lean `decide`, no axioms) integer witnesses modelling PetscScalar values: with r = (2,3), rp = (1,1): ||r||^2 = 2*2+3*3 = 13 while (r,rp) = 2*1+3*1 = 5; with r = rp = (1,1): ||r||^2 = 2 and (r,rp) = 2. No fixed positive c makes (r,rp) = c*||r||^2 hold for both: cross-multiplying the ratios 13/5 and 2/2 gives 13*2 = 26 != 10 = 5*2 (checked by `decide`). The same numbers are the NATURAL-branch content of `Swarm.proposal`, whose dot-product identity (r,rp) = sum_i r_i rp_i with rp the Hasbani-filled initial residual (lines 56--73, 77) is the operand layout of this claim.",
+        "line": 95,
+        "path": "src/ksp/ksp/impls/cgs/cgs.c"
+      }
+    ],
+    "revision": "6a416413e7b2a40f0a13d928bcbb657bfe50a5b0",
+    "status": "needs_review",
+    "task": "ksp-cgs"
+  },
+  {
+    "attempt": "ksp-chebyshev-firstkind-6oHvUU",
+    "findings": [
+      {
+        "assumptions": "Assumes KSPChebyshevGetEigenvalues_Chebyshev (line 412) can return emax == emin (e.g. a user-supplied or clamped single-eigenvalue interval, or a constant spectrum) without the routine itself rejecting or perturbing it; no clamping of alpha, mu, or c[kp1] is modelled. If the routine enforces emin < emax, or clamps alpha away from 0 and c[kp1] away from 0, the concern is vacuous. Also assumes nonzero alpha is not restored elsewhere.",
+        "claim": "When the eigenvalue estimates satisfy emax == emin, line 414 gives scale = 2/(emax+emin) = 1/emin, so line 417 sets alpha = 1 - scale*emin = 0; line 419 then computes mu = 1.0/alpha = +inf, c[k] = mu = inf (line 423), and line 502's omega = 2*mu*c[k]/c[kp1] = inf/inf = NaN, so the three-term update of line 505 poisons p[kp1] and the subsequent residual (lines 469-470) is NaN rather than a legitimate iterate.",
+        "evidence": "Concrete rational witness: emax = emin = 1  =>  scale = 2/(1+1) = 1, alpha = 1 - 1*1 = 0, mu = 1/0 (non-finite in IEEE, and Rat.instDiv by zero is the junk value 0 in the Lean model). This is consistent with the checked model in Proofs/Solution.lean: Swarm.coeff is indexed from c[km1]=1, c[k]=mu (lines 422-423), Swarm.omega mu k = 2*mu*c_k/c_{k+1} mirrors line 502, and Swarm.coeff_succ_succ mirrors line 501; the invariant Swarm.proposal holds only under the side condition c[k+1] != 0, which is exactly the hypothesis an infinite/degenerate mu violates.",
+        "line": 417,
+        "path": "src/ksp/ksp/impls/cheby/cheby.c"
+      }
+    ],
+    "revision": "6a416413e7b2a40f0a13d928bcbb657bfe50a5b0",
+    "status": "needs_review",
+    "task": "ksp-chebyshev-firstkind"
+  },
+  {
+    "attempt": "ksp-chebyshev-fourthkind-eBZ1KB",
+    "findings": [
+      {
+        "assumptions": "Scalar 1-D model: A acts as multiplication by a=2, P/B preconditioner omitted (Br = r), no norms or convergence callbacks modelled. beta is read from cheb->betas (computed outside lines 551-699); the concern only bites if some betas[i-1] != 1. If the Chebyshev fourth-kind betas are all 1 by construction, the drift vanishes and the finding is moot.",
+        "claim": "The loop residual r is updated with d (lines 623-624: r -= A*d) while x is updated with betas[i-1]*d (line 621). Therefore the monitored rnorm from lines 627-647 is the norm of b - A*(sum of d_j) rather than the true residual b - A*x unless every betas[i-1] = 1; the final recompute r = b - A*x at lines 667-668 can therefore report a different norm than the last iterated rnorm.",
+        "evidence": "Checked Lean witness Swarm.residual_drift_witness in Proofs/Solution.lean: with a=2, b=0, x=0, d=1, beta=3, the code produces x=3 and tracked r=-2 while the true residual b-a*x=-6; -2 != -6. Companion invariant Swarm.residual_invariant_of_beta_one shows r_k = b - a*x_k is preserved exactly when the x-update uses coefficient 1 (no beta factor).",
+        "line": 621,
+        "path": "src/ksp/ksp/impls/cheby/cheby.c"
+      }
+    ],
+    "revision": "6a416413e7b2a40f0a13d928bcbb657bfe50a5b0",
+    "status": "needs_review",
+    "task": "ksp-chebyshev-fourthkind"
+  },
+  {
+    "attempt": "ksp-cr-MkHq8U",
+    "findings": [
+      {
+        "assumptions": "The claim is about the guard value only: it assumes `PetscAbsScalar` behaves as mathematical absolute value on the scalar field (true for the real and complex `PetscScalar` configurations, |z| ≥ 0). It does not assume anything about the sign of `btop` itself; the model allows `btop < 0` and the guard is still false. Note the code's *intent* was presumably `PetscRealPart(btop) < 0.0` (equivalently detecting `(RT, A RT) < 0`, i.e. an indefinite/negative-definite operator), which would have made line 62 meaningful.",
+        "claim": "The `KSP_DIVERGED_INDEFINITE_MAT` branch guarded by `if (PetscAbsScalar(btop) < 0.0)` at line 62 (and the identical guard at line 114) is unreachable: a real absolute value is never negative. Consequently CR never reports `KSP_DIVERGED_INDEFINITE_MAT`, and the only indefiniteness test that can actually fire is the `PetscRealPart(apq) <= 0.0` test at line 83 (`KSP_DIVERGED_INDEFINITE_PC`).",
+        "evidence": "Lean (Proofs/Solution.lean, exact rational model, no Mathlib): `theorem Swarm.abs_btop_not_neg (b : Rat) : ¬ (b.abs < 0)`, proved from `Rat.abs_nonneg` and `Rat.not_lt`; `Swarm.abs_btop_not_neg_witness` instantiates it at `btop = 1`, at a negative numerator `1` with `apq = -3`, and at `btop = -1`. `#print axioms` shows only propext/Classical.choice/Quot.sound. The same holds for `double`/`PetscReal`: `fabs` is nonnegative, so `PetscAbsScalar(btop) < 0.0` is constant-false.",
+        "line": 62,
+        "path": "src/ksp/ksp/impls/cr/cr.c"
+      }
+    ],
+    "revision": "6a416413e7b2a40f0a13d928bcbb657bfe50a5b0",
+    "status": "needs_review",
+    "task": "ksp-cr"
+  },
+  {
+    "attempt": "ksp-fbcgs-asrGgk",
+    "findings": [
+      {
+        "assumptions": "Scalar integer idealisation of the vector recurrence, exact arithmetic (no rounding); `omega` is the exact ratio `d1/d2`, and `rhoold != 0`. If `omega` is exactly 0 in floating point the next `beta` overflows to inf/NaN rather than raising an error, so the code does not diagnose the breakdown.",
+        "claim": "`beta = (rho / rhoold) * (alpha / omegaold)` divides by `omegaold`, and `omegaold` is set to `omega = d1/d2` at l.117/l.124 with no check that `omega` is nonzero; when `t's = 0` while `t't != 0` the code sets `omegaold = 0` and the next iteration divides by zero (IEEE inf/NaN), silently poisoning `beta`, `p` and every later iterate. Only `d1 == 0` (l.85), `d2 == 0` (l.98) and `rho == 0` (l.134) are guarded.",
+        "evidence": "Finite witness in the integer model of `Proofs/Solution.lean`: `Swarm.omega_zero_of_tdot_s_zero : (0 : Int) / 2 = 0` — i.e. `omega = t's/t't = 0/2 = 0`, which l.124 copies into `omegaold`; substituting into l.78 gives `beta = (rho/rhoold) * (alpha/0)`, an unguarded division by zero. The surrounding residual recurrence is checked as `Swarm.proposal` (l.82/l.92/l.95/l.118/l.120): `b - A (x + alpha*p2 + omega*s2) = s - omega*t`.",
+        "line": 78,
+        "path": "src/ksp/ksp/impls/bcgs/fbcgs/fbcgs.c"
+      }
+    ],
+    "revision": "6a416413e7b2a40f0a13d928bcbb657bfe50a5b0",
+    "status": "needs_review",
+    "task": "ksp-fbcgs"
+  },
+  {
+    "attempt": "ksp-fbcgsr-2HmVQV",
+    "findings": [
+      {
+        "assumptions": "Exact rational arithmetic 1-D model of the xi sums (serial accumulation lines 140-142, then MPI_Allreduce 154); real floating-point roundoff and the distributed summation order are not modelled. No claim is made about whether such disagreement is reachable in practice for FBCGSR's convergence test; only that line 172's value is not a norm unless omega is exactly xi2/xi3.",
+        "claim": "The value stored in ksp->rnorm at line 172, rho = sqrt|xi1 - omega*xi2|, equals the 2-norm of the vector r = s - omega*t that line 191 installs only when omega = xi2/xi3 holds exactly, and even then it is reported (line 180) for the iteration whose r update has not yet happened (the update is at 191, after the convergence test at 185). The PetscAbsScalar is not redundant: any deviation of omega from xi2/xi3 can make the radicand arbitrary relative to the actual squared residual norm.",
+        "evidence": "Checked in Proofs/Solution.lean: `Swarm.proposal` proves the exact identity (s - w*t)^2 = xi1 - w*xi2 under the division-free hypothesis w*(t*t) = t*s (which `Swarm.omega_of_ratio` derives from omega = xi2/xi3 with xi3 != 0, the case line 162 excludes). `Swarm.witness_wrong_omega` shows that with s=1, t=2, w=1 (i.e. omega != 1/2) the radicand is -1 while (s-w*t)^2 = 1. `Swarm.witness_abs_gap_radicand` and `Swarm.witness_abs_gap_norm` show that with s=1, t=2, w=2 the radicand is -3 (so line 172 reports sqrt 3) while the vector installed at line 191 has squared norm 9. Hence sqrt|radicand| is not in general a residual norm, and the reported rho can disagree with the norm of the r actually used in the next iteration whenever roundoff perturbs omega.",
+        "line": 172,
+        "path": "src/ksp/ksp/impls/bcgs/fbcgsr/fbcgsr.c"
+      }
+    ],
+    "revision": "6a416413e7b2a40f0a13d928bcbb657bfe50a5b0",
+    "status": "needs_review",
+    "task": "ksp-fbcgsr"
+  },
+  {
+    "attempt": "ksp-fcg-7ZsRns",
+    "findings": [
+      {
+        "assumptions": "Scalars are modelled as ℚ (the C code may be built with complex scalars, but PetscAbsScalar still returns a nonnegative real, so the conclusion is unchanged); beta and betaold are the values computed at fcg.c:194-195; no NaN considerations (for NaN, `< 0.0` is also false, so the branch stays dead).",
+        "claim": "The indefinite-preconditioner divergence test `if ((i > 0) && (PetscAbsScalar(beta * betaold) < 0.0))` at fcg.c:197 is unsatisfiable for real (and complex) scalars, so the KSP_DIVERGED_INDEFINITE_PC branch at fcg.c:198-201 is dead code; the intended test was presumably the sign test `beta * betaold < 0`.",
+        "evidence": "`PetscAbsScalar` returns a PetscReal, and an absolute value is nonnegative, so `PetscAbsScalar(beta*betaold) < 0.0` is never true. Checked in Lean 4 (core only, ℚ model of the scalars) in Proofs/Solution.lean: `Swarm.absProduct_not_neg (a b : Rat) : ¬ (Rat.abs (a * b) < 0)` and the witness `Swarm.indefinitePC_guard_witness : (1:Rat) * (-1) < 0 ∧ ¬ (Rat.abs ((1:Rat) * (-1)) < 0)`, i.e. beta = 1, betaold = -1 satisfies the intended sign test `beta*betaold = -1 < 0` while the implemented test is false. By contrast the matrix-side guard at fcg.c:206 does use the sign test `PetscSign(PetscRealPart dpi) * PetscSign(PetscRealPart dpiold) < 0`, so the inconsistency is local to line 197.",
+        "line": 197,
+        "path": "src/ksp/ksp/impls/fcg/fcg.c"
+      }
+    ],
+    "revision": "6a416413e7b2a40f0a13d928bcbb657bfe50a5b0",
+    "status": "needs_review",
+    "task": "ksp-fcg"
+  },
+  {
+    "attempt": "ksp-fcg-8Wga8a",
+    "findings": [
+      {
+        "assumptions": "Modelled over `Rat` with `Rat.abs` standing in for `PetscAbsScalar` on a real scalar; `beta` and `betaold` are real scalars so the same argument holds over ℝ. Assumes i > 0 branch reached and scalars are real (not complex), matching PetscAbsScalar's use of PetscRealPart elsewhere.",
+        "claim": "The indefinite-preconditioner guard `if ((i > 0) && (PetscAbsScalar(beta * betaold) < 0.0))` can never fire, so KSP_DIVERGED_INDEFINITE_PC is unreachable; the intended test is a sign change `beta*betaold < 0`, not `|beta*betaold| < 0`.",
+        "evidence": "An absolute value is never strictly negative (`Swarm.absProduct_not_neg : ∀ a b : Rat, ¬ (Rat.abs (a*b) < 0)`). Concrete witness `beta = 1, betaold = -1`: `beta*betaold = -1 < 0` yet `|beta*betaold| = 1`, so the guard is false (`Swarm.indefinitePC_guard_witness`). Note that fcg.c:206-208 does use the correct sign-change test for dpi, so the beta guard is inconsistent with its sibling.",
+        "line": 197,
+        "path": "src/ksp/ksp/impls/fcg/fcg.c"
+      }
+    ],
+    "revision": "6a416413e7b2a40f0a13d928bcbb657bfe50a5b0",
+    "status": "needs_review",
+    "task": "ksp-fcg"
+  },
+  {
+    "attempt": "ksp-groppcg-FqohE6",
+    "findings": [
+      {
+        "assumptions": "Exact arithmetic (no rounding); Vec is 2-dimensional over Int, standing in for PetscScalar; B is any linear operator satisfying z = B r, here diag(1,-1), i.e. not positive definite. Whether the subsequent convergence test of lines 80/126 actually declares convergence depends on ksp->cnvP (e.g. default rtol/atol and whether a relative test divides by this same dp); the finding is about dp not being a residual norm, not about a definite mis-convergence. The code's own comments at lines 61/65/69 assume an SPD B (they write B = A'... with e = x - x*).",
+        "claim": "In the KSP_NORM_NATURAL branch dp = PetscSqrtReal(PetscAbsScalar(gamma)) with gamma = VecDot(r,z) (lines 53/56, and again 105/115-119) is only a genuine residual norm when the preconditioner is SPD. For an indefinite (or merely nonsymmetric) B, gamma = r'·B·r can be zero — or negative, hence reported as sqrt|gamma| rather than the residual norm — while r != 0, so the monitored/convergence quantity dp of lines 77-80 and 117-126 is not a norm of r and need not vanish only at convergence.",
+        "evidence": "Formalized witness in Proofs/Solution.lean: rW = (1,1), zW = (1,-1) = diag(1,-1)·rW (an indefinite preconditioner B with B.f rW = zW realized by the LinMap interface used for KSP_PCApply). There Lemma Swarm.norm_branch_witness (no axioms, checked with #print axioms) proves Vec.dot rW zW = 0, Vec.normSq rW = 2, Vec.normSq zW = 2, rW ≠ zW. Hence on this point the natural branch computes dp = sqrt|0| = 0 while the unpreconditioned branch (line 65) and the preconditioned branch (line 61) both compute dp = sqrt 2 = 1.414..., i.e. the three branches of the same iterate disagree, and the natural branch reports 0 with a nonzero residual. PetscAbsScalar at line 69 removes the NaN for gamma < 0 but does not restore the norm property; KSPCheckDot at lines 68/118 does not detect this.",
+        "line": 69,
+        "path": "src/ksp/ksp/impls/cg/groppcg/groppcg.c"
+      }
+    ],
+    "revision": "6a416413e7b2a40f0a13d928bcbb657bfe50a5b0",
+    "status": "needs_review",
+    "task": "ksp-groppcg"
+  },
+  {
+    "attempt": "ksp-lsqr-fg1yXp",
+    "findings": [
+      {
+        "assumptions": "Assumes the arithmetic is conducted in exact arithmetic and that alpha = 0 (or beta = 0, or both) can be hit in the loop; in floating point the same degenerate input yields NaN/Inf rather than an exact zero, so the diagnosis is about the unguarded division structure, not about a specific bit pattern.",
+        "claim": "`rho = PetscSqrtScalar(rhobar*rhobar + beta*beta)` (line 188) is then used as a divisor at lines 189, 190, 197, 202 and 206 with no zero guard, so the branch rhobar = 0 and beta = 0 makes rho = 0 and the reported/updated quantities undefined (c = 0/0, 1/(rho*rho), phi/rho, theta/rho).",
+        "evidence": "3-4-5 integer witness mirroring line 188 checked in Proofs/Solution.lean: `Swarm.witness_branch` proves (3*5)^2+(4*5)^2 = 25*(5*5) while (3*5)^2+(4*5)^2 != 5*5, i.e. the Pythagorean scaling factor rho^2 = rhobar^2+beta^2 must be nonzero for the orthonormal form c^2+s^2 = 1 (my model hypothesis, `Swarm.pair_norm`, `Swarm.scaled_pair_norm`) to be produced; at (rhobar,beta) = (0,0) the identity degenerates to 0 = 0 and there is no c,s). Reachability: rhobar = -c*alpha (line 192) becomes 0 whenever alpha = 0, which the loop tolerates because line 174 tests `alpha < 0.0` (not `<= 0.0`, unlike the setup check at line 128) and line 181 then skips the 1/alpha scaling; beta = 0 is reachable at line 159 for an exactly terminating bidiagonalization, where line 161 skips scaling and the loop continues rather than stopping.",
+        "line": 188,
+        "path": "src/ksp/ksp/impls/lsqr/lsqr.c"
+      }
+    ],
+    "revision": "6a416413e7b2a40f0a13d928bcbb657bfe50a5b0",
+    "status": "needs_review",
+    "task": "ksp-lsqr"
+  },
+  {
+    "attempt": "ksp-pipebcgs-Vqq4Fe",
+    "findings": [
+      {
+        "assumptions": "IEEE-754 double arithmetic (subnormal results preserved, no flush-to-zero), y = (1e-154, 0) with nu = 1e-308 representable as a subnormal; the mathematical model is over exact integers (2 coordinates), so d1, d2, omega themselves are computed error-free in the witness only as real numbers.",
+        "claim": "The breakdown tests at L118 (`if (d2 == 0.0)`) and L160 (`d2 + beta*d1 - beta*omega*d3 != 0.0`) are exact floating-point zero comparisons; the least-squares invariant they guard (L135/L137) is exact in the integer model, so a tiny-but-nonzero d2 is accepted and the 1/d2 amplification is unbounded.",
+        "evidence": "Witness computed from the modelled operands: q = (1,1), y = (1e-154, 0) gives d2 = (y,y) = 1e-308 (subnormal, so != 0.0 at L118) and d1 = (q,y) = 1e-154, hence omega = d1/d2 = 1e154 at L135 and the L136 update x += alpha*p2 + omega*q2 has magnitude ~1e154. Exactly at d2 = 0 (y = (0,0), q = (1,1)) the C code takes the L118 exit branch, and the cleared-denominator model still returns mkr = 0 — checked as `Swarm.branch_witness`. Invariant `Swarm.proposal` shows (r',y) = 0 and ‖r'‖² = d2*(d2*‖q‖² - (q·y)²) hold for *all* integer q,y, including d2 = 0, so the guard carries no mathematical necessity; it only protects the division `omega = d1/d2`.",
+        "line": 118,
+        "path": "src/ksp/ksp/impls/bcgs/pipebcgs/pipebcgs.c"
+      }
+    ],
+    "revision": "6a416413e7b2a40f0a13d928bcbb657bfe50a5b0",
+    "status": "needs_review",
+    "task": "ksp-pipebcgs"
+  },
+  {
+    "attempt": "ksp-pipecg-Vi9oL9",
+    "findings": [
+      {
+        "assumptions": "Scalar (1-D inner product) abstraction of the vector recurrence with exact arithmetic and exact division; the model treats gamma, delta, alpha_old, beta as scalars that have already been reduced by lines 106/107/127/138; it ignores the preconditioner/matvec (lines 98-99), the vector AXPYs (lines 129-137), ksp->normtype branches (lines 89-117), breakdown detection and floating-point rounding. `alpha_old` on the right of line 128 is the previous iteration's step length (C evaluates the RHS before the store). Note Lean `Int` division truncates toward zero, which is why the witness uses exactly divisible values.",
+        "claim": "The i>0 step length `alpha = gamma / (delta - beta / alpha * gamma)` divides by an unchecked quantity; when the divisor is non-positive the step length is negative (an ascent direction) and when it is zero the division is undefined, and no KSPCheckDot-style guard follows line 128.",
+        "evidence": "Scalar witness with exact integer arithmetic (gamma = r'u = 12 from line 106, gammaold = 6 from line 138 of the previous iteration, delta = w'u = 10 from line 107, previous alpha = 2): beta = 12/6 = 2 (line 127), divisor = 10 - (2/2)*12 = 10 - 12 = -2, alpha = 12/(-2) = -6, i.e. the sign flips versus the i==0 branch value alpha = 12/10 = 1 (line 121). Checked in Lean as `Swarm.proposal`: alphaNext 2 12 6 10 = -6, alphaNext 2 12 6 10 * alphaDenom 2 12 6 10 = 12, alphaCleared 2 12 6 10 = -6, alpha0 12 10 = 1, alpha0 12 10 ≠ alphaNext 2 12 6 10.",
+        "line": 128,
+        "path": "src/ksp/ksp/impls/cg/pipecg/pipecg.c"
+      }
+    ],
+    "revision": "6a416413e7b2a40f0a13d928bcbb657bfe50a5b0",
+    "status": "needs_review",
+    "task": "ksp-pipecg"
+  },
+  {
+    "attempt": "ksp-pipecgrr-XkuOlO",
+    "findings": [
+      {
+        "assumptions": "Exact real/rational arithmetic with delta := VecDot(W,U), gamma := VecDot(R,U) both nonzero as needed; the C code path is i > 0 (line 174 branch), and gammaold != 0 (line 175 needs a nonzero beta denominator). Floating-point: in IEEE the quotient becomes inf or NaN rather than an exception, so the concern is a silent non-finite step, not a crash; no claim is made about whether such scalar data is reachable from a real matrix/preconditioner pair.",
+        "claim": "The pipecgrr step at line 176 `alpha = gamma / (delta - beta / alpha * gamma)` is unguarded against a vanishing denominator, so the scalars can force a division by zero (inf/NaN) for which the code has no check; unlike the residual `gamma` (KSPCheckDot, line 78) and `delta` (used by the convergence test through `dp`), the value `delta - beta/alpha*gamma` is never validated.",
+        "evidence": "Cleared form of line 176 (also in Proofs/Solution.lean, `clearedRel`): Alpha*(D*Gold*A - G*G) = G*Gold*A. Take (G, Gold, A, D) = (2, 1, 1, 4): the denominator factor at line 176 is D*Gold*A - G*G = 4 - 4 = 0 while the right-hand side is G*Gold*A = 2, so the required rational Alpha would satisfy Alpha*0 = 2, which is unsatisfiable: line 176 computes 2/0. Contrast the branch witness (2,1,1,2) formalized in `Swarm.cleared_witness` (denominator -2, Alpha forced to -1 vs 1 for line 169), where the division is well defined. The arithmetic witness Alpha*0 = 2 vs 2 is kernel-checkable by `omega` over Int; it is NOT yet a Lean theorem in Proofs/Solution.lean (only reported here).",
+        "line": 176,
+        "path": "src/ksp/ksp/impls/cg/pipecgrr/pipecgrr.c"
+      }
+    ],
+    "revision": "6a416413e7b2a40f0a13d928bcbb657bfe50a5b0",
+    "status": "needs_review",
+    "task": "ksp-pipecgrr"
+  },
+  {
+    "attempt": "ksp-pipecr-36oWKm",
+    "findings": [
+      {
+        "assumptions": "The witness is analyzed in exact rational arithmetic on the scalar recurrence alone. It is admissible for the recurrences as written but is not claimed to be reachable from the full PIPECR vector recurrences on an SPD operator/history; whether rounding plus the actual A-preconditioned recurrence can drive delta_i gamma_{i-1} alpha_{i-1} <= gamma_i^2 in practice is an open C-level question (the code has no test, no fallback to a non-pipelined alpha, and no breakdown handling for the KSP_NORM_* / converged path).",
+        "claim": "The pipelined step size alpha = gamma/(delta - beta/alpha*gamma) has an unguarded denominator: with admissible scalar data the denominator delta_i - gamma_i^2/(gamma_{i-1} alpha_{i-1}) is not sign-definite, so the computed alpha can change sign and lines 107-109 then update x, u, w in the opposite direction. There is also no guard against alpha == 0 (impossible under line 96 only if delta != 0) or against gammaold == 0 on line 101.",
+        "evidence": "Checked in Lean (Proofs/Solution.lean, `Swarm.proposal`): with gamma = 6, gammaold = 3, delta = 2, alphaOld = 2 the line-96 branch gives step0 6 2 = 3 while the line-101/102 branch gives stepN 6 3 2 2 = -3/2 (denominator 2 - (6/3)/2*6 = -4), so the two branches differ and the sign flips. The denominator in the cleared form is delta*gammaold*alphaOld - gamma^2 = 2*3*2 - 36 = -12 < 0. Companion lemmas: stepN_pos (positivity only holds under the explicit hypothesis 0 < delta - beta/alpha*gamma, which the C code never tests) and branches_agree_at_zero.",
+        "line": 102,
+        "path": "src/ksp/ksp/impls/cr/pipecr/pipecr.c"
+      }
+    ],
+    "revision": "6a416413e7b2a40f0a13d928bcbb657bfe50a5b0",
+    "status": "needs_review",
+    "task": "ksp-pipecr"
+  },
+  {
+    "attempt": "ksp-pipeprcg-IFPU5T",
+    "findings": [
+      {
+        "assumptions": "Abstract scalar model: `mu2 = <p,w> + beta*<p,s_old>` with `<p,w>` taking values 1 (stale W) vs 7 (W=A*rt), `ps=5`, `beta=3`, `nu=32`; exact real arithmetic, integer division modeling `nu/mu`, and `mu ≠ 0` for line 128. Cross-terms of the vector updates (lines 134-141) and the actual matvec/preconditioner (lines 85-86, 153-154) are not modeled.",
+        "claim": "The `rc_w_q` guard at line 158 changes the recomputed inner products `mu = <P,S>`, `delta = <RT,S>`, `gamma = <ST,S>` at line 164 and hence `alpha` at line 128; the two branches are semantically distinct pipelined algorithms, so an invariant must track `<p,w>` and not only `(nu, mu, delta, gamma)`. When `rc_w_q` is false, `W` at line 159 is left stale (`w <- w - alpha*u` from line 137) while `S` at line 140 is built from that same stale `W`, so the recursively predicted `nu` of line 130 and the recomputed `nu = <RT,R>` of line 163 can disagree.",
+        "evidence": "Lean model in Proofs/Solution.lean: `Swarm.branch_witness` proves `muNext 1 5 3 = 16` (recomputed `w=A*rt`, line 159) and `muNext 7 5 3 = 22` (stale `w`) with `16 ≠ 22`; `Swarm.branch_alpha` propagates this to `alpha = nu/mu` (line 128): `32/16 = 2` vs `32/22 = 1`. Both are `by decide`/`by omega` over `Int`, no axioms beyond `propext`/`Quot.sound`.",
+        "line": 158,
+        "path": "src/ksp/ksp/impls/cg/pipeprcg/pipeprcg.c"
+      }
+    ],
+    "revision": "6a416413e7b2a40f0a13d928bcbb657bfe50a5b0",
+    "status": "needs_review",
+    "task": "ksp-pipeprcg"
+  },
+  {
+    "attempt": "ksp-pipeprcg-fNzk30",
+    "findings": [
+      {
+        "assumptions": "Exact scalar arithmetic (PetscScalar real/idealized as Int); delta equals mu at entry as set by line 95; the alpha*mu = nu relation of line 128 is cleared of division, so no claim about mu = 0 is made. The C-level question is whether the pipeline's extra orthogonality condition makes line 130's nu agree with line 163's recomputed (rt,r) — unproven here.",
+        "claim": "The predicted `nu` of line 130 is not guarded against negativity or vanishing, while it drives the division of line 131 (`beta = nu / nu_old`) and the norm of line 112 (`sqrt(|nu|)`); on the first iteration (delta = mu by line 95) it reduces to nu' = alpha^2*gamma - nu, so a sign flip and a zero are both reachable.",
+        "evidence": "Checked Lean model `Swarm.nu_first_iter` (Proofs/Solution.lean): for all Int nu alpha mu gam with alpha*mu = nu, `nu - 2*alpha*mu + alpha^2*gam = -nu + alpha^2*gam`. Concrete witness `Swarm.nu_sign_flip`: nu=alpha=mu=1, gamma=0 gives nu' = -1 (alpha*mu = nu holds), i.e. `beta` at line 131 is negative and `PetscAbsScalar(nu)` of line 112 is required; the recomputed (rt,r) of line 163 has no such obstruction in exact arithmetic.",
+        "line": 130,
+        "path": "src/ksp/ksp/impls/cg/pipeprcg/pipeprcg.c"
+      }
+    ],
+    "revision": "6a416413e7b2a40f0a13d928bcbb657bfe50a5b0",
+    "status": "needs_review",
+    "task": "ksp-pipeprcg"
+  },
+  {
+    "attempt": "ksp-qmrcgs-Zy51HS",
+    "findings": [
+      {
+        "assumptions": "Exact (non-floating-point) arithmetic; `dp = ‖R‖` fresh at the point of use; `normtype != KSP_NORM_NONE` with `chknorm < i+2`, or an alternative invariant tracking the stale value.",
+        "claim": "The quasi-residual scale bookkeeping (lines 169-176: `theta = dp/tau2`, `tau = tau*c`) uses `dp` as if it were the freshly computed norm `‖R‖`, but line 162 only recomputes `dp = ‖R‖` when `ksp->normtype != KSP_NORM_NONE && ksp->chknorm < i + 2`. Otherwise `dp` is the value last stored (initial residual at line 64/67, or converged-norm from an earlier iteration), so `tau`/`theta` are updated from a stale residual norm.",
+        "evidence": "Lines 162-176 in KSPSolve_QMRCGS: `if (ksp->normtype != KSP_NORM_NONE && ksp->chknorm < i + 2) PetscCall(VecNorm(R, NORM_2, &dp));` then `theta = dp / tau2; c = 1.0/PetscSqrtReal(1.0+theta*theta); ... tau = tau * c;`. With `KSP_NORM_NONE` (or once `chknorm >= i+2`) `dp` is never refreshed inside the loop body, yet it still drives `theta` at line 169. My Lean model `Swarm.IsQMRStep T f U` (with `T = tau²`, `f = ‖s‖²`, `U = tau2²`) assumes the step relation `U*(T+f) = T*f` holds exactly, i.e. the analytic quantities are exact; it does not model this conditional/stale-norm dependence, so the checked conclusion `0 < U ∧ U < T ∧ U < f` transfers only when `dp` really is `‖R‖` (or when the norm type is `KSP_NORM_NONE` with exact arithmetic, where the code's `tau` chain no longer tracks the true residual).",
+        "line": 162,
+        "path": "src/ksp/ksp/impls/bcgs/qmrcgs/qmrcgs.c"
+      }
+    ],
+    "revision": "6a416413e7b2a40f0a13d928bcbb657bfe50a5b0",
+    "status": "needs_review",
+    "task": "ksp-qmrcgs"
+  },
+  {
+    "attempt": "snes-bisection-xUr2pl",
+    "findings": [
+      {
+        "assumptions": "Treats `it` and `max_it` as `Int` and ignores that `snες->nfuncs >= snes->max_funcs` (C:46, C:147) can abort the loop earlier via `SNES_LINESEARCH_FAILED_FUNCTION`; also ignores that the tolerance tests at C:88/98/119 can break out before the limit is ever consulted, so the count is an upper bound on iterations, not an exact one.",
+        "claim": "The bisection loop's iteration bound is off by one: the failure test `it > max_it` (C:108) is strict and is evaluated before the counter increment `it++` (C:167), and only after the tolerance tests of C:88/98/119. Consequently `max_it = 0` still permits one full bisection, and `it = max_it` is explicitly allowed rather than rejected.",
+        "evidence": "Modeled by `Swarm.iterLimitExceeded it maxIt := decide (it > maxIt)` and witnessed in `Swarm.proposal` by `iterLimitExceeded 1 1 = false ∧ iterLimitExceeded 2 1 = true` (checked: `#print axioms Swarm.proposal` reports no axioms, `Swarm.proposal` is closed). So with `max_it = 1` the loop body runs for it = 0, 1, 2 before C:114 fails — three bisections, i.e. `max_it + 1` midpoint evaluations.",
+        "line": 108,
+        "path": "src/snes/linesearch/impls/bisection/linesearchbisection.c"
+      }
+    ],
+    "revision": "6a416413e7b2a40f0a13d928bcbb657bfe50a5b0",
+    "status": "needs_review",
+    "task": "snes-bisection"
+  },
+  {
+    "attempt": "snes-bt-XqcRIh",
+    "findings": [
+      {
+        "assumptions": "Model quantities are integer-scaled reals with exact arithmetic; floating-point rounding, `PetscSqr`, `VecDotRealPart`, `VecWAXPY`, `MatMult` and projection are abstracted away. `alpha = bt->alpha > 0` and `lambda > 0` are assumed, as in the executable path. The claim is about the objective branch of the same predicate, not about lines 125-126 themselves, which are correct for the normal-equations branch.",
+        "claim": "In the `objective` branch the initial slope is taken raw from `VecDotRealPart(Y, F, &initslope)` (line 120) and is never sign-normalized (the negation at line 125 and the zero fallback at line 126 run only in the `else`/normal-equations branch). Therefore, when the user-supplied objective's \"gradient\" F is not a descent direction (initslope > 0), the Armijo test at lines 164/231/295, `g <= f + lambda*alpha*initslope`, has a threshold strictly *above* f and accepts steps that increase the merit value, contradicting the sufficient-decrease purpose of the test.",
+        "evidence": "Integer-scaled model in Proofs/Solution.lean: `Swarm.Accepts f g lam alpha slope := g ≤ f + lam*alpha*slope` mirrors line 164. `Swarm.proposal`'s third conjunct proves `Accepts f g lam alpha (initSlope s) → g < f` only for the normalized slope `initSlope s`, which is always < 0 (conjunct 2); i.e. strict decrease is proved exactly under lines 125-126, which the objective branch skips. Witness that the unnormalized sign breaks the guarantee (checked with `decide`): `Swarm.Accepts 10 11 1 2 1 ∧ (10:Int) < 11`, i.e. the test passes with g = 11 > f = 10. Conversely `Swarm.initSlope 5 = -5` makes the same data a strict decrease, and `Swarm.initSlope 0 = -1` excludes the degenerate slope 0 (in the objective branch slope 0 gives threshold f, so only non-strict g ≤ f is accepted and the line search can stall).",
+        "line": 120,
+        "path": "src/snes/linesearch/impls/bt/linesearchbt.c"
+      }
+    ],
+    "revision": "6a416413e7b2a40f0a13d928bcbb657bfe50a5b0",
+    "status": "needs_review",
+    "task": "snes-bt"
+  },
+  {
+    "attempt": "snes-cp-n1rj7h",
+    "findings": [
+      {
+        "assumptions": "Complex scalar configuration; s real part exactly zero while s itself is nonzero; fty such that fty/s overflows or yields NaN. In real-scalar builds s is real and the guard is consistent with the division.",
+        "claim": "The zero-curvature guard at line 141 tests `s == 0.0` on the PetscScalar s, but the step at line 149 divides by PetscRealPart(s). For a nonzero s with Re(s) == 0 (e.g. s = 1i from the complex builds of lines 99/112/136 when fty values are imaginary) the guard does not fire and line 149 computes `PetscRealPart(fty / s)` with Re(s) == 0, producing Inf/NaN. That value is not caught until line 160, and it is also not caught by the minlambda test at 152 (Inf < minlambda is false), so the only protection is the PetscIsInfOrNanReal check, which then sets SNES_LINESEARCH_FAILED_NANORINF instead of taking the intended \"del2Fnrm = 0\" graceful break.",
+        "evidence": "source.txt lines 137-148: `if (PetscRealPart(s) > 0.) s = -s; if (s == 0.0) { ... break; } lambda_update = lambda - PetscRealPart(fty / s);`. The test uses `s`, the quotient uses `PetscRealPart(s)`; with s = 0 + 1i the test `s == 0.0` is false while Re(s) = 0. Lean model counterpart: in Proofs/Solution.lean the divisor of `cpSecant` is the real number `s` itself, so the model cannot exhibit the mismatch — the modelled rule (which is faithful for real scalars) proves `cpSelect ≤ maxlam` (Swarm.proposal clause 2), whereas the C code can leave `lambda` at the previous value with a FAILED reason. Assumption: complex PetscScalar builds (PetscReal/PetscScalar not both real) and a nonzero imaginary s.",
+        "line": 141,
+        "path": "src/snes/linesearch/impls/cp/linesearchcp.c"
+      }
+    ],
+    "revision": "6a416413e7b2a40f0a13d928bcbb657bfe50a5b0",
+    "status": "needs_review",
+    "task": "snes-cp"
+  },
+  {
+    "attempt": "snes-nleqerr-Rz6TIh",
+    "findings": [
+      {
+        "assumptions": "Assumes ynorm > 0 (so theta and mudash are defined, guarding l. 72-83), that the previous-iteration state is available so lambda is initialized by l. 104 rather than l. 112, that count < max_it so the loop is not aborted at l. 128, and that the loop iterates at least once more after the shrink (l. 200 continues the while loop). Also assumes the model's idealization: PetscMin/PetscMax as exact if-then-else, no floating-point rounding, no vector/solver effects (KSPSolve at l. 168, VecNorm at l. 174/186).",
+        "claim": "After the l. 198-199 shrink clamps lambda up to minlambda, the next loop iteration's regularity test (l. 139 `lambda <= minlambda`) fires and overwrites lambda with 1.0 (l. 146), so the code takes the FULL Newton step X - 1.0*Y (l. 147) immediately after the monotonicity test at l. 191 demanded a smaller step. The accepted step length can therefore be 1 instead of the intended minlambda, i.e. the monotonicity/trust-region information from theta >= 1 is discarded.",
+        "evidence": "Lean model in Proofs/Solution.lean: `Swarm.pass_retry_bounds` proves every retry returns r with mlam <= r (PetscMax at l. 199), and `Swarm.pass_boundary` proves pass mlam mlam theta mudash = Outcome.fullNewton for ALL theta, mudash, i.e. `lambda <= minlambda` (l. 139) selects the branch that sets lambda := 1.0 (l. 146) and stores it via l. 246. Concrete instance of the chain: lambda = 2, minlambda = 1/4, mudash = 1/10, theta = 1: l. 198 gives min(1/10, 1) = 1/10, l. 199 raises it to 1/4; the next iteration hits l. 139 with 1/4 <= 1/4 and takes the full step of length 1. The clamp lemma `Swarm.pass_retry_clamped` proves the retry returns exactly minlambda whenever mudash <= minlambda and lambda/2 <= minlambda.",
+        "line": 146,
+        "path": "src/snes/linesearch/impls/nleqerr/linesearchnleqerr.c"
+      }
+    ],
+    "revision": "6a416413e7b2a40f0a13d928bcbb657bfe50a5b0",
+    "status": "needs_review",
+    "task": "snes-nleqerr"
+  },
+  {
+    "attempt": "snes-none-sOqW4V",
+    "findings": [
+      {
+        "assumptions": "Model abstraction: `Vec` = Nat -> Rat, lambda : Rat; viproject (C:24, C:30), snesfunc (C:33), VecNorm (C:34, C:38-41) and the domain-error check (C:35) are not modeled, so \"stale F\" is a C-level reading, not a Lean-proved property of F. Nat subtraction `maxIts - 1` is truncated; for maxIts = 0 the C expression is negative and the comparison is always true, whereas the model's guard is false at iter = 0. This boundary only matters for a zero max_its, which SNES normally rejects.",
+        "claim": "When `linesearch->norms` is false and `snes->iter == snes->max_its - 1`, the guard `linesearch->norms || snes->iter < snes->max_its - 1` is false, so `(*linesearch->ops->snesfunc)(snes, W, F)` (C:33) is skipped, yet `VecCopy(W, X)` (C:51) still overwrites the iterate with the shifted W = X - lambda*Y. The caller therefore receives an X that has moved while F still holds the residual at the previous iterate (and `linesearch->fnorm`, when `norms` is set, is correspondingly stale/derived from `gnorm`).",
+        "evidence": "Lean model in Proofs/Solution.lean: `evaluate norms iter maxIts := norms || iter < maxIts - 1`, with `Swarm.evaluate_false_iff : evaluate false iter maxIts = false ↔ maxIts ≤ iter + 1`. Specializing maxIts = iter + 1 (i.e. iter = max_its - 1) gives `evaluate false iter (iter + 1) = false`, a conjunct of the checked `Swarm.proposal`, while the same theorem's update conjuncts show the C:23/C:29 update still reaches X. Witness: iter = 4, maxIts = 5, norms = false => evaluate = false.",
+        "line": 32,
+        "path": "src/snes/linesearch/impls/none/linesearchnone.c"
+      }
+    ],
+    "revision": "6a416413e7b2a40f0a13d928bcbb657bfe50a5b0",
+    "status": "needs_review",
+    "task": "snes-none"
+  },
+  {
+    "attempt": "snes-secant-nVeMbX",
+    "findings": [
+      {
+        "assumptions": "monitor is non-NULL and the cutting loop reaches C91 (endpoint fnrm is Inf/NaN and lambda <= minlambda); PetscViewerASCIIPrintf keeps C argument order (PETSC_VIEWER_STDOUT semantics, no arg reordering).",
+        "claim": "The failure-path monitor message at C94 claims to report `lambda_min` but passes `(double)lambda` twice, so the printed tol is always equal to the current lambda and never the configured minlambda.",
+        "evidence": "linesearchsecant.c:94 `PetscViewerASCIIPrintf(monitor, \"    Line search: objective function at lambda = %g <= lambda_min = %g is infinity or NaN, ... \", (double)lambda, (double)lambda)` — witness lambda = 1e-8, minlambda = 1e-12 on the C91 branch (`lambda <= minlambda`): message prints \"lambda_min = 1e-8\". Arithmetic/acceptance is unaffected; only the diagnostic value is wrong (second arg should be (double)minlambda). Modeled in Proofs/Solution.lean: `Outcome.stop s.lam` after the minlambda test; the monitor string is deliberately omitted from the model.",
+        "line": 94,
+        "path": "src/snes/linesearch/impls/secant/linesearchsecant.c"
+      }
+    ],
+    "revision": "6a416413e7b2a40f0a13d928bcbb657bfe50a5b0",
+    "status": "needs_review",
+    "task": "snes-secant"
+  },
+  {
+    "attempt": "ts-arkimex-CuVXwr",
+    "findings": [
+      {
+        "assumptions": "Assumes an additive ARKIMEX tableau can exist with `ark->imex == false`; if the type's setup rejects `additive && !imex` then the branches never differ and this is vacuous. Also assumes the rollback branch tracks the same step start x0 used by `ts->vec_sol`.",
+        "claim": "The explicit increment is applied under different guards in the two order branches: the standard-order completion (line 1254) requires `tab->additive && ark->imex`, while the embedded-order completion (lines 1271 and 1282) only requires `tab->additive`. Hence for an additive, non-IMEX tableau the embedded order includes an explicit `b`/`bembed` contribution that the standard order dropped, and the embedded value is not the standard value plus the embedded correction.",
+        "evidence": "Witness with s=1, h=1, x0=0, bt0=bembedt0=1, b0=bembed0=5, ydotI0=ydotRHS0=1, additive=true, imex=false: standard completion (1252-1253 + skipped 1254-1260) gives X = 0 + 1*1*1 = 1; embedded completion (1269-1275) gives X = 0 + 1*1*1 + 1*5*1 = 6. Modeled in Proofs/Solution.lean by `complete`, `complete_implicit_only` (standard, guard `additive && imex`) and `inc`/`rollback` (embedded, guard `additive`). The gap is exactly `inc 1 1 b ydotR = 5`, nonzero, so the two branches disagree whenever `b != 0`.",
+        "line": 1271,
+        "path": "src/ts/impls/arkimex/arkimex.c"
+      }
+    ],
+    "revision": "6a416413e7b2a40f0a13d928bcbb657bfe50a5b0",
+    "status": "needs_review",
+    "task": "ts-arkimex"
+  },
+  {
+    "attempt": "ts-basicsymplectic-LEKtzb",
+    "findings": [
+      {
+        "assumptions": "Autonomous RHS (F, G independent of `ptime`), so the explicit time argument of lines 229/235 is dropped; arithmetic carried out over ℚ (any commutative ring would do); the `if (scheme->c[iter])`/`if (scheme->d[iter])` guards are treated as arithmetic zeros (proved equivalent); the inner ODE solver calls, `TSAdaptCheckStage`, `TSFunctionDomainError`, and stage rejection are not modeled.",
+        "claim": "The internal stage time `ptime` accumulates `scheme->d[iter] * ts->time_step` (line 234) but nothing in TSStep_BasicSymplectic checks ∑ᵢ dᵢ = 1, while line 249 advances the step time by exactly one `next_time_step`. So for any scheme table whose `d` coefficients sum to s ≠ 1, the times used in the RHS evaluations of lines 229/235 are offset from the step time by (s−1)·time_step, and per-stage `ptime` is not synchronized with the outer step clock.",
+        "evidence": "Model of lines 223-237 in Proofs/Solution.lean: `stageTime h t ds = t + h * ds.sum` (Swarm.stageTime_eq) and `Swarm.proposal`: `ds.sum = 1 → stageTime h t ds = t + h`, i.e. line 234's final value coincides with line 249's `ts->ptime += next_time_step` only under the unenforced consistency condition ∑dᵢ = 1. Concrete witness: `Swarm.euler_witness_two_stages : stageTime 1 0 [1, 1] = 2` — with d = [1,1] (sum 2) and time_step = 1 the accumulation reaches 2 = t + 2h, while line 249 still advances `ts->ptime` by 1. Also `Swarm.euler_witness_ne` shows the earlier stage mutations of `solution` persist to line 242/244, so a rejected stage leaves `solution`/local `ptime` already advanced (only `update` subvectors are restored at lines 250-251).",
+        "line": 234,
+        "path": "src/ts/impls/symplectic/basicsymplectic/basicsymplectic.c"
+      }
+    ],
+    "revision": "6a416413e7b2a40f0a13d928bcbb657bfe50a5b0",
+    "status": "needs_review",
+    "task": "ts-basicsymplectic"
+  },
+  {
+    "attempt": "ts-eimex-bYrXrK",
+    "findings": [
+      {
+        "assumptions": "Assumes PETSc may invoke TSInterpolate_EIMEX with ts->ptime == ts->ptime_prev (e.g. after a rejected step / at t0 before any step has been taken), that PetscReal is IEEE-754 binary64 so 0.0/0.0 yields NaN rather than an error, and that no earlier TSEIMEX code path guarantees h > 0. Not verified: whether TSEIMEXSetup/step-level checks (outside lines 149-172) exclude a zero-width interpolation interval at every call site.",
+        "claim": "The interpolation parameter t = (itime - ts->ptime + h) / h is undefined when the step size h = ts->ptime - ts->ptime_prev is exactly zero; no guard at eimex.c:154-157 (nor in TSInterpolate_EIMEX as a whole) prevents this, so the coefficients a,b of eimex.c:163-169 and hence every entry of X become non-finite.",
+        "evidence": "Concrete witness in IEEE-754 double (PetscReal): take ts->ptime = ts->ptime_prev = 5.0 (so h = 0.0, eimex.c:154) and itime = 5.0 (the routine is called with itime = ts->ptime for the ordinary TSStep interpolate path). Then the numerator of eimex.c:157 is (5.0 - 5.0 + 0.0) = 0.0 and the quotient is 0.0/0.0 = NaN. With t = NaN, a = 2*t*t*t - 3*t*t + 1.0 (eimex.c:163) is NaN, b = -(t*t*t - 2*t*t + t)*h (eimex.c:164) is NaN (and for any itime != ptime the quotient is +/-inf, giving |a|,|b| = inf through the cubics); VecAXPBYPCZ at eimex.c:165 then writes NaN into X. The same holds for the second stage at eimex.c:168-170. In the Lean model Proofs/Solution.lean this case is deliberately outside the model: `interp` takes the elapsed fraction t as an argument and never divides by h, so `Swarm.proposal` (endpoint reproduction, partition of unity) is stated only for finite t and says nothing about h = 0.",
+        "line": 157,
+        "path": "src/ts/impls/eimex/eimex.c"
+      }
+    ],
+    "revision": "6a416413e7b2a40f0a13d928bcbb657bfe50a5b0",
+    "status": "needs_review",
+    "task": "ts-eimex"
+  },
+  {
+    "attempt": "ts-eimex-wAw2Dm",
+    "findings": [
+      {
+        "assumptions": "Integer model of the real arithmetic (coefficients and h integral, t = 2, h = 1, components interpreted as scalar components of VecSolPrev/Y/YdotI). Assumes the caller can pass `itime` outside `[ts->ptime_prev, ts->ptime]`; if PETSc guarantees the closed-step restriction at every call site, this finding is vacuous for in-step inputs. Does not model the `/ h` division itself, so the `h = 0` half of the claim is a reading of line 157, not a Lean-checked statement.",
+        "claim": "`t = (itime - ts->ptime + h) / h` is not clamped to the step, so for any `itime > ts->ptime` (and for `h = 0`) the cubic Hermite formula of lines 163-170 extrapolates with unclipped weights; at `t = 2` the weight of the previous solution is 5, not <= 1.",
+        "evidence": "Checked in Lean (Proofs/Solution.lean, `#eval (Swarm.a1 2, Swarm.a2 2, Swarm.b1 2 1, Swarm.b2 2 1)` = `(5, -4, -2, -4)`), and `example : Swarm.interp 1 0 0 0 2 1 = 5`, `example : Swarm.interp 0 0 1 1 2 1 = -6`, `example : Swarm.a1 2 + Swarm.a2 2 = 1` all by `decide`. `t = 2` corresponds to `itime = ts->ptime + h`, i.e. one full step beyond the current time; the partition of unity still holds there (5 + (-4) = 1), but the previous solution is amplified 5x while the derivative terms contribute -6 per unit derivative, so the interpolant is not a convex combination and can leave the range of the endpoint data.",
+        "line": 157,
+        "path": "src/ts/impls/eimex/eimex.c"
+      }
+    ],
+    "revision": "6a416413e7b2a40f0a13d928bcbb657bfe50a5b0",
+    "status": "needs_review",
+    "task": "ts-eimex"
+  },
+  {
+    "attempt": "ts-euler-O7txiX",
+    "findings": [
+      {
+        "assumptions": "Constant step size h=3 accepted at every step (adaptivity at line 33 disabled / returns accept), no rejection path, scalar linear test problem y' = lam*y, exact integer arithmetic (no floating point or VecAYPX kernel effects modelled).",
+        "claim": "The in-place update `VecAYPX(update, ts->time_step, solution)` makes the step's amplification factor exactly `1 + h*lam`; for the admissible input lam = -1, h = 3 this factor is -2, so the iterate grows in modulus although the exact solution decays.",
+        "evidence": "Checked in Lean: `Step.step_y` gives `(step lam h y).y = (1 + h*lam)*y` (from lines 19-20), and `example : (iter (-1) 3 2 (t:=0,y:=1)).y = 4` with `iterate (-1) 3 2 = -2` factor; `#print axioms Swarm.proposal` shows only propext. The closed form `y_n = y_0*(1+h*lam)^n` for lam=-1,h=3 gives y_2=4 while the exact flow at t=6 is e^{-6} ≈ 0.0025.",
+        "line": 20,
+        "path": "src/ts/impls/explicit/euler/euler.c"
+      }
+    ],
+    "revision": "6a416413e7b2a40f0a13d928bcbb657bfe50a5b0",
+    "status": "needs_review",
+    "task": "ts-euler"
+  },
+  {
+    "attempt": "ts-glee-qGP1DB",
+    "findings": [
+      {
+        "assumptions": "Assumes the caller may invoke TSEvaluateStep_GLEE twice with different glee->status (the embeddable-step / step-doubling usage implied by the `done` out-parameter contract), and that ts->time_step can differ from ts->ptime - ts->ptime_prev (true when the step size is adapted or the step ends with a clipped/stage-restricted increment). Assumes a non-NULL `done`. No claim is made that PETSc currently performs such a two-call sequence; the concern is about what the routine's contract permits.",
+        "claim": "The order == tab->order - 1 branch re-derives h from the current step status (lines 443-453: h = ts->time_step for TS_STEP_INCOMPLETE/PENDING, h = ts->ptime - ts->ptime_prev for TS_STEP_COMPLETE) and uses it in ws[j] = h*B[i*s+j] (line 480), while the order == tab->order branch does not rebuild anything on TS_STEP_COMPLETE (line 471 VecCopy(ts->vec_sol,X)). A two-call sequence \"primary at order, then embedded at order-1\" — the pattern an error estimate would use — can therefore pair a stored stage/derivative increment h0 = ts->time_step with an embedded rebuild using h1 = ts->ptime - ts->ptime_prev, which are unrelated once the step size was adapted, so the two interpolants measure different time intervals.",
+        "evidence": "Lean model: Proofs/Solution.lean defines `TSEvaluateStep_GLEE (tab) (order) (x h yd)` with a single `h` shared by both branches, and `stageValue tab x h yd = tab.V*x + h*(tab.B*yd)`, so it faithfully models only the TS_STEP_INCOMPLETE path (as stated in the file header, lines 27-30). No Lean claim covers the TS_STEP_COMPLETE h divergence above; the model's `out_difference` theorem shows the estimate equals (F - Fembed)*stageValue, i.e. it is a pure multiple of h*B*yd, so substituting a different h in the embedded call changes the reported estimate by the factor h1/h0. Concrete witness values in the model: tab with V=B=F=Fembed=1, x=1, yd=1, h0=1 gives both interpolants 2, whereas calling the embedded branch with h1=1/2 gives 3/2, a 25% discrepancy attributable only to h selection.",
+        "line": 474,
+        "path": "src/ts/impls/glee/glee.c"
+      }
+    ],
+    "revision": "6a416413e7b2a40f0a13d928bcbb657bfe50a5b0",
+    "status": "needs_review",
+    "task": "ts-glee"
+  },
+  {
+    "attempt": "ts-mimex-split-nv5LBV",
+    "findings": [
+      {
+        "assumptions": "Model assumes: one unconstrained scalar slot per field/point (d < fdof - fcdof, so constraint dofs are excluded as in lines 180/202); PetscScalar = exact Rat; SNESSolve (line 164) and TSComputeRHSFunction (line 186) are treated as returning the exact stage value `au`, i.e. no solver residual or tolerance; the RHS value is frozen across the two-step accumulation test. The concern is about order of accuracy, not about an incorrect update.",
+        "claim": "The split step is a first-order (Lie) composition: the implicit sub-step is advanced with no `dt` factor at all (line 180 copies the SNESSolve stage value verbatim, and `mimex->stage_time = ptime + time_step` at line 162 is a full step), while the explicit sub-step advances a full `dt` (line 202 `as[d] += dt * au[d]`). No sub-step is taken with `dt/2`, so the composition has splitting error O(dt); reaching second order (Strang) would require half-steps in both sub-steps.",
+        "evidence": "Lean witness in Proofs/Solution.lean: `Swarm.post dt sol stage true = stage` (dt-free, line 180) and `Swarm.post dt sol stage false = sol + dt*stage` (line 202). With sol=3, stage=2, dt=1 the two branches disagree (5 vs 2), and `post 1 3 2 true = post 7 3 2 true` shows the implicit branch ignores dt entirely, versus `post 1 3 2 false = 5` for the explicit branch; `Swarm.post_explicit_two_step` shows two full-dt explicit steps accumulate to `(dt₁+dt₂)*stage`, i.e. no halving anywhere.",
+        "line": 202,
+        "path": "src/ts/impls/mimex/mimex.c"
+      }
+    ],
+    "revision": "6a416413e7b2a40f0a13d928bcbb657bfe50a5b0",
+    "status": "needs_review",
+    "task": "ts-mimex-split"
+  },
+  {
+    "attempt": "ts-rk-3-JqU31b",
+    "findings": [
+      {
+        "assumptions": "Assumes `ssp->nstages` can be 0 or 1 when TSSSPStep_RK_3 is dispatched, i.e. that no earlier `TSSetType`/`TSSSP` setup rejects a stage count below 4; and that the `+ 0.001` truncation on line 94 indeed yields n = 0 for s = 0 and n = 1 for s = 1 (standard truncating cast of an exact small integer).",
+        "claim": "The guard `PetscCheck(n * n == s, ...)` on line 96 does not enforce the message's documented requirement \"must be a square number at least 4\": with `n` computed as `(PetscInt)(sqrt(s) + 0.001)` on line 94, both `s = 0` (n = 0) and `s = 1` (n = 1) satisfy `n*n == s`, so the check passes while `r = s - n` on line 95 is 0. The very next statements divide by that quantity (`1.*i/(s-n)` on line 101 and `dt/r` on line 105), and for `s = 1` line 116 evaluates `(1.*i - n)/(s-n)` and line 120 evaluates `(n-1.)*dt/(r*(2*n-1))`, i.e. 0/0 and dt/0.",
+        "evidence": "Model checked in Proofs/Solution.lean: `R n = n*(n-1)` (ssp.c:95 as `s-n` under `s = n*n`), with `R 0 = 0` and `R 1 = 0` by `decide`/`rfl` (`R 0` and `R 1` reduce to `0`), whereas `Swarm.R_pos` only applies under the extra hypothesis `2 ≤ n` (i.e. s ≥ 4) which the C check does not impose. So the positivity of the loop denominator used throughout TSSSPStep_RK_3 rests on an unenforced hypothesis, not on line 96.",
+        "line": 96,
+        "path": "src/ts/impls/explicit/ssp/ssp.c"
+      }
+    ],
+    "revision": "6a416413e7b2a40f0a13d928bcbb657bfe50a5b0",
+    "status": "needs_review",
+    "task": "ts-rk-3"
+  },
+  {
+    "attempt": "ts-rosw-qwVP5J",
+    "findings": [
+      {
+        "assumptions": "PetscScalar is binary64, VecMAXPY accumulates stage by stage in index order, and the error estimator consumes the order-(p-1) value produced at lines 1110-1113. If PETSc is built with extended precision or if the tableau weights are dyadic (exact in binary64), the discrepancy shrinks to zero.",
+        "claim": "The rollback-and-recomplete branch forms the weights `w[i] = tab->bembedt[i] - tab->bt[i]` and then applies one `VecMAXPY`, i.e. it evaluates `ts->vec_sol + Σ_i (bembedt_i - bt_i) * Y_i`. In exact arithmetic this equals `(ts->vec_sol + Σ_i bemt_i Y_i) - Σ_i bt_i Y_i` (checked as `Swarm.dot_sub` and `Swarm.embedded_eq_full_plus_correction` over Int), but the two forms are not equal in IEEE double when the individual `bembedt_i` and `bt_i` differ in magnitude and the stages `Y_i` are large; the difference-then-sum order introduces cancellation/rounding that can be larger than the embedded estimate being computed.",
+        "evidence": "Exact-arithmetic identity checked in Lean 4 (`Mathlib`-free): `Swarm.dot_sub : dot (fun i => w i - v i) Y = dot w Y - dot v Y` and `Swarm.embedded_eq_full_plus_correction`. Float counterexample (assumption: IEEE-754 binary64, left-to-right summation as in VecMAXPY): s = 1, bt[0] = 0.1, bembedt[0] = 0.3, Y[0] = 1e17, ts->vec_sol = 0 gives (0.3-0.1)*1e17 = 19999999999999998 while 0.3*1e17 - 0.1*1e17 = 20000000000000000, differing by 2 (about 1 ulp at 2e16). The Lean model is exact over Int and therefore cannot detect this; the C code's floating-point ordering is what introduces it.",
+        "line": 1111,
+        "path": "src/ts/impls/rosw/rosw.c"
+      }
+    ],
+    "revision": "6a416413e7b2a40f0a13d928bcbb657bfe50a5b0",
+    "status": "needs_review",
+    "task": "ts-rosw"
+  },
+  {
+    "attempt": "ts-theta-2A4E6D",
+    "findings": [
+      {
+        "assumptions": "PetscReal is the default double precision (no `--with-precision=single/__fp16/quad`); `--with-fc=0` etc. irrelevant. Only the non-endpoint branch (lines 230-233) is modelled; `endpoint == PETSC_TRUE` uses `VecCopy(th->X, vec_sol)` at line 228 instead. Roundoff of the SNESSolve at line 223 is abstracted to the hypothesis `X - X0 = b*(Theta*dt)`.",
+        "claim": "The theta update `vec_sol += time_step * Xdot` with `Xdot = (X - X0)/(Theta*time_step)` (lines 212, 230, 233) is exact on affine-in-time solutions only in exact arithmetic; with PetscReal = IEEE binary64 the composed evaluation differs from the mathematically equal `(X - X0)/Theta` by about 1 ulp, so the exactness property proved in `Swarm.proposal` (over Rat) does not transfer to the C float path.",
+        "evidence": "Lean model in Proofs/Solution.lean: `shift` (line 212), `xdot`/`xdotC` (line 230), `newtonStep` (line 233), `shift_mul` (`shift*Theta*dt = 1`, exact over Rat) and `proposal :: ∀ a b t0 θ dt X0 X, θ*dt ≠ 0 → X0 = a+b*t0 → X-X0 = b*(θ*dt) → newtonStep θ dt X0 X = a+b*(t0+dt)`. Float witness (#eval in the same context, `==` on Float): for (dt, θ, Δ) ∈ {(0.2,7,3), (0.7,0.3,2), (0.1,0.7,1)} the value `dt*((1/(θ*dt))*Δ)` differs from `Δ/θ` — in each case by exactly one ulp (relative difference ~1e-16, computed as `(a-b)/(b-b*0.9999999999999999)` = ±1.0), while the other tested triples agree exactly.",
+        "line": 233,
+        "path": "src/ts/impls/implicit/theta/theta.c"
+      }
+    ],
+    "revision": "6a416413e7b2a40f0a13d928bcbb657bfe50a5b0",
+    "status": "needs_review",
+    "task": "ts-theta"
+  },
+  {
+    "attempt": "ts-veclte-isKWcU",
+    "findings": [
+      {
+        "assumptions": "Assumes the counts passed to LagrangeBasisDers (`n + 0` at line 141, `n + 1` at line 143) are the number of interpolation nodes and that no earlier `TSBDF_CheckOrder`-style clamp exists before TSBDF_VecLTE is invoked; the excerpt covers lines 132-148 only, so I did not verify callers. Also assumes PetscScalar is not larger than the element size used for the size-8 bound (no padding beyond the declared 8 slots).",
+        "claim": "The fixed-size stack arrays `a[8]`, `b[8]`, `alpha[8]` (line 138) are written at index `n = order + 1` (line 142 `a[n] = 0`) and up to index `n` by the loop `for (i = 0; i < n + 1; i++)` (line 144), i.e. `order + 2` slots are used, so `order ≥ 7` writes out of bounds; no guard is present in the function even though the array size is a compile-time constant.",
+        "evidence": "Line 135 sets n = order + 1; line 138 declares PetscScalar a[8], b[8], alpha[8]; line 142 writes a[n]; line 144's loop bound n+1 = order+2. Witness: order = 7 gives n = 8, so `a[n] = 0` touches a[8] and the loop writes alpha[0..8], both past the 8-element arrays. order = 6 (n = 7) is the largest safe order: exactly 8 slots (indices 0..7). A caller passing order = 7 (or any value reaching this routine without an order ≤ 6 check elsewhere) triggers the overflow.",
+        "line": 144,
+        "path": "src/ts/impls/bdf/bdf.c"
+      }
+    ],
+    "revision": "6a416413e7b2a40f0a13d928bcbb657bfe50a5b0",
+    "status": "needs_review",
+    "task": "ts-veclte"
+  }
+]

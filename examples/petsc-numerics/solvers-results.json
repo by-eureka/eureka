@@ -1,0 +1,379 @@
+{
+  "revision": "6a416413e7b2a40f0a13d928bcbb657bfe50a5b0",
+  "plan_sha256": "49658ce5678de6425e598dae25cc08f30af15edf6645e52c54725bc402c0692d",
+  "totals": {
+    "attempts": 85,
+    "by_role": {
+      "lead": {
+        "deepseek-flash": {
+          "cached_input_tokens": 782080,
+          "input_tokens": 813526,
+          "output_tokens": 26678,
+          "reasoning_tokens": 14085
+        },
+        "unrecorded": {
+          "cached_input_tokens": 27317632,
+          "input_tokens": 28307542,
+          "output_tokens": 1117423,
+          "reasoning_tokens": 755545
+        }
+      }
+    },
+    "missing_receipts": 0,
+    "reported_models": 42,
+    "retry_attempts": 43,
+    "terminations": {
+      "reported": 42,
+      "startup_error": 2,
+      "turn_limit": 41
+    },
+    "turns": 1313,
+    "unfinished_tasks": 0,
+    "usage": {
+      "cached_input_tokens": 28099712,
+      "input_tokens": 29121068,
+      "output_tokens": 1144101,
+      "reasoning_tokens": 769630
+    },
+    "verified_contracts": 0,
+    "verified_theorems": 0
+  },
+  "tasks": {
+    "ksp-bcgs": {
+      "status": "reported",
+      "attempts": 2,
+      "module_replay": {
+        "accepted": true,
+        "exit_code": 0
+      }
+    },
+    "ksp-bcgsl": {
+      "status": "reported",
+      "attempts": 1,
+      "module_replay": {
+        "accepted": true,
+        "exit_code": 0
+      }
+    },
+    "ksp-bicg": {
+      "status": "reported",
+      "attempts": 2,
+      "module_replay": {
+        "accepted": true,
+        "exit_code": 0
+      }
+    },
+    "ksp-cg": {
+      "status": "reported",
+      "attempts": 2,
+      "module_replay": {
+        "accepted": true,
+        "exit_code": 0
+      }
+    },
+    "ksp-cg-singlereduction": {
+      "status": "reported",
+      "attempts": 2,
+      "module_replay": {
+        "accepted": true,
+        "exit_code": 0
+      }
+    },
+    "ksp-cgls": {
+      "status": "reported",
+      "attempts": 2,
+      "module_replay": {
+        "accepted": true,
+        "exit_code": 0
+      }
+    },
+    "ksp-cgne": {
+      "status": "reported",
+      "attempts": 2,
+      "module_replay": {
+        "accepted": true,
+        "exit_code": 0
+      }
+    },
+    "ksp-cgs": {
+      "status": "reported",
+      "attempts": 2,
+      "module_replay": {
+        "accepted": true,
+        "exit_code": 0
+      }
+    },
+    "ksp-chebyshev-firstkind": {
+      "status": "reported",
+      "attempts": 2,
+      "module_replay": {
+        "accepted": true,
+        "exit_code": 0
+      }
+    },
+    "ksp-chebyshev-fourthkind": {
+      "status": "reported",
+      "attempts": 2,
+      "module_replay": {
+        "accepted": true,
+        "exit_code": 0
+      }
+    },
+    "ksp-cr": {
+      "status": "reported",
+      "attempts": 2,
+      "module_replay": {
+        "accepted": true,
+        "exit_code": 0
+      }
+    },
+    "ksp-fbcgs": {
+      "status": "reported",
+      "attempts": 2,
+      "module_replay": {
+        "accepted": true,
+        "exit_code": 0
+      }
+    },
+    "ksp-fbcgsr": {
+      "status": "reported",
+      "attempts": 2,
+      "module_replay": {
+        "accepted": true,
+        "exit_code": 0
+      }
+    },
+    "ksp-fcg": {
+      "status": "reported",
+      "attempts": 3,
+      "module_replay": {
+        "accepted": true,
+        "exit_code": 0
+      }
+    },
+    "ksp-gcr-cycle": {
+      "status": "reported",
+      "attempts": 3,
+      "module_replay": {
+        "accepted": true,
+        "exit_code": 0
+      }
+    },
+    "ksp-groppcg": {
+      "status": "reported",
+      "attempts": 2,
+      "module_replay": {
+        "accepted": true,
+        "exit_code": 0
+      }
+    },
+    "ksp-lsqr": {
+      "status": "reported",
+      "attempts": 1,
+      "module_replay": {
+        "accepted": true,
+        "exit_code": 0
+      }
+    },
+    "ksp-pipebcgs": {
+      "status": "reported",
+      "attempts": 2,
+      "module_replay": {
+        "accepted": true,
+        "exit_code": 0
+      }
+    },
+    "ksp-pipecg": {
+      "status": "reported",
+      "attempts": 2,
+      "module_replay": {
+        "accepted": true,
+        "exit_code": 0
+      }
+    },
+    "ksp-pipecgrr": {
+      "status": "reported",
+      "attempts": 2,
+      "module_replay": {
+        "accepted": true,
+        "exit_code": 0
+      }
+    },
+    "ksp-pipecr": {
+      "status": "reported",
+      "attempts": 2,
+      "module_replay": {
+        "accepted": true,
+        "exit_code": 0
+      }
+    },
+    "ksp-pipeprcg": {
+      "status": "reported",
+      "attempts": 2,
+      "module_replay": {
+        "accepted": true,
+        "exit_code": 0
+      }
+    },
+    "ksp-qcg": {
+      "status": "reported",
+      "attempts": 2,
+      "module_replay": {
+        "accepted": true,
+        "exit_code": 0
+      }
+    },
+    "ksp-qmrcgs": {
+      "status": "reported",
+      "attempts": 4,
+      "module_replay": {
+        "accepted": true,
+        "exit_code": 0
+      }
+    },
+    "snes-bisection": {
+      "status": "reported",
+      "attempts": 2,
+      "module_replay": {
+        "accepted": true,
+        "exit_code": 0
+      }
+    },
+    "snes-bt": {
+      "status": "reported",
+      "attempts": 2,
+      "module_replay": {
+        "accepted": true,
+        "exit_code": 0
+      }
+    },
+    "snes-cp": {
+      "status": "reported",
+      "attempts": 1,
+      "module_replay": {
+        "accepted": true,
+        "exit_code": 0
+      }
+    },
+    "snes-nleqerr": {
+      "status": "reported",
+      "attempts": 2,
+      "module_replay": {
+        "accepted": true,
+        "exit_code": 0
+      }
+    },
+    "snes-none": {
+      "status": "reported",
+      "attempts": 2,
+      "module_replay": {
+        "accepted": true,
+        "exit_code": 0
+      }
+    },
+    "snes-secant": {
+      "status": "reported",
+      "attempts": 2,
+      "module_replay": {
+        "accepted": true,
+        "exit_code": 0
+      }
+    },
+    "ts-arkimex": {
+      "status": "reported",
+      "attempts": 2,
+      "module_replay": {
+        "accepted": true,
+        "exit_code": 0
+      }
+    },
+    "ts-basicsymplectic": {
+      "status": "reported",
+      "attempts": 2,
+      "module_replay": {
+        "accepted": true,
+        "exit_code": 0
+      }
+    },
+    "ts-eimex": {
+      "status": "reported",
+      "attempts": 2,
+      "module_replay": {
+        "accepted": true,
+        "exit_code": 0
+      }
+    },
+    "ts-euler": {
+      "status": "reported",
+      "attempts": 2,
+      "module_replay": {
+        "accepted": true,
+        "exit_code": 0
+      }
+    },
+    "ts-glee": {
+      "status": "reported",
+      "attempts": 2,
+      "module_replay": {
+        "accepted": true,
+        "exit_code": 0
+      }
+    },
+    "ts-irk": {
+      "status": "reported",
+      "attempts": 2,
+      "module_replay": {
+        "accepted": true,
+        "exit_code": 0
+      }
+    },
+    "ts-mimex-split": {
+      "status": "reported",
+      "attempts": 2,
+      "module_replay": {
+        "accepted": true,
+        "exit_code": 0
+      }
+    },
+    "ts-rk": {
+      "status": "reported",
+      "attempts": 2,
+      "module_replay": {
+        "accepted": true,
+        "exit_code": 0
+      }
+    },
+    "ts-rk-3": {
+      "status": "reported",
+      "attempts": 2,
+      "module_replay": {
+        "accepted": true,
+        "exit_code": 0
+      }
+    },
+    "ts-rosw": {
+      "status": "reported",
+      "attempts": 2,
+      "module_replay": {
+        "accepted": true,
+        "exit_code": 0
+      }
+    },
+    "ts-theta": {
+      "status": "reported",
+      "attempts": 2,
+      "module_replay": {
+        "accepted": true,
+        "exit_code": 0
+      }
+    },
+    "ts-veclte": {
+      "status": "reported",
+      "attempts": 2,
+      "module_replay": {
+        "accepted": true,
+        "exit_code": 0
+      }
+    }
+  }
+}
