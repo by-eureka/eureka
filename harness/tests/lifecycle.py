@@ -353,6 +353,48 @@ class Lifecycle(unittest.TestCase):
         self.assertEqual(Path(receipt['candidate']).read_text(), (self.template / 'Proofs/Solution.lean').read_text())
         self.assert_attempt_contract(receipt)
 
+    def test_launch_diagnostics_identify_missing_inputs_and_credentials(self):
+        self.server.respond = lambda _: self.fail('invalid launch contacted the model')
+        for flag, detail in [('--template', 'open template'), ('--packages', 'open prepared packages')]:
+            with self.subTest(flag=flag):
+                index = self.args.index(flag) + 1
+                previous = self.args[index]
+                self.args[index] = str(self.dir / 'does-not-exist')
+                try:
+                    result = self.run_harness()
+                finally:
+                    self.args[index] = previous
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertIn(detail, result.stderr)
+                self.assertIn(str(self.dir / 'does-not-exist'), result.stderr)
+        result = self.run_harness(env_overrides={'DEEPSEEK_API_KEY': None, 'OPENAI_API_KEY': None})
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn('set DEEPSEEK_API_KEY or OPENAI_API_KEY', result.stderr)
+        self.assertEqual(self.records(), [])
+
+    def test_seed_survives_remote_transport_and_can_be_verified_offline(self):
+        self.server.respond = lambda _: self.fail('a zero-turn run contacted the model')
+        self.args[self.args.index('--max-turns') + 1] = '0'
+        seed = self.dir / 'seed.lean'
+        seed.write_text(PROOF)
+        transport = ROOT / 'harness/tests/fixtures/orchestration_pod.py'
+        no_keys = {'DEEPSEEK_API_KEY': None, 'OPENAI_API_KEY': None}
+        result = self.run_harness('--tapis-backend', str(transport), '--no-bearer-auth',
+                                  '--seed', str(seed), '--dont-give-up', env_overrides=no_keys)
+        self.assertEqual(result.returncode, 2, result.stderr)
+        receipt, = self.records()
+        self.assertEqual(receipt['termination'], 'turn_limit')
+        candidate = Path(receipt['candidate'])
+        self.assertEqual(candidate.read_bytes(), seed.read_bytes())
+
+        result = self.run_harness('--verify-only', str(candidate), env_overrides=no_keys)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('VERIFIED ', result.stdout)
+        verified, = self.dir.glob('pool-*/attempts/reverification/result.json')
+        saved = json.loads(verified.read_text())
+        self.assertEqual(saved['status'], 'verified')
+        self.assertEqual(Path(saved['candidate']).read_bytes(), seed.read_bytes())
+
     def test_missing_packages_stop_before_model_requests(self):
         self.args[self.args.index('--template') + 1] = str(ROOT / 'examples/simple')
         packages = self.dir / 'empty-packages'

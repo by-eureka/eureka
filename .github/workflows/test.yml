@@ -189,6 +189,7 @@ jobs:
           host=$(rustc -vV | sed -n 's/^host: //p')
           tools="$(rustc --print sysroot)/lib/rustlib/$host/bin"
           "$tools/llvm-profdata" merge -sparse "$RUNNER_TEMP"/cli-profiles/*.profraw -o "$RUNNER_TEMP/cli.profdata"
+          "$tools/llvm-cov" show harness/target/debug/harness -instr-profile="$RUNNER_TEMP/cli.profdata" harness/src/main.rs | awk -F'|' '$2 ~ /^ *0 *$/ {print}'
           "$tools/llvm-cov" export harness/target/debug/harness -instr-profile="$RUNNER_TEMP/cli.profdata" -summary-only harness/src/main.rs > "$RUNNER_TEMP/cli-lifecycle.json"
           jq -e '
             [.data[].files[] | select(.filename | endswith("/harness/src/main.rs")) | .summary] as $cli
