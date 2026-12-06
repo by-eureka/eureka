@@ -32,3 +32,7 @@ pub mod verify;
 mod codex_patch;
 pub mod proof_files;
 pub mod workflow;
+
+#[cfg(test)]
+#[path = "../tests/unit/model_fixture.rs"]
+mod model_fixture;
