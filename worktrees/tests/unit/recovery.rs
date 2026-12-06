@@ -334,3 +334,126 @@ fn review_after_an_uncertain_commit_identifies_the_visible_result_and_cause() {
     assert!(matches!(failure, Error::CorruptStore(_)));
     assert!(failure.source().is_none());
 }
+
+#[test]
+fn restored_support_files_keep_their_original_bytes_and_executable_bits() {
+    let f = Fixture::new();
+    let support = "prepare";
+    let original = b"prepare step A";
+    let script = f.source.join(support);
+    fs::write(&script, original).unwrap();
+    fs::set_permissions(&script, fs::Permissions::from_mode(0o700)).unwrap();
+    let pool = f.pool();
+    let t = task(&pool);
+    let published = t.publish(verified(&t, b"accepted proof")).unwrap();
+    let winner = published.published();
+    let restored = winner.root().join(support);
+
+    for bytes in [b"prepare step B".as_slice(), b"", b"prepare step A twice"] {
+        fs::write(&restored, bytes).unwrap();
+        assert!(matches!(t.winner(), Err(Error::CorruptStore(path)) if path == winner.dir));
+    }
+    fs::write(&restored, original).unwrap();
+    fs::set_permissions(&restored, fs::Permissions::from_mode(0o600)).unwrap();
+    assert!(matches!(t.winner(), Err(Error::CorruptStore(path)) if path == winner.dir));
+    fs::set_permissions(&restored, fs::Permissions::from_mode(0o700)).unwrap();
+    let retried = t.publish(verified(&t, b"later proof")).unwrap();
+    assert!(matches!(retried, PublishOutcome::AlreadyWon(_)));
+    assert_eq!(
+        fs::read(retried.published().file()).unwrap(),
+        b"accepted proof"
+    );
+}
+
+#[test]
+fn rejected_and_oversized_reports_leave_the_task_open_for_a_valid_proof() {
+    struct Report;
+    impl Verifier for Report {
+        fn policy_id(&self) -> &str {
+            "report-v1"
+        }
+        fn verify(&self, input: &Verification<'_>) -> Result<String, VerifyError> {
+            let proof = fs::read(input.root().join(input.target().as_path()))?;
+            match proof.as_slice() {
+                b"unfinished" => Err(VerifyError::Rejected("proof is unfinished".into())),
+                b"too long" => Ok("r".repeat(MAX_REPORT + 1)),
+                _ => Ok("r".repeat(MAX_REPORT)),
+            }
+        }
+    }
+    let f = Fixture::new();
+    let pool = Pool::create(&f.source, &f.store, Options::default(), Arc::new(Report)).unwrap();
+    let t = task(&pool);
+    assert!(matches!(
+        t.attempt("a".repeat(MAX_REPORT + 1)),
+        Err(Error::LimitExceeded("agent label"))
+    ));
+    let freeze = |source: &[u8]| {
+        let mut attempt = t.attempt("first").unwrap();
+        attempt.write(source).unwrap();
+        attempt.freeze().unwrap()
+    };
+    let rejected = freeze(b"unfinished").verify().err().unwrap();
+    assert!(matches!(&rejected, Error::Rejected(reason) if reason == "proof is unfinished"));
+    assert!(rejected.to_string().contains("proof is unfinished"));
+    assert!(matches!(
+        freeze(b"too long").verify(),
+        Err(Error::LimitExceeded("verification report"))
+    ));
+    assert!(t.winner().unwrap().is_none());
+    assert_eq!(
+        fs::read_dir(pool.store().join("scratch")).unwrap().count(),
+        0
+    );
+
+    let another = pool.task(RelPath::new("Other.lean").unwrap()).unwrap();
+    assert!(matches!(
+        another.publish(freeze(b"valid").verify().unwrap()),
+        Err(Error::WrongTask)
+    ));
+    assert!(another.winner().unwrap().is_none());
+    let published = t.publish(freeze(b"valid").verify().unwrap()).unwrap();
+    assert_eq!(published.published().report().unwrap().len(), MAX_REPORT);
+    assert_eq!(t.winner().unwrap().unwrap().agent().unwrap(), "first");
+}
+
+#[test]
+fn invalid_proof_modules_leave_no_result_slots_and_a_new_target_can_still_win() {
+    let f = Fixture::new();
+    fs::create_dir(f.source.join("Proofs")).unwrap();
+    let helper = RelPath::new("Proofs/Helper.lean").unwrap();
+    fs::write(f.source.join(helper.as_path()), b"helper").unwrap();
+    let options = Options {
+        additional_targets: [helper.clone()].into(),
+        ..Options::default()
+    };
+    let pool = Pool::create(&f.source, &f.store, options, Arc::new(Accept)).unwrap();
+    for (target, reason) in [
+        ("Proofs/Helper.lean", "distinct template file"),
+        ("Proofs", "target is a directory"),
+        ("Proofs/.lake/Main.lean", "excluded"),
+        ("Missing/Main.lean", "target parent"),
+        ("Solution.lean/Main.lean", "target parent"),
+    ] {
+        let Err(Error::InvalidConfiguration(message)) = pool.task(RelPath::new(target).unwrap())
+        else {
+            panic!("expected an invalid target: {target}");
+        };
+        assert!(message.contains(reason), "{target}: {message}");
+    }
+    assert_eq!(
+        fs::read_dir(pool.store().join("results")).unwrap().count(),
+        0
+    );
+    let t = pool
+        .task(RelPath::new("Proofs/Main.lean").unwrap())
+        .unwrap();
+    let result = t.publish(verified(&t, b"new main")).unwrap();
+    let winner = result.published();
+    assert_eq!(fs::read(winner.file()).unwrap(), b"new main");
+    assert_eq!(
+        fs::read(winner.root().join(helper.as_path())).unwrap(),
+        b"helper"
+    );
+    assert!(!f.source.join("Proofs/Main.lean").exists());
+}

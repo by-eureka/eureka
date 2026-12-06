@@ -167,7 +167,10 @@ fn independently_checks_each_named_theorem_against_the_unedited_project() {
     let template = fixture.0.join("template");
     let helper = RelPath::new("Proofs/Helper.lean").unwrap();
     let primary = RelPath::new("Proofs/Candidate.lean").unwrap();
-    let goal = "theorem helper : 1 + 1 = 2 := ";
+    let support = "Proofs/Constants.lean";
+    let constants = "def expectedSum : Nat := 2\n";
+    fs::write(template.join(support), constants).unwrap();
+    let goal = "import Proofs.Constants\ntheorem helper : 1 + 1 = expectedSum := ";
     let root = "import Proofs.Helper\ntheorem another : True := ";
     fs::write(template.join(helper.as_path()), format!("{goal}by sorry")).unwrap();
     fs::write(template.join(primary.as_path()), format!("{root}by sorry")).unwrap();
@@ -179,15 +182,15 @@ fn independently_checks_each_named_theorem_against_the_unedited_project() {
     )
     .unwrap();
     fs::write(template.join("config.json"), r#"{"challenge_module":"Proofs.Challenge","solution_module":"Proofs.Candidate","theorem_names":["helper","another"],"permitted_axioms":["propext","Quot.sound","Classical.choice"]}"#).unwrap();
-    let verifier = LeanVerifier::from_template(&template).unwrap();
+    let verifier = Arc::new(LeanVerifier::from_template(&template).unwrap());
     let options = Options {
         additional_targets: [helper.clone()].into(),
         ..Options::default()
     };
     let store = fixture.0.join("store");
     fs::create_dir(&store).unwrap();
-    let pool = Pool::create(&template, &store, options, Arc::new(verifier)).unwrap();
-    let task = pool.task(primary).unwrap();
+    let pool = Pool::create(&template, &store, options.clone(), verifier.clone()).unwrap();
+    let task = pool.task(primary.clone()).unwrap();
     for (proof, expected) in [
         (format!("{goal}rfl"), true),
         (format!("{goal}by sorry"), false),
@@ -214,6 +217,24 @@ fn independently_checks_each_named_theorem_against_the_unedited_project() {
             );
         }
     }
+
+    let reopened = Pool::open(pool.store(), options, verifier).unwrap();
+    let task = reopened.task(primary).unwrap();
+    let winner = task.winner().unwrap().unwrap();
+    let file = winner.root().join(support);
+    let saved = fixture.0.join("saved-constants.lean");
+    fs::rename(&file, &saved).unwrap();
+    assert!(matches!(task.winner(), Err(Error::CorruptStore(_))));
+    fs::rename(saved, file).unwrap();
+    let recovered = task.winner().unwrap().unwrap();
+    assert_eq!(
+        fs::read_to_string(recovered.root().join(support)).unwrap(),
+        constants
+    );
+    assert_eq!(
+        fs::read_to_string(recovered.root().join(helper.as_path())).unwrap(),
+        format!("{goal}rfl")
+    );
 }
 
 #[test]
