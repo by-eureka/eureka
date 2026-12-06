@@ -25,6 +25,8 @@ Use a dedicated clone for each channel. The [quick start](README.md#quick-start)
    gh pr create --base dev
    ~~~
 
+The `rust-unit-coverage` artifact contains JSON totals and LCOV files for both Rust unit suites. Run `gh run download RUN_ID -n rust-unit-coverage` for the commit you are testing. In each LCOV file, `SF:` names the source and `DA:line,0` marks an unexecuted line.
+
 ## Change the documentation
 
 Before implementing a user-facing change, put the reader's task and expected result in the issue. Invite the reader to try the example. Update the guide in the same PR as the behavior and record which steps you tested. A question, correction or reproduction is enough to [open a documentation issue](https://github.com/by-eureka/eureka/issues/new).
