@@ -15,7 +15,7 @@ jobs:
           components: rustfmt
       - run: cargo fmt --manifest-path harness/Cargo.toml --check
       - run: cargo fmt --manifest-path worktrees/Cargo.toml --check
-      - run: cargo test --locked --manifest-path harness/Cargo.toml --lib --bin harness --test responses
+      - run: cargo test --locked --manifest-path harness/Cargo.toml --lib --bin harness --test responses --test cli_exit
       - run: cargo test --locked --manifest-path worktrees/Cargo.toml
       - run: python3 -m unittest discover -s harness/tests -p 'test_*.py'
   retrieval:
@@ -70,6 +70,10 @@ jobs:
               | {file: .filename, lines: .summary.lines, functions: .summary.functions}] as $files
             | if ($files | length == 7 and all(.[]; [.lines, .functions] | all(.[]; .count > 0 and .covered == .count)))
               then $files[] else error("Incomplete controller coverage: \($files)") end
+          ' harness-unit.json
+          jq -e '
+            .data[].files[] | select(.filename | endswith("/harness/src/main.rs")) | .summary
+            | .lines.percent >= 80 and .functions.percent >= 75
           ' harness-unit.json
           jq -e '
             .data[].files[] | select(.filename | endswith("/harness/src/verify.rs")) | .summary
@@ -171,10 +175,34 @@ jobs:
           COPY . /opt/lean
           RUN mkdir -p /opt/elan/toolchains && ln -s /opt/lean /opt/elan/toolchains/leanprover--lean4---v4.35.0
           DOCKERFILE
-          cargo build --locked --manifest-path harness/Cargo.toml
+          rustup component add llvm-tools-preview
+          cargo rustc --locked --manifest-path harness/Cargo.toml --bin harness -- -C instrument-coverage
+          mkdir "$RUNNER_TEMP/cli-profiles"
+          export LLVM_PROFILE_FILE="$RUNNER_TEMP/cli-profiles/%m-%p.profraw"
           python3 -m venv "$RUNNER_TEMP/lifecycle"
           "$RUNNER_TEMP/lifecycle/bin/pip" install -r harness/tests/requirements.txt
           "$RUNNER_TEMP/lifecycle/bin/python" harness/tests/lifecycle.py -v
+      - name: Measure the CLI exercised by real Lean and Docker
+        id: cli_coverage
+        if: matrix.lean == 'v4.35.0'
+        run: |
+          host=$(rustc -vV | sed -n 's/^host: //p')
+          tools="$(rustc --print sysroot)/lib/rustlib/$host/bin"
+          "$tools/llvm-profdata" merge -sparse "$RUNNER_TEMP"/cli-profiles/*.profraw -o "$RUNNER_TEMP/cli.profdata"
+          "$tools/llvm-cov" show harness/target/debug/harness -instr-profile="$RUNNER_TEMP/cli.profdata" harness/src/main.rs | awk -F'|' '$2 ~ /^ *0 *$/ {print}'
+          "$tools/llvm-cov" export harness/target/debug/harness -instr-profile="$RUNNER_TEMP/cli.profdata" -summary-only harness/src/main.rs > "$RUNNER_TEMP/cli-lifecycle.json"
+          jq -e '
+            [.data[].files[] | select(.filename | endswith("/harness/src/main.rs")) | .summary] as $cli
+            | if ($cli | length == 1 and all(.[]; .lines.count > 0 and .lines.percent >= 95))
+              then $cli[] | {lines, functions} else error("Native CLI lifecycle coverage: \($cli)") end
+          ' "$RUNNER_TEMP/cli-lifecycle.json"
+      - name: Keep native CLI lifecycle coverage
+        if: ${{ !cancelled() && steps.cli_coverage.outcome != 'skipped' }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: native-cli-coverage
+          path: ${{ runner.temp }}/cli-lifecycle.json
+          if-no-files-found: error
       - name: Keep the native batch for trace readers
         if: matrix.lean == 'v4.35.0'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
