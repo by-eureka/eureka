@@ -14,6 +14,7 @@ jobs:
         with:
           components: rustfmt
       - run: cargo fmt --manifest-path harness/Cargo.toml --check
+      - run: cargo fmt --manifest-path worktrees/Cargo.toml --check
       - run: cargo test --locked --manifest-path harness/Cargo.toml --lib --bin harness --test responses
       - run: cargo test --locked --manifest-path worktrees/Cargo.toml
       - run: python3 -m unittest discover -s harness/tests -p 'test_*.py'
@@ -78,6 +79,11 @@ jobs:
             .data[].files[] | select(.filename | endswith("/harness/src/search.rs")) | .summary
             | .lines.percent >= 95 and .functions.percent >= 90
           ' harness-unit.json
+          jq -e '
+            [.data[].files[] | select(.filename | endswith("/worktrees/src/lib.rs")) | .summary] as $worktrees
+            | if ($worktrees | length == 1 and all(.[]; .lines.percent >= 90 and .functions.percent >= 95))
+              then $worktrees[] | {lines, functions} else error("Worktree unit coverage: \($worktrees)") end
+          ' worktrees-unit.json
       - name: Identify missing lines when the controller coverage check fails
         if: failure()
         run: |

@@ -1,0 +1,336 @@
+use super::*;
+
+#[test]
+fn metadata_preserves_the_v1_record_and_the_order_of_proof_modules() {
+    let mut options = Options {
+        max_file_bytes: 10,
+        max_source_bytes: 20,
+        max_entries: 30,
+        max_depth: 4,
+        excluded_names: [String::from("A")].into(),
+        ..Options::default()
+    };
+    let original = "agent-worktrees-v1\n700a\n10\n20\n30\n4\n41\n";
+    assert_eq!(options.metadata("p\n"), original);
+    options.additional_targets = [RelPath::new("B").unwrap(), RelPath::new("A").unwrap()].into();
+    assert_eq!(
+        options.metadata("p\n"),
+        format!("{original}file 41\nfile 42\n")
+    );
+}
+
+#[test]
+fn replay_keeps_the_committed_source_after_the_original_template_changes() {
+    let f = Fixture::new();
+    let nested = RelPath::new("Proofs/Result.lean").unwrap();
+    fs::create_dir(f.source.join("Proofs")).unwrap();
+    let pool = f.pool();
+    let t = pool.task(nested.clone()).unwrap();
+    let attempt = t.attempt("first").unwrap();
+    assert_eq!(attempt.target(), &nested);
+    fs::write(attempt.root().join(nested.as_path()), b"result").unwrap();
+    let frozen = attempt.freeze().unwrap();
+    assert_eq!(frozen.target(), &nested);
+    assert_eq!(frozen.bytes(), b"result");
+    assert_eq!(frozen.files().len(), 1);
+    let verified = frozen.verify().unwrap();
+    assert_eq!(verified.report(), "accepted");
+    assert_eq!(verified.target(), &nested);
+    let first = t.publish(verified).unwrap();
+    assert_eq!(first.published().target(), &nested);
+
+    fs::write(
+        f.source.join("Solution.lean"),
+        "changed after pool creation",
+    )
+    .unwrap();
+    let reopened = Pool::open(pool.store(), Options::default(), Arc::new(Accept)).unwrap();
+    let task = reopened.task(nested.clone()).unwrap();
+    let winner = task.winner().unwrap().unwrap();
+    assert_eq!(winner.target(), task.target());
+    assert_eq!(winner.agent().unwrap(), "first");
+    assert_eq!(winner.report().unwrap(), "accepted");
+    assert_eq!(fs::read(winner.file()).unwrap(), b"result");
+    let baseline = f._dir.path.join("baseline");
+    reopened.write_baseline(&baseline).unwrap();
+    assert_eq!(
+        fs::read(baseline.join("Solution.lean")).unwrap(),
+        b"original"
+    );
+    assert!(!baseline.join(nested.as_path()).exists());
+}
+
+#[test]
+fn restored_receipts_report_the_result_that_needs_repair() {
+    let f = Fixture::new();
+    let t = task(&f.pool());
+    let result = t.publish(verified(&t, b"proof")).unwrap();
+    let winner = result.published();
+    for (member, value) in [
+        ("agent", &[255][..]),
+        ("report", &[255]),
+        ("target", b"Other"),
+        ("policy", b"old"),
+    ] {
+        let path = winner.dir.join(member);
+        let before = fs::read(&path).unwrap();
+        fs::write(&path, value).unwrap();
+        assert!(
+            matches!(t.winner(), Err(Error::CorruptStore(dir)) if dir == winner.dir),
+            "{member}"
+        );
+        fs::write(path, before).unwrap();
+    }
+    assert_eq!(t.winner().unwrap().unwrap().file(), winner.file());
+}
+
+#[test]
+fn changing_the_configuration_is_distinct_from_a_missing_store() {
+    let f = Fixture::new();
+    let pool = f.pool();
+    for max_depth in [8, 65, 128] {
+        let options = Options {
+            max_depth,
+            ..Options::default()
+        };
+        assert!(matches!(
+            Pool::open(pool.store(), options, Arc::new(Accept)),
+            Err(Error::PolicyMismatch)
+        ));
+    }
+    fs::remove_file(pool.store().join("metadata")).unwrap();
+    assert!(
+        matches!(Pool::open(pool.store(), Options::default(), Arc::new(Accept)),
+        Err(Error::Io(e)) if e.kind() == io::ErrorKind::NotFound)
+    );
+}
+
+#[test]
+fn discarded_attempts_and_unleased_scratch_do_not_block_a_restart() {
+    let f = Fixture::new();
+    let pool = f.pool();
+    let scratch = pool.store().join("scratch");
+    let active = task(&pool).attempt("active").unwrap();
+    fs::create_dir(scratch.join("interrupted")).unwrap();
+    fs::write(scratch.join("note"), b"keep").unwrap();
+    let abandoned = task(&pool).attempt("discard").unwrap();
+    let editable = abandoned.root();
+    abandoned.discard().unwrap();
+    assert!(!editable.exists());
+    assert_eq!(pool.prune_abandoned().unwrap(), 1);
+    assert_eq!(pool.prune_abandoned().unwrap(), 0);
+    assert!(active.root().is_dir());
+    assert!(scratch.join("note").is_file());
+    assert!(task(&pool).winner().unwrap().is_none());
+}
+
+#[test]
+fn restoring_a_snapshot_keeps_original_modes_and_untouched_files() {
+    let main = RelPath::new("Main.lean").unwrap();
+    let script = RelPath::new("Helper").unwrap();
+    let extra = RelPath::new("New.lean").unwrap();
+    let entry = |bytes: &[u8], executable| Entry::File {
+        bytes: Arc::from(bytes),
+        executable,
+    };
+    let snapshot = Snapshot(
+        [
+            (main.clone(), entry(b"before", 0o100)),
+            (script.clone(), entry(b"helper", 0o111)),
+        ]
+        .into(),
+    );
+    let result = snapshot.with_candidate(
+        &[
+            (main.clone(), Arc::from(&b"after"[..])),
+            (extra.clone(), Arc::from(&b"new"[..])),
+        ]
+        .into(),
+    );
+    assert_eq!(snapshot.0[&main], entry(b"before", 0o100));
+    assert!(!snapshot.0.contains_key(&extra));
+    assert_eq!(result.0[&main], entry(b"after", 0o100));
+    assert_eq!(result.0[&script], snapshot.0[&script]);
+    assert_eq!(result.0[&extra], entry(b"new", 0));
+}
+
+#[test]
+fn a_transient_verifier_failure_keeps_the_frozen_candidate_retryable() {
+    use std::error::Error as _;
+    use std::sync::atomic::AtomicBool;
+
+    struct Retry(AtomicBool);
+    impl Verifier for Retry {
+        fn policy_id(&self) -> &str {
+            "retry-v1"
+        }
+        fn verify(&self, input: &Verification<'_>) -> Result<String, VerifyError> {
+            assert_eq!(input.policy_id(), self.policy_id());
+            assert_eq!(input.target().as_str(), "Solution.lean");
+            assert!(input.is_multi_file());
+            assert_eq!(fs::read(input.root().join("Aux.lean"))?, b"lemma");
+            assert!(input.pool().store().join("source").is_dir());
+            if self.0.swap(true, Ordering::SeqCst) {
+                Ok("verified on retry".into())
+            } else {
+                Err(io::Error::from(io::ErrorKind::TimedOut).into())
+            }
+        }
+    }
+
+    let f = Fixture::new();
+    fs::write(f.source.join("Aux.lean"), b"lemma").unwrap();
+    let options = Options {
+        additional_targets: [RelPath::new("Aux.lean").unwrap()].into(),
+        ..Options::default()
+    };
+    let pool = Pool::create(
+        &f.source,
+        &f.store,
+        options,
+        Arc::new(Retry(AtomicBool::new(false))),
+    )
+    .unwrap();
+    let t = task(&pool);
+    let mut attempt = t.attempt("retrying worker").unwrap();
+    attempt.write(b"proof").unwrap();
+    let frozen = attempt.freeze().unwrap();
+    let Err(failure) = frozen.clone().verify() else {
+        panic!("first verification should time out")
+    };
+    assert!(matches!(&failure, Error::VerifierFailed(e) if e.kind() == io::ErrorKind::TimedOut));
+    assert!(failure.source().unwrap().is::<io::Error>());
+    assert!(t.winner().unwrap().is_none());
+    assert_eq!(
+        fs::read_dir(pool.store().join("scratch")).unwrap().count(),
+        0
+    );
+    let published = t.publish(frozen.verify().unwrap()).unwrap();
+    assert_eq!(published.published().report().unwrap(), "verified on retry");
+    assert_eq!(fs::read(published.published().file()).unwrap(), b"proof");
+}
+
+#[test]
+fn a_policy_changed_during_verification_never_produces_a_receipt() {
+    use std::sync::atomic::AtomicBool;
+    struct ChangingPolicy(AtomicBool);
+    impl Verifier for ChangingPolicy {
+        fn policy_id(&self) -> &str {
+            if self.0.load(Ordering::SeqCst) {
+                "new"
+            } else {
+                "old"
+            }
+        }
+        fn verify(&self, _: &Verification<'_>) -> Result<String, VerifyError> {
+            assert!(
+                !self.0.swap(true, Ordering::SeqCst),
+                "outdated work reached the verifier"
+            );
+            Ok("old policy".into())
+        }
+    }
+    let f = Fixture::new();
+    let verifier = Arc::new(ChangingPolicy(AtomicBool::new(false)));
+    let pool = Pool::create(&f.source, &f.store, Options::default(), verifier.clone()).unwrap();
+    let task = task(&pool);
+    let candidate = task.attempt("agent").unwrap().freeze().unwrap();
+    assert!(matches!(
+        candidate.clone().verify(),
+        Err(Error::PolicyMismatch)
+    ));
+    assert!(matches!(candidate.verify(), Err(Error::PolicyMismatch)));
+    assert!(matches!(
+        Pool::open(pool.store(), Options::default(), verifier),
+        Err(Error::PolicyMismatch)
+    ));
+    assert!(task.winner().unwrap().is_none());
+    assert_eq!(
+        fs::read_dir(pool.store().join("scratch")).unwrap().count(),
+        0
+    );
+}
+
+#[test]
+fn candidate_file_and_combined_limits_apply_at_different_stages() {
+    let f = Fixture::new();
+    fs::write(f.source.join("Solution.lean"), b"1234").unwrap();
+    fs::write(f.source.join("Aux.lean"), b"12").unwrap();
+    let options = Options {
+        max_file_bytes: 5,
+        max_source_bytes: 7,
+        additional_targets: [RelPath::new("Aux.lean").unwrap()].into(),
+        ..Options::default()
+    };
+    let pool = Pool::create(&f.source, &f.store, options, Arc::new(Accept)).unwrap();
+    let task = task(&pool);
+    assert_eq!(task.limits().max_file_bytes, 5);
+    let mut attempt = task.attempt("first").unwrap();
+    assert!(matches!(
+        attempt.write(b"123456"),
+        Err(Error::LimitExceeded("target bytes"))
+    ));
+    assert_eq!(
+        fs::read(attempt.root().join("Solution.lean")).unwrap(),
+        b"1234"
+    );
+    attempt.write(b"12345").unwrap();
+    assert_eq!(attempt.freeze().unwrap().bytes(), b"12345");
+    let mut attempt = task.attempt("second").unwrap();
+    attempt.write(b"12345").unwrap();
+    fs::write(attempt.root().join("Aux.lean"), b"123").unwrap();
+    assert!(matches!(attempt.freeze(), Err(Error::LimitExceeded(_))));
+    assert!(task.winner().unwrap().is_none());
+}
+
+#[test]
+fn copying_a_template_checks_the_budget_before_creating_the_destination() {
+    let f = Fixture::new();
+    fs::create_dir(f.source.join("generated")).unwrap();
+    fs::write(f.source.join("generated/cache"), b"cached").unwrap();
+    fs::write(f.source.join("helper"), b"helper").unwrap();
+    let destination = f._dir.path.join("copy");
+    let mut options = Options {
+        max_file_bytes: 8,
+        max_source_bytes: 13,
+        max_entries: 2,
+        ..Options::default()
+    };
+    options.excluded_names.insert("generated".into());
+    assert!(matches!(
+        copy_template(&f.source, &destination, &options),
+        Err(Error::LimitExceeded("source bytes"))
+    ));
+    assert!(!destination.exists());
+    options.max_source_bytes = 14;
+    copy_template(&f.source, &destination, &options).unwrap();
+    assert_eq!(
+        fs::read(destination.join("Solution.lean")).unwrap(),
+        b"original"
+    );
+    assert_eq!(fs::read(destination.join("helper")).unwrap(), b"helper");
+    assert!(!destination.join("generated").exists());
+    fs::write(destination.join("helper"), b"local edit").unwrap();
+    assert!(
+        matches!(copy_template(&f.source, &destination, &options), Err(Error::Io(e)) if e.kind() == io::ErrorKind::AlreadyExists)
+    );
+    assert_eq!(fs::read(destination.join("helper")).unwrap(), b"local edit");
+}
+
+#[test]
+fn review_after_an_uncertain_commit_identifies_the_visible_result_and_cause() {
+    use std::error::Error as _;
+    let f = Fixture::new();
+    let t = task(&f.pool());
+    COMMIT_FAULT.with(|fault| fault.set(2));
+    let error = t.publish(verified(&t, b"first")).unwrap_err();
+    let winner = t.winner().unwrap().unwrap();
+    let message = error.to_string();
+    assert!(message.contains(winner.root().to_str().unwrap()));
+    assert!(message.contains(&error.source().unwrap().to_string()));
+    fs::remove_file(winner.file()).unwrap();
+    let failure = t.winner().unwrap_err();
+    assert!(failure.to_string().contains(winner.dir.to_str().unwrap()));
+    assert!(matches!(failure, Error::CorruptStore(_)));
+    assert!(failure.source().is_none());
+}
