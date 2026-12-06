@@ -1,16 +1,11 @@
 use super::*;
 use crate::{
-    beam::Beam,
     model_fixture::{Model, Reply, call, message},
-    sandbox::{Sandbox, SandboxSpec},
-    tapis::TapisSpec,
     tools::{Finish, FinishReport, ReadFile, Role, Submit, WriteFile},
-    trace::Trace,
     workflow::Workflow,
 };
-use std::{fs, path::Path, sync::Mutex};
+use std::fs;
 use tempfile::TempDir;
-use worktrees::RelPath;
 
 const TASK: &str = "Prove the equality in Main.lean";
 const RULES: &str = "Preserve the supplied statement.";
@@ -24,54 +19,7 @@ struct Attempt {
 impl Attempt {
     async fn new() -> Self {
         let dir = tempfile::tempdir().unwrap();
-        let root = dir.path().join("project");
-        let artifacts = dir.path().join("capture");
-        fs::create_dir(&root).unwrap();
-        fs::create_dir(&artifacts).unwrap();
-        fs::write(
-            root.join("Main.lean"),
-            "theorem count : 1 + 1 = 2 := by sorry\n",
-        )
-        .unwrap();
-        fs::write(root.join("Helper.lean"), "def helper := 2\n").unwrap();
-        let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
-        let mut command = tokio::process::Command::new("python3");
-        command.arg(fixtures.join("agent_mcp.py"));
-        let beam = Beam::spawn(command, &root).await.unwrap();
-        let sandbox = Sandbox::create(
-            &SandboxSpec {
-                image: "fixture".into(),
-                tapis: Some(TapisSpec {
-                    backend: fixtures.join("agent_files.sh"),
-                    artifacts: dir.path().join("pods"),
-                }),
-                network: "none".into(),
-                packages: root.clone(),
-                run_id: "unit".into(),
-                memory_mib: 64,
-                cpus: 1.0,
-                pids: 16,
-                env: vec![],
-            },
-            "lead",
-            &root,
-        )
-        .await
-        .unwrap();
-        let target = RelPath::new("Main.lean").unwrap();
-        let ctx = Ctx {
-            id: "lead".into(),
-            role: Role::Lead,
-            root,
-            proof_files: vec![target.clone(), RelPath::new("Helper.lean").unwrap()],
-            target,
-            beam: Arc::new(beam),
-            sandbox: Arc::new(sandbox),
-            trace: Arc::new(Trace::open(&dir.path().join("trace.jsonl")).unwrap()),
-            ending: Mutex::new(None),
-            artifacts,
-            stop: Default::default(),
-        };
+        let ctx = crate::tool_fixture::context(dir.path()).await;
         let config = AgentConfig {
             max_turns: 4,
             cache_dir: None,

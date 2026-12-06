@@ -144,6 +144,16 @@ class Lifecycle(unittest.TestCase):
         self.assertEqual(len(events), 1, record['id'])
         self.assertEqual({key: events[0][key] for key in record}, record)
 
+    def lean_check_results(self, output):
+        from jsonschema import Draft202012Validator
+
+        rows = json.loads(output)
+        schema = json.loads((ROOT / 'harness/contracts/v1/lean-check-result.schema.json').read_text())
+        Draft202012Validator.check_schema(schema)
+        Draft202012Validator(schema).validate(rows)
+        self.assertLessEqual(len(output.encode()), 64 * 1024)
+        return rows
+
     def test_workflow_guides_and_outcomes(self):
         path = 'Proofs/Solution.lean'
         modes = ('draft', 'formalize', 'autoformalize', 'prove', 'autoprove', 'disprove',
@@ -1013,9 +1023,28 @@ for line in sys.stdin:
         self.assertIn('fixture failure', outputs[1]['output'])
         # Lean diagnostics are completed probes. They must not be counted as MCP failures.
         self.assertFalse(outputs[2]['error'], outputs[2])
-        probes = json.loads(outputs[2]['output'])
+        probes = self.lean_check_results(outputs[2]['output'])
         self.assertTrue(probes[0]['success'], probes)
         self.assertFalse(probes[1]['success'], probes)
+
+    def test_lean_check_returns_a_verdict_for_every_command_in_a_large_batch(self):
+        long_command = '#check Nat -- ' + 'λ' * 36000
+        commands = [long_command, '#check missing_batch_fixture', '#check Bool']
+        self.args[self.args.index('--max-turns') + 1] = '1'
+        self.server.respond = lambda _: [call('lean_check', {'commands': commands})]
+        result = self.run_harness()
+        self.assertEqual(result.returncode, 2, result.stderr)
+        events = [json.loads(line) for line in (self.dir / 'trace.jsonl').read_text().splitlines()]
+        output, = [event for event in events if event['event'] == 'tool']
+        self.assertFalse(output['error'])
+        rows = self.lean_check_results(output['output'])
+        self.assertEqual([row['success'] for row in rows], [True, False, True])
+        self.assertTrue(rows[0]['truncated'])
+        self.assertTrue(long_command.startswith(rows[0]['command']))
+        self.assertIn('missing_batch_fixture', json.dumps(rows[1]['messages']))
+        self.assertEqual(rows[2]['command'], '#check Bool')
+        if sample := os.getenv('HARNESS_LEAN_CHECK_SAMPLE'):
+            Path(sample).write_text(json.dumps(output, ensure_ascii=False) + '\n')
 
     def test_golf_can_verify_a_shorter_file_at_the_turn_limit(self):
         template = self.dir / 'golf-template'

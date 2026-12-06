@@ -36,3 +36,7 @@ pub mod workflow;
 #[cfg(test)]
 #[path = "../tests/unit/model_fixture.rs"]
 mod model_fixture;
+
+#[cfg(test)]
+#[path = "../tests/unit/tool_fixture.rs"]
+mod tool_fixture;

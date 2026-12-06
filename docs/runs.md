@@ -25,6 +25,8 @@ Set `BASE_URL` to the provider's final API base and `MODEL` to its served model 
 
 For wrapper defaults see [run.sh](../scripts/run.sh). For the complete controller options, run `harness/target/debug/harness --help` after building.
 
+When inspecting a `lean_check` tool event, read the JSON array in command order. Each completed Lean check has its own success flag and messages. A reply over 64 KiB shortens the largest entries and marks them with `truncated: true`. A long diagnostic may appear as a text preview. Run the relevant command on its own for more detail.
+
 ## Watch a run
 
 Install the optional dashboard dependency in a Python environment and run:

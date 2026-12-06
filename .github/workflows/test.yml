@@ -66,9 +66,9 @@ jobs:
           cargo llvm-cov --locked --manifest-path worktrees/Cargo.toml --lib --json --summary-only --output-path worktrees-unit.json
           jq '.data[].totals | {lines,functions,regions}' harness-unit.json worktrees-unit.json
           jq -e '
-            [.data[].files[] | select(.filename | test("/harness/src/(agent|compaction|prompt|proof_files|runtime|tapis)[.]rs$"))
+            [.data[].files[] | select(.filename | test("/harness/src/(agent|compaction|prompt|proof_files|runtime|tapis|tools)[.]rs$"))
               | {file: .filename, lines: .summary.lines, functions: .summary.functions}] as $files
-            | if ($files | length == 6 and all(.[]; [.lines, .functions] | all(.[]; .count > 0 and .covered == .count)))
+            | if ($files | length == 7 and all(.[]; [.lines, .functions] | all(.[]; .count > 0 and .covered == .count)))
               then $files[] else error("Incomplete controller coverage: \($files)") end
           ' harness-unit.json
           jq -e '
@@ -88,7 +88,7 @@ jobs:
         if: failure()
         run: |
           cargo llvm-cov report --manifest-path harness/Cargo.toml --lcov --output-path harness-unit.lcov
-          awk '/^SF:/ {file=substr($0,4)} /^DA:[0-9]+,0$/ && file ~ /\/harness\/src\/(agent|compaction|prompt|proof_files|runtime|search|tapis|verify)\.rs$/ {print file, $0}' harness-unit.lcov
+          awk '/^SF:/ {file=substr($0,4)} /^DA:[0-9]+,0$/ && file ~ /\/harness\/src\/(agent|compaction|prompt|proof_files|runtime|search|tapis|tools|verify)\.rs$/ {print file, $0}' harness-unit.lcov
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: ${{ !cancelled() }}
         with:
@@ -159,6 +159,7 @@ jobs:
         if: matrix.lean == 'v4.35.0'
         env:
           HARNESS_CORE_ONLY: 1
+          HARNESS_LEAN_CHECK_SAMPLE: ${{ runner.temp }}/lean-check.jsonl
           HARNESS_IMAGE: eureka-workflow-test
           HARNESS_PACKAGES: ${{ runner.temp }}/empty-packages
         run: |
@@ -174,6 +175,13 @@ jobs:
           python3 -m venv "$RUNNER_TEMP/lifecycle"
           "$RUNNER_TEMP/lifecycle/bin/pip" install -r harness/tests/requirements.txt
           "$RUNNER_TEMP/lifecycle/bin/python" harness/tests/lifecycle.py -v
+      - name: Keep the native batch for trace readers
+        if: matrix.lean == 'v4.35.0'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: native-lean-check
+          path: ${{ runner.temp }}/lean-check.jsonl
+          if-no-files-found: error
       - name: Verify the README example
         if: matrix.lean == 'v4.35.0'
         run: |
