@@ -301,3 +301,38 @@ async fn bounded_read(mut reader: impl AsyncRead + Unpin) -> std::io::Result<Str
     out.push_str(&String::from_utf8_lossy(tail.make_contiguous()));
     Ok(out)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn beam_server_starts_in_the_attempt_workspace_with_the_image_environment() {
+        let sandbox = Sandbox {
+            name: "proof-attempt".into(),
+            pod: None,
+            env: crate::runtime::env(),
+            closed: AtomicBool::new(false),
+        };
+        let cmd = crate::runtime::mcp(&sandbox);
+        let cmd = cmd.as_std();
+        assert_eq!(cmd.get_program(), "docker");
+        assert_eq!(
+            cmd.get_args().collect::<Vec<_>>(),
+            [
+                "exec",
+                "-i",
+                "-w",
+                "/work",
+                "-e",
+                "PATH=/opt/lean/bin:/usr/local/bin:/usr/bin:/bin",
+                "-e",
+                "BEAM_SESSION_ROOT=/work/.beam",
+                "-e",
+                "ELAN_HOME=/opt/elan",
+                "proof-attempt",
+                "/opt/lean/bin/lean-beam-mcp",
+            ]
+        );
+    }
+}
