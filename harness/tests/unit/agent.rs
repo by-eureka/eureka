@@ -111,9 +111,9 @@ async fn incomplete_plain_text_and_report_continuations_do_not_submit_a_proof() 
     let model = Model::new(
         vec![
             Reply::Terminal(
-                "response.incomplete",
+                "response.completed",
                 vec![message("partial")],
-                json!({"incomplete_details":{"reason":"max_output_tokens"}}),
+                json!({"status":"incomplete","incomplete_details":{"reason":"max_output_tokens"}}),
             ),
             Reply::Items(vec![message("finding")]),
             Reply::Items(vec![call("finish_report", "blank", json!({"note":"  "}))]),
@@ -222,7 +222,7 @@ async fn compaction_preserves_files_task_usage_and_unique_request_numbers() {
     attempt.config.max_turns = 1;
     let model = Model::new(
         vec![
-            Reply::ContextLimit,
+            Reply::Events(vec![json!({"type":"error","code":"context_length_exceeded","message":"history is full"})]),
             Reply::Items(vec![message("Resume at count")]),
             Reply::Items(vec![call("submit", "done", json!({}))]),
         ],

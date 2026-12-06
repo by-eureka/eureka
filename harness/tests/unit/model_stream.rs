@@ -1,0 +1,241 @@
+use super::*;
+use crate::model_fixture::{Model, Reply, call};
+use crate::trace::Trace;
+use serde_json::json;
+use std::{fs, path::Path};
+
+fn trace_events(path: &Path) -> Vec<Value> {
+    fs::read_to_string(path)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect()
+}
+
+#[tokio::test]
+async fn provider_terminal_events_match_the_wire_contract() {
+    let contract: Value =
+        serde_json::from_str(include_str!("../../contracts/v1/model-stream.json")).unwrap();
+    assert_eq!(contract["version"], 1);
+    let mut failures = Vec::new();
+    for case in contract["cases"].as_array().unwrap() {
+        let event = &case["event"];
+        let model = Model::new(vec![Reply::Events(vec![event.clone()])], false).await;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("trace.jsonl");
+        let trace = Trace::open(&path).unwrap();
+        let outcome = model
+            .client
+            .complete(&json!({}), &trace, "test", None)
+            .await;
+        let retried = trace_events(&path)
+            .iter()
+            .any(|e| e["event"] == "request_retry");
+        let (action, actual) = match outcome {
+            Ok(c) => {
+                assert_eq!(c.response.as_ref(), event.get("response"));
+                assert_eq!(
+                    c.usage.input_tokens,
+                    event["response"]["usage"]["input_tokens"]
+                        .as_u64()
+                        .unwrap_or(0)
+                );
+                assert_eq!(
+                    c.usage.output_tokens,
+                    event["response"]["usage"]["output_tokens"]
+                        .as_u64()
+                        .unwrap_or(0)
+                );
+                match c.incomplete {
+                    Some(reason) => ("continue", reason),
+                    None => ("complete", String::new()),
+                }
+            }
+            Err(e) if e.is::<ContextLengthExceeded>() => ("compact", e.to_string()),
+            Err(e) if retried => ("retry", e.to_string()),
+            Err(e) => ("stop", e.to_string()),
+        };
+        assert_eq!(model.finish().await.len(), 1);
+        if case["outcome"] != action || !actual.contains(case["detail"].as_str().unwrap_or("")) {
+            failures.push(format!(
+                "{}: expected {} {}, got {action} {actual}",
+                case["name"], case["outcome"], case["detail"]
+            ));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[tokio::test]
+async fn retry_discards_abandoned_calls_and_keeps_the_provider_diagnostic_in_the_trace() {
+    let abandoned = call("submit", "abandoned", json!({}));
+    let good = call("read_file", "received", json!({"path":"Main.lean"}));
+    let mut unfinished = call("submit", "unfinished", json!({}));
+    unfinished["status"] = "incomplete".into();
+    let mut model = Model::new(
+        vec![
+            Reply::Events(vec![
+                json!({"type":"response.output_item.done","item":abandoned}),
+                json!({"type":"error","message":"gateway restarted"}),
+            ]),
+            Reply::Items(vec![unfinished, good.clone()]),
+        ],
+        false,
+    )
+    .await;
+    model.client.config.max_attempts = 2;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("trace.jsonl");
+    let trace = Trace::open(&path).unwrap();
+    let body = model.client.body("rules", &[Item::user("task")], &[], None);
+    let c = model
+        .client
+        .complete(&body, &trace, "agent", Some(&trace))
+        .await
+        .unwrap();
+    assert_eq!(serde_json::to_value(c.items).unwrap(), json!([good]));
+    assert_eq!((c.usage.input_tokens, c.usage.output_tokens), (11, 7));
+    assert_eq!(model.finish().await, [body.clone(), body]);
+    let events = trace_events(&path);
+    let retry: Vec<_> = events
+        .iter()
+        .filter(|e| e["event"] == "request_retry")
+        .collect();
+    assert_eq!(retry.len(), 1);
+    assert_eq!(retry[0]["try"], 1);
+    assert_eq!(retry[0]["reason"], "gateway restarted");
+    let captures: Vec<_> = events
+        .iter()
+        .filter(|e| e["event"] == "sse")
+        .map(|e| {
+            (
+                e["try"].as_u64().unwrap(),
+                serde_json::from_str::<Value>(e["data"].as_str().unwrap()).unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        captures[0],
+        (
+            1,
+            json!({"type":"response.output_item.done","item":abandoned})
+        )
+    );
+    assert_eq!(captures.last().unwrap().0, 2);
+}
+
+#[tokio::test]
+async fn http_failures_keep_their_status_and_retry_only_for_transient_errors() {
+    for (status, code, retry) in [
+        ("400 Bad Request", 400, false),
+        ("401 Unauthorized", 401, false),
+        ("429 Too Many Requests", 429, true),
+        ("503 Service Unavailable", 503, true),
+    ] {
+        let model = Model::new(
+            vec![Reply::Http(
+                status,
+                json!({"error":{"message":"test diagnostic"}}),
+            )],
+            false,
+        )
+        .await;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("trace.jsonl");
+        let trace = Trace::open(&path).unwrap();
+        let e = model
+            .client
+            .complete(&json!({}), &trace, "test", Some(&trace))
+            .await
+            .unwrap_err();
+        assert!(!e.is::<ContextLengthExceeded>());
+        assert!(e.to_string().contains(status) && e.to_string().contains("test diagnostic"));
+        let events = trace_events(&path);
+        assert!(
+            events
+                .iter()
+                .any(|e| e["event"] == "http_error" && e["status"] == code && e["try"] == 1)
+        );
+        assert_eq!(events.iter().any(|e| e["event"] == "request_retry"), retry);
+        assert_eq!(model.finish().await.len(), 1);
+    }
+}
+
+#[test]
+fn cached_responses_use_the_same_terminal_and_tool_statuses_as_live_streams() {
+    let saved = |response: Value, incomplete: Option<String>| {
+        let items = ["completed", "incomplete", "in_progress"]
+            .into_iter()
+            .map(|status| {
+                let mut item = call("submit", status, json!({}));
+                item["status"] = status.into();
+                serde_json::from_value(item).unwrap()
+            })
+            .collect();
+        Completion {
+            response: Some(response),
+            items,
+            incomplete,
+            usage: Usage {
+                input_tokens: 21,
+                ..Usage::default()
+            },
+        }
+        .for_replay()
+    };
+    let c = saved(
+        json!({"status":"incomplete","incomplete_details":{"reason":"max_output_tokens"}}),
+        None,
+    )
+    .unwrap();
+    assert_eq!(c.incomplete.as_deref(), Some("max_output_tokens"));
+    assert_eq!(c.usage.input_tokens, 21);
+    assert!(
+        matches!(c.items.as_slice(), [Item::FunctionCall {call_id,..}] if call_id=="completed")
+    );
+    assert_eq!(
+        saved(json!({}), Some("max_output_tokens".into()))
+            .unwrap()
+            .incomplete
+            .as_deref(),
+        Some("max_output_tokens")
+    );
+    assert!(saved(json!({"status":"failed"}), None).is_none());
+    assert!(
+        saved(
+            json!({"status":"incomplete","incomplete_details":{"reason":"content_filter"}}),
+            None
+        )
+        .is_none()
+    );
+}
+
+#[tokio::test]
+async fn silent_and_corrupt_streams_retry_and_unrelated_events_allow_completion() {
+    let valid = b"data: malformed\n\ndata: {\"type\":\"response.created\"}\n\ndata: {\"type\":\"response.completed\"}\n\n";
+    for (bytes, hold_open, failure) in [
+        (&b"data: \xff\n\n"[..], false, Some("stream:")),
+        (&b": keepalive\n\n"[..], true, Some("idle timeout")),
+        (&valid[..], false, None),
+    ] {
+        let mut model = Model::new(vec![Reply::Stream { bytes, hold_open }], false).await;
+        model.client.config.idle_timeout = Duration::from_millis(150);
+        let dir = tempfile::tempdir().unwrap();
+        let trace = Trace::open(&dir.path().join("trace.jsonl")).unwrap();
+        let result = model
+            .client
+            .complete(&json!({}), &trace, "test", None)
+            .await;
+        match failure {
+            Some(reason) => {
+                let error = result.unwrap_err();
+                assert!(
+                    error.to_string().contains(reason),
+                    "expected {reason}, got {error}"
+                );
+            }
+            None => assert!(result.unwrap().items.is_empty()),
+        }
+        assert_eq!(model.finish().await.len(), 1);
+    }
+}

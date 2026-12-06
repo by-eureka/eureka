@@ -1,0 +1,20 @@
+{
+  "version": 1,
+  "cases": [
+    {"name": "finished response", "event": {"type": "response.completed", "response": {"status": "completed", "usage": {"input_tokens": 11, "output_tokens": 7}}}, "outcome": "complete"},
+    {"name": "gateway omits status", "event": {"type": "response.completed", "response": {}}, "outcome": "complete"},
+    {"name": "output token limit", "event": {"type": "response.incomplete", "response": {"incomplete_details": {"reason": "max_output_tokens"}}}, "outcome": "continue", "detail": "max_output_tokens"},
+    {"name": "unspecified truncation", "event": {"type": "response.incomplete", "response": {}}, "outcome": "continue", "detail": "unknown"},
+    {"name": "gateway wraps truncation as completed", "event": {"type": "response.completed", "response": {"status": "incomplete", "incomplete_details": {"reason": "max_output_tokens"}}}, "outcome": "continue", "detail": "max_output_tokens"},
+    {"name": "gateway wraps filter as completed", "event": {"type": "response.completed", "response": {"status": "incomplete", "incomplete_details": {"reason": "content_filter"}}}, "outcome": "stop", "detail": "content_filter"},
+    {"name": "provider failure", "event": {"type": "response.failed", "response": {"error": {"message": "worker restarting"}}}, "outcome": "retry", "detail": "worker restarting"},
+    {"name": "gateway wraps failure as completed", "event": {"type": "response.completed", "response": {"status": "failed", "error": {"message": "model unavailable"}}}, "outcome": "retry", "detail": "model unavailable"},
+    {"name": "gateway reports an unfinished response as completed", "event": {"type": "response.completed", "response": {"status": "in_progress"}}, "outcome": "retry", "detail": "in_progress"},
+    {"name": "failed context", "event": {"type": "response.failed", "response": {"error": {"code": "context_length_exceeded", "message": "history is full"}}}, "outcome": "compact", "detail": "history is full"},
+    {"name": "stream context", "event": {"type": "error", "code": "context_length_exceeded", "message": "history is full"}, "outcome": "compact", "detail": "history is full"},
+    {"name": "gateway input token diagnostic", "event": {"type": "error", "error": {"param": "input_tokens", "message": "maximum context length reached"}}, "outcome": "compact", "detail": "maximum context length"},
+    {"name": "stream error before disconnect", "event": {"type": "error", "code": "server_error", "message": "model overloaded"}, "outcome": "retry", "detail": "model overloaded"},
+    {"name": "nested error before disconnect", "event": {"type": "error", "error": {"message": "proxy overloaded"}}, "outcome": "retry", "detail": "proxy overloaded"},
+    {"name": "unspecified stream error", "event": {"type": "error"}, "outcome": "retry", "detail": "error event"}
+  ]
+}

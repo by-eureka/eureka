@@ -25,3 +25,9 @@ A `cleanup_failed` receipt means Docker could still write to the attempt. The co
 The `lean_check` tool returns a JSON array in request order. Each item contains the command and either its Lean verdict and messages, raw tool text, or a shortened preview. A shortened item carries `truncated: true`. It keeps its Lean verdict when Beam supplied one. An invalid batch or an MCP transport error produces a tool error. The agent can submit up to 32 commands in one call. [Lean check result schema](v1/lean-check-result.schema.json)
 
 The native Lean 4.35 CI job saves the tool event from its oversized batch as the downloadable `native-lean-check` artifact. It contains one JSONL record for replay in trace readers.
+
+## Recover a model stream
+
+The controller uses server-sent events from `POST /responses`. The [terminal event examples](v1/model-stream.json) give the expected action for each wire shape. A token limit lets the agent continue with the items it received. A context limit sends the conversation through compaction. A transient failure retries the same request and discards the failed attempt’s items. The raw stream capture keeps each attempt under its own `try` number.
+
+A tool call with an explicit status must be `completed` before the agent can execute or replay it. Gateways that omit the item status can signal completion with `response.output_item.done`.
