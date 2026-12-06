@@ -3,6 +3,8 @@ import json
 from pathlib import Path
 import sys
 
+catalog = json.loads(Path(sys.argv[2]).read_text()) if len(sys.argv) > 2 else {}
+
 for line in sys.stdin:
     request = json.loads(line)
     if 'id' not in request:
@@ -10,8 +12,11 @@ for line in sys.stdin:
     if request['method'] == 'initialize':
         result = {'protocolVersion': request['params']['protocolVersion'], 'capabilities': {'tools': {}},
                   'serverInfo': {'name': 'controller-test', 'version': '1'}}
+        if 'instructions' in catalog:
+            result['instructions'] = catalog['instructions']
     elif request['method'] == 'tools/list':
-        result = {'tools': []}
+        cursor = request.get('params', {}).get('cursor', '')
+        result = catalog['pages'][cursor] if catalog else {'tools': []}
     elif request['method'] == 'tools/call':
         base = Path(sys.argv[1])
         params = request['params']
