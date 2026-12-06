@@ -81,7 +81,9 @@ jobs:
       - name: Measure the controller and worktree unit suites
         run: |
           cargo llvm-cov --locked --manifest-path harness/Cargo.toml --lib --bins --json --summary-only --output-path harness-unit.json
+          cargo llvm-cov report --manifest-path harness/Cargo.toml --lcov --output-path harness-unit.lcov
           cargo llvm-cov --locked --manifest-path worktrees/Cargo.toml --lib --json --summary-only --output-path worktrees-unit.json
+          cargo llvm-cov report --manifest-path worktrees/Cargo.toml --lcov --output-path worktrees-unit.lcov
           jq '.data[].totals | {lines,functions,regions}' harness-unit.json worktrees-unit.json
           jq -e '
             [.data[].files[] | select(.filename | test("/harness/src/(agent|compaction|prompt|proof_files|runtime|tapis|tools)[.]rs$"))
@@ -111,9 +113,8 @@ jobs:
               then $worktrees[] | {lines, functions} else error("Worktree unit coverage: \($worktrees)") end
           ' worktrees-unit.json
       - name: Identify missing lines when the controller coverage check fails
-        if: failure()
+        if: failure() && hashFiles('harness-unit.lcov') != ''
         run: |
-          cargo llvm-cov report --manifest-path harness/Cargo.toml --lcov --output-path harness-unit.lcov
           awk '/^SF:/ {file=substr($0,4)} /^DA:[0-9]+,0$/ && file ~ /\/harness\/src\/(agent|compaction|prompt|proof_files|responses|runtime|search|tapis|tools|verify)\.rs$/ {print file, $0}' harness-unit.lcov
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: ${{ !cancelled() }}
@@ -121,7 +122,9 @@ jobs:
           name: rust-unit-coverage
           path: |
             harness-unit.json
+            harness-unit.lcov
             worktrees-unit.json
+            worktrees-unit.lcov
           if-no-files-found: error
   nix:
     runs-on: ubuntu-24.04
