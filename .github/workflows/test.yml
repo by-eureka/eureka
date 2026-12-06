@@ -38,10 +38,18 @@ jobs:
           cargo llvm-cov --locked --manifest-path worktrees/Cargo.toml --lib --json --summary-only --output-path worktrees-unit.json
           jq '.data[].totals | {lines,functions,regions}' harness-unit.json worktrees-unit.json
           jq -e '
-            [.data[].files[] | select(.filename | endswith("/harness/src/proof_files.rs") or endswith("/harness/src/runtime.rs") or endswith("/harness/src/tapis.rs")) | .summary]
-            | length == 3 and all(.[]; [.lines, .functions] | all(.[]; .count > 0 and .covered == .count))
+            [.data[].files[] | select(.filename | test("/harness/src/(agent|compaction|proof_files|runtime|tapis)[.]rs$"))
+              | {file: .filename, lines: .summary.lines, functions: .summary.functions}] as $files
+            | if ($files | length == 5 and all(.[]; [.lines, .functions] | all(.[]; .count > 0 and .covered == .count)))
+              then $files[] else error("Incomplete controller coverage: \($files)") end
           ' harness-unit.json
+      - name: Identify missing lines when the controller coverage check fails
+        if: failure()
+        run: |
+          cargo llvm-cov report --manifest-path harness/Cargo.toml --lcov --output-path harness-unit.lcov
+          awk '/^SF:/ {file=substr($0,4)} /^DA:[0-9]+,0$/ && file ~ /\/harness\/src\/(agent|compaction|proof_files|runtime|tapis)\.rs$/ {print file, $0}' harness-unit.lcov
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: ${{ !cancelled() }}
         with:
           name: rust-unit-coverage
           path: |
