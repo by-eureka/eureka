@@ -10,7 +10,7 @@
     },
     "label": { "type": "string" },
     "workflow": { "type": "string" },
-    "status": { "enum": ["verified", "reported", "rejected", "failed", "not_submitted", "finished"] },
+    "status": { "enum": ["verified", "reported", "rejected", "failed", "cleanup_failed", "not_submitted", "finished"] },
     "detail": { "type": "string" },
     "submitted": { "type": "boolean" },
     "turns": {
@@ -43,6 +43,15 @@
     },
     "candidate": {
       "$ref": "#/$defs/optionalText"
+    }
+  },
+  "if": { "properties": { "status": { "const": "cleanup_failed" } } },
+  "then": {
+    "required": ["root", "error"],
+    "properties": {
+      "root": { "type": "string", "minLength": 1 },
+      "error": { "type": "string", "minLength": 1 },
+      "candidate": { "type": "null" }
     }
   },
   "$defs": {

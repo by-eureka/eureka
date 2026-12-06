@@ -10,6 +10,8 @@ Each agent saves a `result.json` under `attempts/<id>/` and emits an `attempt_en
 
 Only `verified` means the independent verifier accepted the candidate. A `reported` lead or a `finished` helper can return source for review. A `rejected` candidate failed verification. A `failed` attempt encountered an operational error. A `not_submitted` attempt ended without a verdict on the proof. `candidate` can be null. When present, it points to a saved file for one proof source or a directory for a multi-file project.
 
+A `cleanup_failed` receipt means Docker could still write to the attempt. The controller retains the worktree at `root`, records the Docker `error` and usage, and leaves `candidate` null. Older controllers recorded only `status`, `root` and `error` for this failure.
+
 ## Reverify a saved candidate
 
 `--verify-only` reads the saved file or the directory containing every declared proof file. Once independent verification runs, `attempts/reverification/result.json` contains the status, diagnostic and path to the saved candidate. A verified candidate has a null diagnostic and can be published. A rejected proof and an operational failure both keep their sources and diagnostic. If a required file is missing, the command stops before verification and produces no result. [Reverification result schema](v1/reverification-result.schema.json)
