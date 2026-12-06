@@ -112,7 +112,20 @@ class Lifecycle(unittest.TestCase):
         # main.rs won't start without a key; the fake server ignores it.
         env = dict(os.environ, DEEPSEEK_API_KEY='local-test-only')
         env.update(env_overrides or {})
-        result = subprocess.run(self.args + list(extra), cwd=ROOT, env=env, text=True, capture_output=True, timeout=timeout)
+        try:
+            result = subprocess.run(self.args + list(extra), cwd=ROOT, env=env, text=True, capture_output=True, timeout=timeout)
+        except subprocess.TimeoutExpired:
+            self.assertFalse(self.server.errors, self.server.errors)
+            trace = Path(self.args[self.args.index('--trace') + 1])
+            recent = []
+            if trace.is_file():
+                for line in trace.read_text(errors='replace').splitlines()[-12:]:
+                    try:
+                        event = json.loads(line)
+                    except json.JSONDecodeError:
+                        continue
+                    recent.append(str(event.get('event', '?')) + ' ' + str(event.get('tool', '')))
+            self.fail(f'Harness timed out after {timeout}s. Last trace events: {", ".join(s.strip() for s in recent) or "none"}')
         self.assertFalse(self.server.errors, self.server.errors)
         return result
 
@@ -354,7 +367,8 @@ class Lifecycle(unittest.TestCase):
             return [call('write_file', {'path': 'Proofs/Solution.lean', 'content': 'import Mathlib\n' + PROOF}),
                     call('submit', {'note': 'Mathlib imports and read-only packages work'})]
         self.server.respond = respond
-        result = self.run_harness()
+        # A cold runner loads the full Mathlib import for both the sandbox and the independent verifier.
+        result = self.run_harness(timeout=600)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(turns, 2)
         self.assertEqual(self.records()[0]['status'], 'verified')
