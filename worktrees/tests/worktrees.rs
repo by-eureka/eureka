@@ -583,3 +583,74 @@ fn additional_files_are_frozen_together_and_bound_to_pool_metadata() {
     fs::remove_file(incomplete.root().join(extra.as_path())).unwrap();
     assert!(incomplete.freeze().is_err());
 }
+
+#[test]
+fn restarted_controller_requires_the_complete_published_result() {
+    let f = Fixture::new();
+    let extra = RelPath::new("Proofs/Aux.lean").unwrap();
+    fs::create_dir(f.source.join("Proofs")).unwrap();
+    fs::write(f.source.join(extra.as_path()), b"lemma").unwrap();
+    let options = Options {
+        additional_targets: [extra.clone()].into(),
+        ..Options::default()
+    };
+    let store = {
+        let pool = Pool::create(&f.source, &f.store, options.clone(), Arc::new(Accept)).unwrap();
+        let t = task(&pool);
+        t.publish(verified(&t, b"first proof")).unwrap();
+        pool.store().to_path_buf()
+    };
+    let pool = Pool::open(&store, options, Arc::new(Accept)).unwrap();
+    let t = task(&pool);
+    let result = t.winner().unwrap().unwrap();
+    let dir = result.root().parent().unwrap().to_owned();
+    let saved = f.dir.join("saved");
+    for member in [
+        "project/Proofs/Aux.lean",
+        "project/Solution.lean",
+        "report",
+        "agent",
+        "target",
+        "policy",
+        "project/Proofs",
+    ] {
+        let member_path = dir.join(member);
+        fs::rename(&member_path, &saved).unwrap();
+        assert!(
+            matches!(t.winner(), Err(Error::CorruptStore(p)) if p == dir),
+            "{member}"
+        );
+        assert!(
+            matches!(t.publish(verified(&t, b"retry")), Err(Error::CorruptStore(p)) if p == dir),
+            "{member}"
+        );
+        fs::rename(&saved, &member_path).unwrap();
+    }
+    let replay = t.publish(verified(&t, b"retry")).unwrap();
+    assert!(matches!(replay, PublishOutcome::AlreadyWon(_)));
+    let result = replay.published();
+    assert_eq!(fs::read(result.file()).unwrap(), b"first proof");
+    assert_eq!(
+        fs::read(result.root().join(extra.as_path())).unwrap(),
+        b"lemma"
+    );
+    assert_eq!(result.report().unwrap(), "accepted");
+    assert_eq!(result.agent().unwrap(), "worker");
+}
+
+#[test]
+fn restart_accepts_the_same_large_configuration_created_by_the_pool() {
+    let f = Fixture::new();
+    let suffix = "x".repeat(233);
+    let mut options = Options::default();
+    options
+        .excluded_names
+        .extend((0..2200).map(|i| format!("dependency-{i}-{suffix}")));
+    let pool = Pool::create(&f.source, &f.store, options.clone(), Arc::new(Accept)).unwrap();
+    let recovered = Pool::open(pool.store(), options, Arc::new(Accept)).unwrap();
+    assert!(task(&recovered).winner().unwrap().is_none());
+    assert!(matches!(
+        Pool::open(pool.store(), Options::default(), Arc::new(Accept)),
+        Err(Error::PolicyMismatch)
+    ));
+}
