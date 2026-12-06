@@ -14,6 +14,7 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
+import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 MARKER = re.compile(r'^([ \t]*)-- !benchmark @(start|end) (\w+)\b.*$')
@@ -79,6 +80,15 @@ def compatible_input(source, key):
 def prepare(reference, output):
     if output.exists():
         raise ValueError(f'{output} already exists; use a new directory')
+    output.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=output.parent) as tmp:
+        batch = Path(tmp) / 'batch'
+        records = write_batch(reference, batch, output)
+        batch.rename(output)
+    return records
+
+
+def write_batch(reference, output, destination):
     revision = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=reference,
                                        text=True).strip()
     records = []
@@ -91,8 +101,9 @@ def prepare(reference, output):
     for path in files:
         task = json.loads(path.read_text())
         source_path = path.parent / task['lean_file']
-        raw = source_path.read_text()
-        benchmark_input = proof_input(raw)
+        raw = source_path.read_bytes()
+        source = raw.decode('utf-8').replace('\r\n', '\n').replace('\r', '\n')
+        benchmark_input = proof_input(source)
         text, edits = compatible_input(benchmark_input, task['id'])
         names = re.findall(r'^theorem\s+([^\s(:]+)', text, re.M)
         expected = task['signature']['name'] + '_spec_satisfied'
@@ -126,12 +137,12 @@ def prepare(reference, output):
         records.append({'key': key, 'question_id': number, 'task_id': key,
             'split': key.split('_')[1], 'variant': 'proof_gen', 'theorem_name': name,
             'source_revision': revision, 'source_path': str(directory.relative_to(reference)),
-            'source_sha256': hashlib.sha256(raw.encode()).hexdigest(),
+            'source_sha256': hashlib.sha256(raw).hexdigest(),
             'benchmark_input_sha256': hashlib.sha256(benchmark_input.encode()).hexdigest(),
             'input_sha256': hashlib.sha256(text.encode()).hexdigest(),
             'compatibility_edits': edits,
-            'supplied_axioms': supplied_axioms, 'template': str(template),
-            'prompt_file': str(prompt_file), 'run': str(output / 'problems' / key)})
+            'supplied_axioms': supplied_axioms, 'template': str(destination / 'templates' / key),
+            'prompt_file': str(destination / 'prompts' / prompt_file.name), 'run': str(destination / 'problems' / key)})
     (output / 'problems.json').write_text(json.dumps(records, indent=2) + '\n')
     return records
 
