@@ -230,19 +230,37 @@ class Lifecycle(unittest.TestCase):
         def respond(body):
             inputs = json.dumps(body['input'])
             names = {tool['name'] for tool in body['tools']}
-            self.assertNotIn('spawn_subagents', names)
+            outputs = [i['output'] for i in body['input'] if i.get('type') == 'function_call_output']
+            if 'finish' in names:
+                self.assertEqual(body['model'], 'fixture-helper')
+                self.assertFalse({'submit', 'spawn_subagents', 'coordinate'} & names)
+                return [call('write_file', {'path': path, 'content': original.replace('sorry', 'rfl')}),
+                        call('finish', {'note': 'proved baseLaw'})]
+            if not repair:
+                self.assertNotIn('spawn_subagents', names)
             if 'Your swarm task is draft.' in inputs:
                 return [call('flag_finding', dict(path=source['path'], line=1, claim='check the model',
                                                      evidence='proposed', assumptions='natural numbers')),
                         call('send_message', {'to': 'derived', 'body': 'draft is ready'}),
-                        call('write_file', {'path': path, 'content': 'theorem proposed : True := trivial'}),
+                        call('write_file', {'path': path, 'content': 'theorem Swarm.proposal {α : Type u} (x : α) : x = x := rfl'}),
                         call('finish_report', {'note': 'Elaborated proposal'})]
             if 'Your swarm task is base.' in inputs:
                 if not repair:
                     return [call('submit', {})]
-                return [call('write_file', {'path': path, 'content': original.replace('sorry', 'rfl')}),
-                        call('submit', {})]
+                helper = dict(label='base-proof', instructions='Prove baseLaw in the editable file and finish.')
+                if not outputs:
+                    return [call('spawn_subagents', {'tasks': [helper, helper]})]
+                if 'delegation budget exhausted' in outputs[-1]:
+                    return [call('spawn_subagents', {'tasks': [helper]})]
+                gathered = json.loads(outputs[-1])
+                if 'started' in gathered or not gathered['completed']:
+                    return [call('wait_subagents', {})]
+                child, = gathered['completed']
+                return [call('write_file', {'path': path, 'content': child['target_text']}), call('submit', {})]
             self.assertIn('Your swarm task is derived.', inputs)
+            if not outputs:
+                return [call('read_messages', {'offset': 0})]
+            self.assertIn('draft is ready', inputs)
             if 'handoff-draft.txt' not in inputs:
                 return [call('read_file', {'path': 'handoffs.txt'})]
             self.assertIn('Elaborated proposal', inputs)
@@ -258,6 +276,7 @@ class Lifecycle(unittest.TestCase):
         flags = json.loads((run/previous/'findings.json').read_text())
         self.assertEqual((flags['status'], flags['findings'][0]['line']), ('needs_review', 1))
         repair = True
+        self.args.extend(['--helper-budget', '1', '--helper-model', 'fixture-helper'])
         result = self.run_harness()
         self.assertEqual(result.returncode, 0, result.stderr)
         records = json.loads((run/'report.json').read_text())['tasks']
@@ -267,6 +286,64 @@ class Lifecycle(unittest.TestCase):
         self.assertIn('baseLaw n', (run/records['derived']['evidence']['candidate']).read_text())
         self.server.respond = lambda _: self.fail('complete run called the model')
         self.assertEqual(self.run_harness().returncode, 0)
+        # A crash can leave an attempt directory without a worker receipt.
+        (run/'attempts'/'base-interrupted').mkdir()
+        packets = self.dir/'packets'
+        review = [self.args[0], 'swarm', 'review', '--run', str(run), '--plan', str(plan),
+                  '--repo', str(ROOT), '--output', str(packets)]
+        subprocess.run(review, cwd=ROOT, check=True, capture_output=True)
+        index = json.loads((packets/'index.json').read_text())
+        totals = index['totals']
+        self.assertEqual((totals['verified_theorems'], totals['reported_models']), (2, 1))
+        self.assertEqual((totals['attempts'], totals['retry_attempts'], totals['missing_receipts']), (5, 2, 1))
+        self.assertIn('baseLaw', (packets/'derived'/'Proofs'/'Accepted'/'base.lean').read_text())
+        self.assertIn(revision, (packets/'draft'/'source.txt').read_text())
+        self.assertEqual(index['module_replays'], {})
+        self.assertNotEqual(subprocess.run(review, capture_output=True).returncode, 0)
+        draft_attempt, = index['tasks']['draft']['attempts'].values()
+        self.assertEqual(draft_attempt['findings']['findings'][0]['line'], 1)
+        self.assertGreater(totals['by_role']['helper']['fixture-helper']['output_tokens'], 0)
+        graph_args = [self.args[0], 'swarm', 'graph', '--repo', str(ROOT), '--plan', str(plan), '--run', str(run), '--actions']
+        graph = json.loads(subprocess.check_output(graph_args))
+        kinds = {e['kind'] for e in graph['edges']}
+        self.assertTrue({'delegated', 'gathered', 'received', 'prerequisite'} <= kinds)
+        self.assertTrue(all(e['from'] < e['to'] for e in graph['edges']))
+
+        def swarm(*args, check=True):
+            return subprocess.run([self.args[0], 'swarm', *map(str, args)], cwd=ROOT,
+                                  text=True, check=check, capture_output=True)
+
+        packet = self.dir/'blind'
+        target = ['--repo', ROOT, '--plan', plan, '--run', run, '--task', 'derived',
+                  '--packages', os.environ['HARNESS_PACKAGES']]
+        swarm('prepare', *target, '--output', packet)
+        blind = json.loads((packet/'blind.json').read_text())
+        self.assertEqual(blind['targets'], ['derived'])
+        self.assertNotIn('goal', blind)
+        note, card, decision = self.dir/'note', self.dir/'card', self.dir/'decision'
+        note.write_text('Adding zero on the right preserves a natural number.')
+        swarm('readback', '--blind', packet/'blind.json', '--reader', 'fixture-reader', '--text', note, '--output', card)
+        swarm('assess', *target, '--source', packet/'source.json', '--card', card, '--reviewer', 'fixture-reviewer',
+              '--verdict', 'faithful', '--rationale', note, '--output', decision)
+        swarm('assess', *target, '--check', decision, '--accept')
+
+        updated = self.dir/'new-plan.json'
+        revised = self.dir/'revision'
+        tasks[-1]['sources'] = [dict(path=source['path'], lines=[1, 1])]
+        updated.write_text(json.dumps(dict(revision=revision, tasks=tasks)))
+        revise = ['revise', '--repo', ROOT, '--from-plan', plan, '--from-run', run, '--plan', updated]
+        impact = json.loads(swarm(*revise, '--run', revised).stdout)
+        self.assertEqual(set(impact['reused']), {'base', 'draft', 'derived'})
+        target = ['--repo', ROOT, '--plan', updated, '--run', revised, '--task', 'derived',
+                  '--packages', os.environ['HARNESS_PACKAGES']]
+        self.assertIn('stale source assessment', swarm('assess', *target, '--check', decision, check=False).stderr)
+        # Keep the original plan and contract available for comparison across revisions.
+        (self.dir/'changed.lean').write_text(original.replace('n + 0', '0 + n'))
+        tasks[0]['contract']['file'] = 'changed.lean'
+        updated.write_text(json.dumps(dict(revision=revision, tasks=tasks)))
+        impact = json.loads(swarm(*revise, '--dry-run').stdout)
+        self.assertEqual(impact['reused'], ['draft'])
+        self.assertEqual(set(impact['pending']), {'base', 'derived'})
         (run/records['draft']['evidence']['candidate']).write_text('changed')
         self.assertIn('saved candidate changed', self.run_harness().stderr)
 

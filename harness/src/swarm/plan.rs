@@ -14,6 +14,61 @@ use worktrees::RelPath;
 pub struct Plan {
     pub revision: String,
     pub tasks: Vec<Task>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub coverage: Vec<Coverage>,
+    #[serde(default, skip_serializing_if = "Profile::is_default")]
+    pub profile: Profile,
+}
+
+/// The same mathematical workflow accepts manuscripts, specifications and programs.
+#[derive(Deserialize, Serialize, Clone, Debug, Default, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct Profile {
+    #[serde(default)]
+    pub context: String,
+    #[serde(default)]
+    pub library: Library,
+}
+#[derive(Deserialize, Serialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Library {
+    #[default]
+    Core,
+    Mathlib,
+}
+impl Profile {
+    fn is_default(&self) -> bool {
+        self == &Self::default()
+    }
+    pub fn lakefile(&self) -> &'static str {
+        match self.library {
+            Library::Core => include_str!("../../../examples/core/lakefile.toml"),
+            Library::Mathlib => include_str!("../../../examples/simple/lakefile.toml"),
+        }
+    }
+    pub fn manifest(&self) -> &'static str {
+        match self.library {
+            Library::Core => include_str!("../../../examples/core/lake-manifest.json"),
+            Library::Mathlib => include_str!("../../../examples/simple/lake-manifest.json"),
+        }
+    }
+}
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Coverage {
+    pub area: String,
+    pub disposition: Disposition,
+    pub rationale: String,
+    #[serde(default)]
+    pub obligations: Vec<String>,
+}
+#[derive(Deserialize, Serialize, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub enum Disposition {
+    Mapped,
+    Decomposed,
+    Deferred,
+    Excluded,
 }
 
 #[derive(Deserialize, Serialize, Clone)]
@@ -21,6 +76,21 @@ pub struct Plan {
 pub struct Task {
     pub id: String,
     pub goal: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub statement: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub assumptions: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub exclusions: Vec<String>,
+    /// Read an operator's statement before its proof is finished.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub statements: Vec<String>,
+    /// Advisory references, including cyclic relationships, never block proof work.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub related: Vec<String>,
+    /// Pinned experimental evidence, if the source warrants an empirical check.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub observations: Vec<Source>,
     pub sources: Vec<Source>,
     #[serde(default)]
     pub depends_on: Vec<String>,
@@ -103,7 +173,7 @@ impl Plan {
                 "empty assignment {}",
                 t.id
             );
-            for s in &t.sources {
+            for s in t.sources.iter().chain(&t.observations) {
                 RelPath::new(&s.path)?;
                 if let Some([lo, hi]) = s.lines {
                     ensure!(lo > 0 && lo <= hi, "invalid line range in {}", t.id);
@@ -122,6 +192,20 @@ impl Plan {
             .map(|t| &t.id)
             .collect();
         for t in &self.tasks {
+            for (edges, statement) in [(&t.statements, true), (&t.related, false)] {
+                let mut distinct = BTreeSet::new();
+                for id in edges {
+                    ensure!(
+                        *id != t.id && ids.contains(id.as_str()) && distinct.insert(id),
+                        "unknown, repeated or self reference {id} in {}",
+                        t.id
+                    );
+                    ensure!(
+                        !statement || contracted.contains(id),
+                        "statement reference {id} needs a contract"
+                    );
+                }
+            }
             let mut seen = BTreeSet::new();
             for parent in &t.imports {
                 ensure!(
@@ -132,6 +216,26 @@ impl Plan {
                     t.id
                 );
             }
+        }
+        let mut areas = BTreeSet::new();
+        for item in &self.coverage {
+            ensure!(
+                !item.area.trim().is_empty()
+                    && areas.insert(&item.area)
+                    && !item.rationale.trim().is_empty(),
+                "coverage needs a unique area and a rationale"
+            );
+            let mut distinct = BTreeSet::new();
+            ensure!(
+                item.obligations
+                    .iter()
+                    .all(|id| ids.contains(id.as_str()) && distinct.insert(id)),
+                "unknown or repeated coverage obligation"
+            );
+            ensure!(
+                item.disposition != Disposition::Decomposed || !item.obligations.is_empty(),
+                "decomposed coverage needs obligations"
+            );
         }
         let mut queue = Ready::new(self, |_| false);
         let mut count = 0;
@@ -176,6 +280,17 @@ impl<'a> Ready<'a> {
             }
         }
         q
+    }
+
+    /// Prefer saved work and shared prerequisites in the initial dispatch wave.
+    pub fn prioritize(&mut self, repair: impl Fn(&str) -> bool) {
+        use std::cmp::Reverse;
+        self.ready.make_contiguous().sort_by_key(|id| {
+            (
+                !repair(id),
+                Reverse(self.children.get(id).map_or(0, Vec::len)),
+            )
+        });
     }
 
     pub fn pop(&mut self) -> Option<&'a Task> {

@@ -65,12 +65,26 @@ impl Inventory {
                 continue;
             }
             tasks.push(Task {
-                id:format!("file-{:05}", tasks.len()+1),
-                goal:format!("Formalize a consequential correctness property of {path}. Give the source lines, assumptions and any counterexample or unresolved obligation."),
-                sources:vec![Source{path:path.to_owned(),lines:None}],depends_on:vec![],imports:vec![],contract:None,
+                id: format!("file-{:05}", tasks.len()+1),
+                goal: format!("Formalize a consequential correctness property of {path}. Give the source lines, assumptions and any counterexample or unresolved obligation."),
+                sources: vec![Source {path: path.to_owned(), lines: None}],
+                statement: String::new(),
+                assumptions: vec![],
+                exclusions: vec![],
+                related: vec![],
+                observations: vec![],
+                statements: vec![],
+                depends_on: vec![],
+                imports: vec![],
+                contract: None,
             });
         }
-        let plan = Plan { revision, tasks };
+        let plan = Plan {
+            revision,
+            tasks,
+            coverage: vec![],
+            profile: Default::default(),
+        };
         plan.validate()?;
         let mut file = tempfile::NamedTempFile::new_in(
             self.output

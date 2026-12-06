@@ -24,9 +24,15 @@ use worktrees::{Options, Pool};
 /// Prove the theorems of a Lean project template with parallel LLM agents.
 ///
 /// Every attempt runs in its own Docker sandbox with its own Beam runtime.
-#[derive(Parser, Debug)]
+#[derive(Parser, Debug, Clone)]
 #[command(version)]
 struct Cli {
+    #[arg(skip)]
+    helper_budget: usize,
+    #[arg(skip)]
+    board_agent: Option<harness::coordination::Agent>,
+    #[arg(skip)]
+    helper_model: Option<String>,
     #[command(flatten)]
     runtime: WorkerOptions,
     /// Trusted Lean project in the agent image's layout (Proofs/Challenge.lean,
@@ -321,6 +327,12 @@ async fn run_worker(
     let guides = Arc::new(Guides::load(&cli.runtime.beam_skill)?);
     let harness = Arc::new(Harness {
         task,
+        helper_client: cli.helper_model.map(|name| {
+            let mut c = client.clone();
+            c.config.model = name;
+            c
+        }),
+        helper_budget: std::sync::atomic::AtomicUsize::new(cli.helper_budget),
         client,
         sandbox: SandboxSpec {
             image,
@@ -333,7 +345,7 @@ async fn run_worker(
             pids: 512,
             env: runtime::env(),
         },
-        trace: Arc::new(trace::Trace::open(&cli.trace)?),
+        trace: Arc::new(trace::Trace::open(&cli.trace)?.with_agent(cli.board_agent)),
         agent: AgentConfig {
             max_turns: cli.runtime.max_turns,
             cache_dir: cli.cache_dir,

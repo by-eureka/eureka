@@ -74,6 +74,23 @@ fn validate_config(template: &Path, text: &str) -> anyhow::Result<Config> {
     Ok(config)
 }
 
+// Quote name components for Lean source. Never splice raw configuration
+// strings into commands, including import statements.
+pub fn quoted_name(name: &str) -> anyhow::Result<String> {
+    let parts: Vec<_> = name.split('.').collect();
+    anyhow::ensure!(
+        parts
+            .iter()
+            .all(|s| !s.is_empty() && !s.contains(['«', '»']) && !s.chars().any(char::is_control)),
+        "unsupported quoted Lean name: {name}"
+    );
+    Ok(parts
+        .iter()
+        .map(|p| format!("«{p}»"))
+        .collect::<Vec<_>>()
+        .join("."))
+}
+
 /// Derive the negation from Lean's type of the original trusted constant,
 /// including its implicit and explicit binders. The model supplies only a proof.
 pub fn refutation_template(
@@ -94,22 +111,6 @@ pub fn refutation_template(
         (None, [only]) => only,
         _ => anyhow::bail!("select one configured theorem with --refute THEOREM"),
     };
-    // Quote name components for Lean source. Never splice raw configuration
-    // strings into commands, including import statements.
-    fn quoted(name: &str) -> anyhow::Result<String> {
-        let parts: Vec<_> = name.split('.').collect();
-        anyhow::ensure!(
-            parts.iter().all(|s| !s.is_empty()
-                && !s.contains(['«', '»'])
-                && !s.chars().any(char::is_control)),
-            "unsupported quoted Lean name: {name}"
-        );
-        Ok(parts
-            .iter()
-            .map(|p| format!("«{p}»"))
-            .collect::<Vec<_>>()
-            .join("."))
-    }
     let prefix = base
         .challenge_module
         .rsplit_once('.')
@@ -118,8 +119,8 @@ pub fn refutation_template(
     let solution = format!("{prefix}EurekaRefutationSolution");
     let source = format!(
         "import {}\n\ntheorem EurekaRefutation.refutation : ¬ (type_of% @_root_.{}) := by\n  sorry\n",
-        quoted(&base.challenge_module)?,
-        quoted(theorem)?
+        quoted_name(&base.challenge_module)?,
+        quoted_name(theorem)?
     );
     let solution_path = solution.replace('.', "/") + ".lean";
     for module in [&challenge, &solution] {

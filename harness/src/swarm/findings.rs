@@ -80,7 +80,7 @@ impl Tool for Findings {
             self.ranges.iter().map(|(path, _)| path).collect();
         ToolSpec {
             name: "flag_finding".into(),
-            description: "Record a numerical or specification concern for review. Cite an original source line and give a concrete witness or supporting Lean declaration.".into(),
+            description: "Record a mathematical or source-correspondence concern for review. Cite an assigned source line and give a concrete witness or supporting Lean declaration.".into(),
             input_schema: json!({
                 "type": "object",
                 "properties": {
