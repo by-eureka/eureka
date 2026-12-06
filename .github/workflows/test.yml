@@ -37,6 +37,10 @@ jobs:
           cargo llvm-cov --locked --manifest-path harness/Cargo.toml --lib --bins --json --summary-only --output-path harness-unit.json
           cargo llvm-cov --locked --manifest-path worktrees/Cargo.toml --lib --json --summary-only --output-path worktrees-unit.json
           jq '.data[].totals | {lines,functions,regions}' harness-unit.json worktrees-unit.json
+          jq -e '
+            [.data[].files[] | select(.filename | endswith("/harness/src/proof_files.rs")) | .summary]
+            | length == 1 and all(.[]; [.lines, .functions] | all(.[]; .count > 0 and .covered == .count))
+          ' harness-unit.json
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: rust-unit-coverage
@@ -117,8 +121,11 @@ jobs:
           RUN mkdir -p /opt/elan/toolchains && ln -s /opt/lean /opt/elan/toolchains/leanprover--lean4---v4.35.0
           DOCKERFILE
           cargo build --locked --manifest-path harness/Cargo.toml
-          python3 harness/tests/lifecycle.py -v Lifecycle.test_workflow_guides_and_outcomes \
+          python3 -m venv "$RUNNER_TEMP/lifecycle"
+          "$RUNNER_TEMP/lifecycle/bin/pip" install -r harness/tests/requirements.txt
+          "$RUNNER_TEMP/lifecycle/bin/python" harness/tests/lifecycle.py -v Lifecycle.test_workflow_guides_and_outcomes \
             Lifecycle.test_formalization_across_an_import Lifecycle.test_review_detects_source_changes_before_reporting \
+            Lifecycle.test_multi_file_patch_and_helper_handoff \
             Lifecycle.test_golf_can_verify_a_shorter_file_at_the_turn_limit \
             Lifecycle.test_swarm_imports_only_verified_results_and_resumes Lifecycle.test_golf_at_limit_counts_all_editable_files
       - name: Verify the README example

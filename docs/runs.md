@@ -53,6 +53,8 @@ Find the attempt under `runs/first-proof/store/pool-*/attempts/`. Set `candidate
 scripts/reverify.sh examples/core "$candidate" runs/recheck
 ~~~
 
+Read `verification.txt` beside the saved candidate to see each verification round. If the verifier fails to run, the harness makes one more attempt with the same saved files in a fresh workspace. A rejected proof stops immediately. The result is `verified` only when the comparator accepts the proof.
+
 Reverification runs independently of the model. Look for `VERIFIED` and the publication path. For a runnable example with a known-good candidate, see the [quick start](../README.md#quick-start).
 
 ## Inspect saved requests and scores

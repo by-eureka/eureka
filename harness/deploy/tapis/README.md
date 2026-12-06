@@ -46,9 +46,11 @@ To test multi-file edits and helper isolation on two real TACC pods, set `TAPIS_
 
 ```bash
 cargo build --locked --manifest-path harness/Cargo.toml
+python3 -m venv .venv
+.venv/bin/pip install -r harness/tests/requirements.txt
 HARNESS_PACKAGES="$PWD/lean-packages-dev" HARNESS_IMAGE="$IMAGE" \
   HARNESS_TAPIS_TEST_BACKEND="$PWD/scripts/tapis-pod.py" \
-  python3 harness/tests/lifecycle.py Lifecycle.test_tapis_multi_file_patch_and_helper_handoff -v
+  .venv/bin/python harness/tests/lifecycle.py Lifecycle.test_tapis_multi_file_patch_and_helper_handoff -v
 ```
 
 ## Recover an interrupted attempt

@@ -105,45 +105,5 @@ pub fn save(frozen: &Frozen, dir: &Path) -> Result<PathBuf> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn manifest_selects_existing_distinct_sources_and_protects_the_challenge() {
-        let dir = tempfile::tempdir().unwrap();
-        let root = dir.path();
-        for name in [
-            "A.lean",
-            "B.lean",
-            "Ref.lean",
-            "lakefile.lean",
-            "config.json",
-        ] {
-            std::fs::write(root.join(name), "").unwrap();
-        }
-        let (legacy, others) = scope(root, None, "Ref.lean").unwrap();
-        assert_eq!(legacy.as_str(), "Proofs/Solution.lean");
-        assert!(others.is_empty());
-        std::fs::write(root.join("proof-files.json"), r#"["B.lean","A.lean"]"#).unwrap();
-        let (primary, others) = scope(root, None, "Ref.lean").unwrap();
-        assert_eq!(primary.as_str(), "B.lean");
-        assert_eq!(others, [RelPath::new("A.lean").unwrap()].into());
-        assert!(scope(root, Some("Other.lean"), "Ref.lean").is_err());
-        for other in [
-            "A.lean",
-            "Ref.lean",
-            "lakefile.lean",
-            "../B.lean",
-            "Missing.lean",
-            "config.json",
-        ] {
-            let names = [String::from("A.lean"), other.into()];
-            std::fs::write(
-                root.join("proof-files.json"),
-                serde_json::to_vec(&names).unwrap(),
-            )
-            .unwrap();
-            assert!(scope(root, None, "Ref.lean").is_err(), "{other}");
-        }
-    }
-}
+#[path = "../tests/unit/proof_files.rs"]
+mod tests;

@@ -3,6 +3,7 @@
 The optional TACC test uses the operator's Pods allocation.
 
 Build the harness and native runtime image, then from the repository root:
+    python3 -m pip install -r harness/tests/requirements.txt  # in a test venv
     export HARNESS_PACKAGES=/path/to/lean-packages
     export HARNESS_IMAGE=eureka-lean:dev
     python3 harness/tests/lifecycle.py -v
@@ -13,6 +14,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import shutil
 import tempfile
@@ -101,15 +103,28 @@ class Lifecycle(unittest.TestCase):
         self.thread.join()
         self.temp.cleanup()
 
-    def run_harness(self, *extra, timeout=150):
+    def run_harness(self, *extra, timeout=150, env_overrides=None):
         # main.rs won't start without a key; the fake server ignores it.
         env = dict(os.environ, DEEPSEEK_API_KEY='local-test-only')
+        env.update(env_overrides or {})
         result = subprocess.run(self.args + list(extra), cwd=ROOT, env=env, text=True, capture_output=True, timeout=timeout)
         self.assertFalse(self.server.errors, self.server.errors)
         return result
 
     def records(self, store=None):
         return [json.loads(p.read_text()) for p in sorted((store or self.dir).glob('pool-*/attempts/*/result.json'))]
+
+    def assert_attempt_contract(self, record):
+        from jsonschema import Draft202012Validator
+
+        schema = json.loads((ROOT / 'harness/contracts/v1/attempt-result.schema.json').read_text())
+        Draft202012Validator.check_schema(schema)
+        Draft202012Validator(schema).validate(record)
+        trace = Path(self.args[self.args.index('--trace') + 1])
+        events = [e for e in map(json.loads, trace.read_text().splitlines())
+                  if e['event'] == 'attempt_end' and e['attempt'] == record['id']]
+        self.assertEqual(len(events), 1, record['id'])
+        self.assertEqual({key: events[0][key] for key in record}, record)
 
     def test_workflow_guides_and_outcomes(self):
         path = 'Proofs/Solution.lean'
@@ -129,6 +144,7 @@ class Lifecycle(unittest.TestCase):
                 store = self.dir/mode
                 store.mkdir()
                 self.args[self.args.index('--store') + 1] = str(store)
+                self.args[self.args.index('--trace') + 1] = str(store/'trace.jsonl')
                 self.args[self.args.index('--template') + 1] = str(false if mode == 'disprove' else ROOT/'examples/core')
                 turns = 0
 
@@ -175,6 +191,7 @@ class Lifecycle(unittest.TestCase):
                 result = self.run_harness('--workflow', mode)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 record, = self.records(store)
+                self.assert_attempt_contract(record)
                 self.assertEqual(record['workflow'], mode)
                 self.assertEqual(record['status'], 'reported' if reports else 'verified')
                 self.assertEqual(record['submitted'], not reports)
@@ -267,6 +284,7 @@ class Lifecycle(unittest.TestCase):
         self.assertEqual(record['status'], 'failed')
         self.assertIn('source changed during read-only workflow', record['detail'])
         self.assertIsNone(record['candidate'])
+        self.assert_attempt_contract(record)
 
     def test_read_paper_in_consecutive_pages(self):
         template = self.dir/'template'
@@ -522,6 +540,83 @@ class Lifecycle(unittest.TestCase):
 
     def test_multi_file_patch_and_helper_handoff(self):
         self.check_multi_file_handoff('core', self.dir, timeout=150)
+        lead, _ = self.records()
+        self.check_saved_project(Path(lead['candidate']))
+
+    def check_saved_project(self, saved):
+        from jsonschema import Draft202012Validator
+
+        schema = json.loads((ROOT / 'harness/contracts/v1/reverification-result.schema.json').read_text())
+        Draft202012Validator.check_schema(schema)
+        validator = Draft202012Validator(schema)
+        self.server.respond = lambda _: self.fail('reverification called the model')
+        primary, helper = Path('Proofs/Solution.lean'), Path('Proofs/Helper.lean')
+        rejected = self.dir / 'unproved'
+        shutil.copytree(saved, rejected)
+        shutil.copyfile(self.dir / 'template' / helper, rejected / helper)
+
+        # Only interrupt comparator calls. The real systemd unit always prepares the reference.
+        shim = self.dir / 'verifier-service'
+        shim.mkdir()
+        unit = shim / 'systemd-run'
+        unit.write_text('''#!/bin/sh
+set -eu
+for arg do
+    if [ "$arg" = "--challenge-from-export" ]; then
+        echo attempt >> "$VERIFY_CALLS"
+        if [ "$(wc -l < "$VERIFY_CALLS")" -le "$UNAVAILABLE_ROUNDS" ]; then
+            echo "verifier service unavailable in fixture" >&2
+            exit 1
+        fi
+        break
+    fi
+done
+exec "$REAL_SYSTEMD_RUN" "$@"
+''')
+        unit.chmod(0o700)
+        for case, source, outages, verdict, attempts in [
+                ('valid', saved, 0, 'verified', 1),
+                ('unproved', rejected, 0, 'rejected', 1),
+                ('recovered', saved, 1, 'verified', 2),
+                ('still-unproved', rejected, 1, 'rejected', 2),
+                ('unavailable', saved, 2, 'failed', 2)]:
+            with self.subTest(case=case):
+                store = self.dir / ('verify-' + case)
+                store.mkdir()
+                calls = store / 'calls'
+                env = {'PATH': str(shim) + os.pathsep + os.environ['PATH'], 'VERIFY_CALLS': str(calls),
+                       'UNAVAILABLE_ROUNDS': str(outages), 'REAL_SYSTEMD_RUN': shutil.which('systemd-run')}
+                self.args[self.args.index('--store') + 1] = str(store)
+                result = self.run_harness('--verify-only', str(source), env_overrides=env)
+                self.assertEqual(result.returncode == 0, verdict == 'verified', result.stderr)
+                row, = self.records(store)
+                validator.validate(row)
+                self.assertEqual(row['status'], verdict, row['detail'])
+                self.assertEqual(calls.read_text().splitlines(), ['attempt'] * attempts)
+                report = (Path(row['candidate']).parent / 'verification.txt').read_text()
+                self.assertEqual(re.findall(r'^Verification (\d+)$', report, re.MULTILINE),
+                                 [str(index + 1) for index in range(attempts)])
+                self.assertEqual(report.count('verifier service unavailable in fixture'), outages)
+                if verdict == 'failed':
+                    self.assertIn('verifier service unavailable in fixture', row['detail'])
+                candidate = Path(row['candidate'])
+                winners = list(store.glob('pool-*/results/**/winner/project'))
+                self.assertEqual(len(winners), int(verdict == 'verified'))
+                for project in [candidate, *winners]:
+                    for name in (primary, helper):
+                        self.assertEqual((project / name).read_bytes(), (source / name).read_bytes())
+
+        partial = self.dir / 'partial'
+        shutil.copytree(saved, partial)
+        (partial / helper).unlink()
+        store = self.dir / 'verify-missing'
+        store.mkdir()
+        self.args[self.args.index('--store') + 1] = str(store)
+        result = self.run_harness('--verify-only', str(partial))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(str(helper), result.stderr)
+        self.assertEqual(self.records(store), [])
+        self.assertEqual(list(store.glob('pool-*/results/**/winner')), [])
 
     @unittest.skipUnless(os.getenv('HARNESS_TAPIS_TEST_BACKEND'), 'set HARNESS_TAPIS_TEST_BACKEND for the two-pod test')
     def test_tapis_multi_file_patch_and_helper_handoff(self):
@@ -638,7 +733,10 @@ class Lifecycle(unittest.TestCase):
         result = self.run_harness('--no-shell', timeout=timeout)
         self.assertEqual(result.returncode, 0, result.stderr)
         lead, child = self.records(store)
+        self.assert_attempt_contract(lead)
+        self.assert_attempt_contract(child)
         self.assertEqual(lead['status'], 'verified')
+        self.assertEqual(child['status'], 'finished')
         self.assertEqual((Path(lead['candidate']) / helper).read_text(), solved_first + '\n')
         self.assertIn('child only', (Path(child['candidate']) / helper).read_text())
 
@@ -919,6 +1017,7 @@ for line in sys.stdin:
                 result = self.run_harness('--workflow', 'golf', *options)
                 self.assertEqual(result.returncode, 0 if status == 'verified' else 2, result.stderr)
                 record, = self.records(store)
+                self.assert_attempt_contract(record)
                 self.assertEqual(record['termination'], 'turn_limit')
                 self.assertFalse(record['submitted'])
                 self.assertEqual(record['status'], status)
