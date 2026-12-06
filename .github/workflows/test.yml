@@ -28,7 +28,7 @@ jobs:
         run: |
           python3 -m venv "$RUNNER_TEMP/python-helpers"
           export PYTHON="$RUNNER_TEMP/python-helpers/bin/python"
-          "$PYTHON" -m pip install coverage==7.13.4
+          "$PYTHON" -m pip install coverage==7.13.4 -r harness/requirements.txt
           bash harness/tests/python-coverage.sh "$RUNNER_TEMP/helper-reports"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: ${{ !cancelled() }}

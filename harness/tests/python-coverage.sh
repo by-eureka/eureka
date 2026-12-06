@@ -28,11 +28,11 @@ for suite in unit regression; do
   "$py" -m coverage combine
   "$py" -m coverage json -o "$EUREKA_PYTHON_REPORT/$suite.json" "${sources[@]}"
   if [[ "$suite" == unit ]]; then
-    "$py" -m coverage report --fail-under=65 "${sources[@]}"
+    "$py" -m coverage report --fail-under=75 "${sources[@]}"
     "$py" -m coverage report --fail-under=90 scripts/prepare-ntp4vc.py
-    "$py" -m coverage report --fail-under=100 scripts/smoke-model.py harness/deploy/tapis/pod.py
+    "$py" -m coverage report --fail-under=100 scripts/smoke-model.py harness/deploy/tapis/pod.py scripts/score-logprobs.py harness/trace_report.py
   else
-    "$py" -m coverage report --fail-under=72 "${sources[@]}"
+    "$py" -m coverage report --fail-under=81 "${sources[@]}"
     "$py" -m coverage report --fail-under=100 scripts/prepare-ntp4vc.py scripts/smoke-model.py harness/deploy/tapis/pod.py
   fi
 done

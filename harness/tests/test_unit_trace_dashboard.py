@@ -30,7 +30,7 @@ class TraceOutput(unittest.TestCase):
         self.trace = self.root / 'one/trace.jsonl'
         self.trace.parent.mkdir()
         self.missing = self.root / 'second' / 'other.jsonl'
-        self.append('run usage', attempt='harness')
+        self.append('run_end', attempt='harness', usage={'input_tokens': 1100, 'output_tokens': 17})
         self.append('attempt_start', label='[blue]lead', artifacts='run/lead')
         self.append('model', turn=1, incomplete=True, usage={'input_tokens': 1100, 'cached_input_tokens': 1000, 'output_tokens': 17})
         self.append('tool', name='lean_sync', output='ERROR: missing module')

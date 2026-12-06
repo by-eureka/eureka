@@ -471,11 +471,20 @@ class Lifecycle(unittest.TestCase):
         rows = json.loads((output / 'results.json').read_text())
         self.assertEqual([r['case'] for r in rows], list(solutions))
         self.assertEqual(set(requests), {(name, 'smoke-fixture') for name in solutions})
-        for row in rows:
+        traces = [str(Path(row['artifacts']) / 'trace.jsonl') for row in rows]
+        reports = json.loads(subprocess.check_output([sys.executable, str(ROOT / 'harness/trace_report.py'), '--json', *traces]))
+        self.assertEqual([report['trace'] for report in reports], traces)
+        for row, report in zip(rows, reports):
             self.assertEqual((row['verified'], row['exit_code'], row['base_url'], row['logprobs']), (True, 0, base_url, False))
             receipt, = self.records(Path(row['artifacts']) / 'store')
             self.assertEqual(receipt['status'], 'verified')
             self.assertEqual(Path(receipt['candidate']).read_text().strip(), solutions[row['case']].strip())
+            attempt, = report['attempts']
+            self.assertEqual(report['malformed_lines'], 0)
+            for field in ('id', 'status', 'candidate', 'turns', 'termination'):
+                self.assertEqual(attempt[field], receipt[field], field)
+            for column, field in (('input', 'input_tokens'), ('cached', 'cached_input_tokens'), ('output', 'output_tokens')):
+                self.assertEqual(attempt[column], receipt['usage'][field], field)
 
     @unittest.skipIf(CORE_ONLY, 'requires prepared Mathlib packages')
     def test_mathlib_imports_work_from_readonly_packages(self):
