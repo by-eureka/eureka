@@ -42,6 +42,20 @@
         "tests/test_skeleton.py::test_proof_edits_keep_the_statement_hash_and_packet"
       ],
       "summary": "9 passed in 31.82s"
+    },
+    "full": {
+      "command": "python -m pytest -q",
+      "summary": "4 failed, 8256 passed, 585 skipped, 2 xfailed in 1264.81s (0:21:04)",
+      "failed_node_ids": [
+        "tests/test_plugin_runtime.py::test_copied_plugin_project_entrypoints_need_no_autoform_on_path",
+        "tests/test_plugin_runtime.py::test_wheel_contains_only_the_minimal_runtime",
+        "tests/test_project_create.py::test_file_swapped_in_before_open_is_not_called_a_link[parent]",
+        "tests/test_project_create.py::test_file_swapped_in_before_open_is_not_called_a_link[ancestor]"
+      ],
+      "rechecks": {
+        "plugin_runtime": "Both passed after making the locked environment's uv executable available on PATH.",
+        "project_create": "Both parameter cases rejected the operation with project-parent-unsafe. The tests expected project-parent-invalid. Both failures repeated in isolation."
+      }
     }
   },
   "native_fixture_lean": "4.32.2",

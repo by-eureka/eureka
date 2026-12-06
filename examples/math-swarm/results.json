@@ -249,5 +249,26 @@
     "task": "common",
     "verdict": "faithful"
   },
-  "original_common_decision_after_changing_source": "Error: stale source assessment"
+  "original_common_decision_after_changing_source": "Error: stale source assessment",
+  "identity_scope_check": {
+    "source": "notes.md:16",
+    "candidate": "models/identity.lean",
+    "toolchain": "leanprover/lean4:v4.35.0",
+    "universal_application": "universe v\nexample {X : Type v} (h : X → X) : Function.comp h (@id X) = h := Swarm.proposal h",
+    "restricted_control": "theorem Swarm.proposal (h : Nat → Nat) : Function.comp h id = h := rfl",
+    "comparator_challenge": "universe v\ntheorem Swarm.proposal {X : Type v} (h : X → X) : Function.comp h (@id X) = h := rfl",
+    "exit_codes": {
+      "saved_candidate": {
+        "lean_application_to_arbitrary_type": 0,
+        "comparator_challenge_universe_u": 0,
+        "comparator_challenge_universe_v": 1
+      },
+      "restricted_control": {
+        "standalone_lean": 0,
+        "lean_application_to_arbitrary_type": 1,
+        "comparator_challenge_universe_u": 1,
+        "comparator_challenge_universe_v": 1
+      }
+    }
+  }
 }
