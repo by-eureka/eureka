@@ -211,3 +211,7 @@ impl ExtraServer {
         Ok(config)
     }
 }
+
+#[cfg(test)]
+#[path = "../tests/unit/beam.rs"]
+mod catalog_tests;
