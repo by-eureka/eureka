@@ -183,6 +183,7 @@ jobs:
           "$RUNNER_TEMP/lifecycle/bin/pip" install -r harness/tests/requirements.txt
           "$RUNNER_TEMP/lifecycle/bin/python" harness/tests/lifecycle.py -v
       - name: Measure the CLI exercised by real Lean and Docker
+        id: cli_coverage
         if: matrix.lean == 'v4.35.0'
         run: |
           host=$(rustc -vV | sed -n 's/^host: //p')
@@ -195,7 +196,7 @@ jobs:
               then $cli[] | {lines, functions} else error("Native CLI lifecycle coverage: \($cli)") end
           ' "$RUNNER_TEMP/cli-lifecycle.json"
       - name: Keep native CLI lifecycle coverage
-        if: ${{ !cancelled() && matrix.lean == 'v4.35.0' }}
+        if: ${{ !cancelled() && steps.cli_coverage.outcome != 'skipped' }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: native-cli-coverage

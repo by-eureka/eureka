@@ -344,7 +344,8 @@ class Lifecycle(unittest.TestCase):
         self.assertEqual(invalid.stdout, '')
         self.assertEqual(list(self.dir.iterdir()), [])
 
-        result = self.run_harness('--max-turns', '0')
+        self.args[self.args.index('--max-turns') + 1] = '0'
+        result = self.run_harness()
         self.assertEqual(result.returncode, codes['unfinished'], result.stderr)
         self.assertEqual(result.stdout, '')
         receipt, = self.records()
