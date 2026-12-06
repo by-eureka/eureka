@@ -20,12 +20,12 @@ Use a dedicated clone for each channel. The [quick start](README.md#quick-start)
 2. Run the [checks relevant to the change](harness/deploy/README.md#tests). Changes to shared runtime defaults need setup, run and shutdown tested together.
 3. Push the feature branch, open a PR to `dev`, and link the issue. Merge after the branch is current and the required `checks` job passes. The [CI workflow](.github/workflows/test.yml) defines its regression, Nix and native Beam/verifier jobs.
 
-The `rust-unit-coverage` artifact contains JSON totals and LCOV files for both Rust unit suites. Run `gh run download RUN_ID -n rust-unit-coverage` for the commit you are testing. In each LCOV file, `SF:` names the source and `DA:line,0` marks an unexecuted line.
-
    ~~~bash
    git push -u origin feature/my-change
    gh pr create --base dev
    ~~~
+
+The `rust-unit-coverage` artifact contains JSON totals and LCOV files for both Rust unit suites. Run `gh run download RUN_ID -n rust-unit-coverage` for the commit you are testing. In each LCOV file, `SF:` names the source and `DA:line,0` marks an unexecuted line.
 
 ## Change the documentation
 
