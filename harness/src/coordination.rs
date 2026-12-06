@@ -193,8 +193,14 @@ impl Board {
         } else if hash.is_some() && active.is_none() {
             let mut db = self.connection()?;
             let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-            let exists:bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM actions WHERE actor=? AND generation=? AND kind IN ('commit','restore'))",params![id,generation],|r|r.get(0))?;
-            if !exists {
+            // Legacy receipts predate the action log. Once a task has a history,
+            // replaying an older receipt must never replace a newer outcome.
+            let restored = tx.execute(
+                "UPDATE agents SET state=?1 WHERE id=?2 AND generation IS NULL
+                 AND NOT EXISTS (SELECT 1 FROM actions WHERE actor=?2)",
+                params![state, id],
+            )?;
+            if restored == 1 {
                 append(
                     &tx,
                     id,
@@ -202,7 +208,6 @@ impl Board {
                     "restore",
                     &json!({"state":state,"artifact_sha256":hash}).to_string(),
                 )?;
-                tx.execute("UPDATE agents SET state=? WHERE id=?", params![state, id])?;
             }
             tx.commit()?;
         }
@@ -338,20 +343,26 @@ impl Agent {
     pub fn finish(&self, state: &str, accepted: bool, evidence: Option<&str>) -> Result<()> {
         let mut db = self.board.connection()?;
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        ensure!(
-            tx.execute(
-                "UPDATE agents SET state=?,generation=NULL WHERE id=? AND generation=?",
-                params![state, self.id, self.generation]
-            )? == 1,
-            "stale task attempt"
-        );
-        append(
-            &tx,
-            &self.id,
-            &self.generation,
-            if accepted { "commit" } else { "retire" },
-            &json!({"state":state,"artifact_sha256":evidence}).to_string(),
+        let kind = if accepted { "commit" } else { "retire" };
+        let detail = json!({"state":state,"artifact_sha256":evidence}).to_string();
+        let changed = tx.execute(
+            "UPDATE agents SET state=?,generation=NULL WHERE id=? AND generation=?",
+            params![state, self.id, self.generation],
         )?;
+        if changed == 1 {
+            append(&tx, &self.id, &self.generation, kind, &detail)?;
+        } else {
+            // A lost acknowledgement can repeat the latest completion. A new
+            // activation appends its own action and fences the previous owner.
+            let repeated: bool = tx.query_row(
+                "SELECT EXISTS (SELECT 1 FROM
+                   (SELECT generation,kind,detail FROM actions WHERE actor=? ORDER BY id DESC LIMIT 1)
+                 WHERE generation=? AND kind=? AND detail=?)",
+                params![self.id, self.generation, kind, detail],
+                |row| row.get(0),
+            )?;
+            ensure!(repeated, "stale task attempt or conflicting completion");
+        }
         tx.commit()?;
         Ok(())
     }
@@ -660,6 +671,56 @@ impl Tool for Agent {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn completion_retries_and_recovery_preserve_the_current_result() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let board = Board::open(
+            root.path(),
+            "plan",
+            ["task", "legacy"]
+                .map(|id| Peer {
+                    id: id.into(),
+                    capability: "prove",
+                    assignment: String::new(),
+                    targets: vec![],
+                })
+                .into_iter(),
+        )?;
+        let lost = board.activate("task", "old", &[])?;
+        let owner = board.activate("task", "current", &[])?;
+        owner.finish("verified", true, Some("proof"))?;
+        // The response to the first completion was lost.
+        owner.finish("verified", true, Some("proof"))?;
+        assert!(owner.finish("verified", true, Some("other")).is_err());
+        assert!(owner.finish("reported", true, Some("proof")).is_err());
+        assert!(owner.finish("failed", false, None).is_err());
+        assert!(lost.finish("reported", true, Some("late")).is_err());
+        board.reconcile("task", "old", "reported", Some("late"))?;
+        board.reconcile("legacy", "carried", "verified", Some("prior"))?;
+        board.reconcile("legacy", "carried", "verified", Some("prior"))?;
+        let graph = Board::graph(root.path())?;
+        let receipts: Vec<_> = graph["nodes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|n| matches!(n["kind"].as_str(), Some("commit" | "restore")))
+            .map(|n| {
+                (
+                    n["actor"].as_str().unwrap(),
+                    n["detail"]["artifact_sha256"].as_str().unwrap(),
+                )
+            })
+            .collect();
+        assert_eq!(receipts, [("task", "proof"), ("legacy", "prior")]);
+        let retry = board.activate("task", "retry", &[])?;
+        assert!(owner.finish("verified", true, Some("proof")).is_err());
+        retry.finish("failed", false, None)?;
+        retry.finish("failed", false, None)?;
+        assert!(owner.finish("verified", true, Some("proof")).is_err());
+        Ok(())
+    }
+
     #[test]
     fn delivery_retries_and_fences_survive_restart() -> Result<()> {
         let root = tempfile::tempdir()?;
