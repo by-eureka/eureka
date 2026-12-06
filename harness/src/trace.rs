@@ -5,7 +5,7 @@
 //! atomically and synced. Use a new trace file for each run: the file is
 //! appended to and attempt IDs start from 1 again. Traces contain full prompts
 //! and source code.
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
 use std::fs::{File, OpenOptions};
 use std::io::Write;
@@ -58,6 +58,13 @@ impl Trace {
             *self.error.lock().unwrap() = Some(error.to_string());
         }
     }
+}
+
+/// Capture a structured model request or response with its destination in any diagnostic.
+pub(crate) fn json_artifact(path: &Path, value: &impl serde::Serialize) -> Result<()> {
+    let bytes =
+        serde_json::to_vec(value).with_context(|| format!("serialize {}", path.display()))?;
+    artifact(path, &bytes).with_context(|| format!("write {}", path.display()))
 }
 
 /// Atomic, durable replacement in a private directory never mounted in a sandbox.

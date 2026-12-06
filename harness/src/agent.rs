@@ -103,7 +103,7 @@ async fn run_loop(
         let request_file = ctx.artifacts.join(format!("request-{requests:04}.json"));
         if config.capture_requests {
             // The API key is sent as a header, so the body is safe to save.
-            crate::trace::artifact(&request_file, &serde_json::to_vec(&body)?)?;
+            crate::trace::json_artifact(&request_file, &body)?;
         }
         ctx.trace.event(&ctx.id, "model_start", json!({"turn": outcome.turns, "request_number": requests, "request": config.capture_requests.then_some(&request_file)}));
         // Older controllers could cache a response before checking its required scores.
@@ -157,7 +157,7 @@ async fn run_loop(
         outcome.usage.add(&completion.usage);
         let response_file = ctx.artifacts.join(format!("response-{requests:04}.json"));
         if config.capture_requests {
-            crate::trace::artifact(&response_file, &serde_json::to_vec(&completion)?)?;
+            crate::trace::json_artifact(&response_file, &completion)?;
         }
         ctx.trace.event(
             &ctx.id,

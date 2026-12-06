@@ -7,7 +7,7 @@
 
 use crate::responses::{Client, ContextLengthExceeded, Item, Usage};
 use crate::tools::Ctx;
-use crate::trace::{Trace, artifact};
+use crate::trace::{Trace, artifact, json_artifact};
 use anyhow::{Context, Result};
 use serde_json::{Value, json};
 
@@ -28,6 +28,15 @@ pub(crate) async fn compact(
     capture: bool,
     usage: &mut Usage,
 ) -> Result<Vec<Item>> {
+    let mut body = request.clone();
+    let input = body["input"]
+        .as_array_mut()
+        .context("missing conversation")?;
+    let first = input.first().context("missing initial task")?;
+    let task: Item = serde_json::from_value(first.clone()).context("decode initial task")?;
+    let instruction = Item::user("Write the continuation handoff now.");
+    input.push(serde_json::to_value(instruction)?);
+    body["instructions"] = SUMMARY_INSTRUCTIONS.into();
     let dir = ctx.artifacts.join(format!("compaction-{number:04}"));
     std::fs::create_dir(&dir)?;
     for path in &ctx.proof_files {
@@ -44,23 +53,12 @@ pub(crate) async fn compact(
         artifact(&dest, &bytes)?;
     }
     if capture {
-        artifact(
-            &dir.join("history.json"),
-            &serde_json::to_vec(&request["input"])?,
-        )?;
+        json_artifact(&dir.join("history.json"), &request["input"])?;
     }
     ctx.trace.event(&ctx.id, "compaction_start", json!({
         "number": number, "items_before": request["input"].as_array().map(Vec::len), "artifacts": dir,
     }));
 
-    let mut body = request.clone();
-    body["instructions"] = SUMMARY_INSTRUCTIONS.into();
-    body["input"]
-        .as_array_mut()
-        .context("missing conversation")?
-        .push(serde_json::to_value(Item::user(
-            "Write the continuation handoff now.",
-        ))?);
     // Reserving a short answer usually fits where the normal 300k output reserve
     // does not. Keep tool definitions for historical calls, but forbid new calls.
     body["max_output_tokens"] = client.config.max_output_tokens.min(8192).into();
@@ -69,10 +67,7 @@ pub(crate) async fn compact(
     for pass in 0..2 {
         let stem = format!("summary-{}", pass + 1);
         if capture {
-            artifact(
-                &dir.join(format!("{stem}-request.json")),
-                &serde_json::to_vec(&body)?,
-            )?;
+            json_artifact(&dir.join(format!("{stem}-request.json")), &body)?;
         }
         let stream = capture
             .then(|| Trace::open(&dir.join(format!("{stem}-stream.jsonl"))))
@@ -84,10 +79,7 @@ pub(crate) async fn compact(
             Ok(completion) => {
                 usage.add(&completion.usage);
                 if capture {
-                    artifact(
-                        &dir.join(format!("{stem}-response.json")),
-                        &serde_json::to_vec(&completion)?,
-                    )?;
+                    json_artifact(&dir.join(format!("{stem}-response.json")), &completion)?;
                 }
                 ctx.trace.event(
                     &ctx.id,
@@ -146,10 +138,7 @@ pub(crate) async fn compact(
         }),
     );
     ctx.trace.check()?;
-    Ok(vec![
-        serde_json::from_value(request["input"][0].clone())?,
-        Item::user(handoff),
-    ])
+    Ok(vec![task, Item::user(handoff)])
 }
 
 fn excerpt(items: &Value) -> Result<String> {

@@ -729,3 +729,50 @@ async fn provider_failure_and_unscored_summary_preserve_only_completed_usage() {
     );
     model.finish().await;
 }
+
+#[tokio::test]
+async fn compaction_rejects_missing_tasks_before_allocating_snapshots_or_calling_the_provider() {
+    let attempt = Attempt::new().await;
+    let model = Model::new(vec![], false).await;
+    for (input, reason) in [
+        (Value::Null, "missing conversation"),
+        (json!([]), "missing initial task"),
+        (json!([{"type":"missing"}]), "decode initial task"),
+    ] {
+        let mut usage = Usage::default();
+        let error = crate::compaction::compact(
+            &model.client,
+            &json!({"input":input}),
+            &attempt.ctx,
+            1,
+            true,
+            &mut usage,
+        )
+        .await
+        .unwrap_err();
+        assert!(error.to_string().contains(reason));
+        assert_eq!(usage.input_tokens, 0);
+        assert!(!attempt.ctx.artifacts.join("compaction-0001").exists());
+    }
+    model.finish().await;
+}
+
+#[tokio::test]
+async fn an_unwritable_response_capture_keeps_usage_and_prevents_tool_execution() {
+    let attempt = Attempt::new().await;
+    fs::create_dir(attempt.ctx.artifacts.join("response-0001.json")).unwrap();
+    let model = Model::new(
+        vec![Reply::Items(vec![call("submit", "done", json!({}))])],
+        false,
+    )
+    .await;
+    let out = attempt.run(&model, &[Arc::new(Submit)]).await;
+    assert_eq!(
+        (out.termination.as_str(), out.usage.input_tokens),
+        ("error", 11)
+    );
+    assert!(out.error.unwrap().contains("response-0001.json"));
+    assert!(!out.submitted && attempt.ctx.ending.lock().unwrap().is_none());
+    assert!(!attempt.ctx.artifacts.join("response-0001.tmp").exists());
+    model.finish().await;
+}
