@@ -106,7 +106,10 @@ async fn run_loop(
             crate::trace::artifact(&request_file, &serde_json::to_vec(&body)?)?;
         }
         ctx.trace.event(&ctx.id, "model_start", json!({"turn": outcome.turns, "request_number": requests, "request": config.capture_requests.then_some(&request_file)}));
-        let (completion, cached) = match cached_completion(config, &body, client.endpoint()) {
+        // Older controllers could cache a response before checking its required scores.
+        let previous = cached_completion(config, &body, client.endpoint())
+            .filter(|c| !client.config.logprobs || c.require_logprobs().is_ok());
+        let (completion, cached) = match previous {
             Some(c) => (c, true),
             None => {
                 let capture = config
@@ -147,7 +150,6 @@ async fn run_loop(
                     }
                     Err(error) => return Err(error),
                 };
-                store_completion(config, &body, &c, client.endpoint());
                 (c, false)
             }
         };
@@ -168,8 +170,11 @@ async fn run_loop(
                 "text": completion.items.iter().filter_map(Item::assistant_text).collect::<Vec<_>>().join("\n"),
             }),
         );
-        if client.config.logprobs {
-            completion.require_logprobs()?;
+        if !cached {
+            if client.config.logprobs {
+                completion.require_logprobs()?;
+            }
+            store_completion(config, &body, &completion, client.endpoint());
         }
         if let Some(text) = completion
             .items
@@ -225,7 +230,7 @@ async fn run_loop(
         for (call_id, name, arguments) in &calls {
             let output = tokio::select! {
                 biased;
-                _ = ctx.stop.cancelled() => { outcome.termination = "cancelled".into(); break; }
+                _ = ctx.stop.cancelled() => { outcome.termination = "cancelled".into(); break 'turns; }
                 output = invoke(tools, call_id, name, arguments, ctx) => output,
             };
             items.push(Item::output(call_id, output));
@@ -237,6 +242,10 @@ async fn run_loop(
                     "reported"
                 }
                 .into();
+                break 'turns;
+            }
+            if ctx.stop.is_cancelled() {
+                outcome.termination = "cancelled".into();
                 break 'turns;
             }
         }
@@ -307,7 +316,16 @@ fn cached_completion(config: &AgentConfig, body: &Value, endpoint: &str) -> Opti
 fn store_completion(config: &AgentConfig, body: &Value, completion: &Completion, endpoint: &str) {
     // Best effort: a failed cache write shouldn't fail the turn.
     if let Some(path) = cache_path(config, body, endpoint) {
-        let _ = std::fs::create_dir_all(path.parent().unwrap());
-        let _ = std::fs::write(path, serde_json::to_vec(completion).unwrap_or_default());
+        let dir = path.parent().unwrap();
+        if std::fs::create_dir_all(dir).is_ok()
+            && let Ok(mut temp) = tempfile::NamedTempFile::new_in(dir)
+            && serde_json::to_writer(temp.as_file_mut(), completion).is_ok()
+        {
+            let _ = temp.persist(path);
+        }
     }
 }
+
+#[cfg(test)]
+#[path = "../tests/unit/agent.rs"]
+mod tests;
