@@ -1,0 +1,22 @@
+{
+  "declarations": [
+    {
+      "name": "Retracts.commonFixed",
+      "type": {
+        "kernel": "forall {α : Type} (f : α -> α) (g : α -> α), (forall (x : α), Eq.{1} α (f (f x)) (f x)) -> (forall (x : α), Eq.{1} α (g (g x)) (g x)) -> (forall (x : α), Eq.{1} α (f (g x)) (g (f x))) -> (forall (x : α), Iff (Eq.{1} α (f (g x)) x) (And (Eq.{1} α (f x) x) (Eq.{1} α (g x) x)))",
+        "pretty": "∀ {α : Type} (f g : α → α),\n  (∀ (x : α), f (f x) = f x) →\n    (∀ (x : α), g (g x) = g x) → (∀ (x : α), f (g x) = g (f x)) → ∀ (x : α), f (g x) = x ↔ f x = x ∧ g x = x"
+      },
+      "universes": []
+    }
+  ],
+  "lean_toolchain": "leanprover/lean4:v4.35.0",
+  "library_constants": [
+    "And",
+    "Iff",
+    "Eq"
+  ],
+  "library_manifest_sha256": "53411ff8d347f18cc93931c9ee28566f3b6ede7c7c36cb45f6c03bfdff987bc3",
+  "targets": [
+    "Retracts.commonFixed"
+  ]
+}

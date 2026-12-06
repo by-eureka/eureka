@@ -15,6 +15,7 @@ use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 pub struct Trace {
+    agent: Option<crate::coordination::Agent>,
     // Locked per line so concurrent attempts don't interleave.
     file: Mutex<File>,
     error: Mutex<Option<String>>,
@@ -39,8 +40,14 @@ impl Trace {
             .open(path)?;
         Ok(Self {
             file: Mutex::new(file),
+            agent: None,
             error: Mutex::new(None),
         })
+    }
+
+    pub fn with_agent(mut self, agent: Option<crate::coordination::Agent>) -> Self {
+        self.agent = agent;
+        self
     }
 
     /// `event` doesn't return errors, so a failed write is remembered and
@@ -53,6 +60,11 @@ impl Trace {
     }
 
     pub fn event(&self, attempt: &str, kind: &str, fields: Value) {
+        if let Some(agent) = &self.agent
+            && let Err(error) = agent.record_event(attempt, kind, &fields)
+        {
+            *self.error.lock().unwrap() = Some(error.to_string());
+        }
         let ms = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()

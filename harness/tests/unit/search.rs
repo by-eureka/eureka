@@ -66,6 +66,9 @@ impl Run {
         let task = pool.task(RelPath::new("Main.lean").unwrap()).unwrap();
         let model = Model::new(replies, false).await;
         let h = Arc::new(Harness {
+            swarm_tools: None,
+            helper_client: None,
+            helper_budget: 0.into(),
             task,
             client: Client::new(model.client.config.clone()).unwrap(),
             workflow,
@@ -86,6 +89,7 @@ impl Run {
             },
             trace: Arc::new(Trace::open(&dir.path().join("events.jsonl")).unwrap()),
             agent: AgentConfig {
+                remind_at_limit: false,
                 max_turns: 6,
                 cache_dir: None,
                 capture_requests: false,
@@ -520,6 +524,95 @@ async fn a_lead_collects_a_helpers_private_edits_exactly_once_before_submitting(
     assert_eq!(run.verifier.checked.lock().unwrap().len(), 1);
     assert_eq!(run.h.usage.lock().unwrap().input_tokens, 55);
     assert_eq!(run.model.finish().await.len(), 5);
+}
+
+#[tokio::test]
+async fn a_swarm_reserves_its_shared_budget_and_routes_only_the_child_to_the_helper_model() {
+    use crate::coordination::{Board, Peer};
+    let mut run = Run::new(
+        Workflow::Prove,
+        vec![
+            Reply::ForRequest(|b| {
+                assert!(
+                    b["tools"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .any(|t| t["name"] == "coordinate")
+                );
+                let task = json!({"label":"child","instructions":"check helper"});
+                vec![call(
+                    "spawn_subagents",
+                    "over",
+                    json!({"tasks":[task,task]}),
+                )]
+            }),
+            Reply::ForRequest(|b| {
+                assert!(
+                    b["input"]
+                        .to_string()
+                        .contains("delegation budget exhausted")
+                );
+                vec![call(
+                    "spawn_subagents",
+                    "one",
+                    json!({"tasks":[{"label":"child","instructions":"check helper"}]}),
+                )]
+            }),
+            Reply::ForRequest(|_| vec![call("wait_subagents", "wait", json!({}))]),
+            Reply::ForRequest(|b| {
+                assert!(b["input"].to_string().contains("child complete"));
+                vec![submit()]
+            }),
+        ],
+    )
+    .await;
+    let child = Model::new(
+        vec![Reply::ForRequest(|b| {
+            assert!(
+                !b["tools"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|t| t["name"] == "coordinate" || t["name"] == "spawn_subagents")
+            );
+            vec![call("finish", "end", json!({"note":"child complete"}))]
+        })],
+        false,
+    )
+    .await;
+    let board = Board::open(
+        run.dir.path(),
+        "fixture",
+        std::iter::once(Peer {
+            id: "lead".into(),
+            capability: "prove",
+            assignment: "prove".into(),
+            targets: vec![],
+        }),
+    )
+    .unwrap();
+    let h = Arc::get_mut(&mut run.h).unwrap();
+    h.swarm_tools = Some(vec![board.activate("lead", "test", &[]).unwrap().tool()]);
+    h.helper_budget = 1.into();
+    h.helper_client = Some(Client::new(child.client.config.clone()).unwrap());
+    let seed = [(RelPath::new("Main.lean").unwrap(), SHORT.to_owned())].into();
+    assert!(
+        run.h
+            .independent(1, "lead", Some(&seed))
+            .await
+            .unwrap()
+            .0
+            .is_some()
+    );
+    assert_eq!(run.h.helper_budget.load(Ordering::Relaxed), 0);
+    assert_eq!(
+        run.events()
+            .iter()
+            .filter(|e| e["event"] == "child_spawn")
+            .count(),
+        1
+    );
 }
 
 #[tokio::test]

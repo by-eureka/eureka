@@ -1,0 +1,323 @@
+{
+  "ksp-bcgs": [
+    "Swarm.petrov_galerkin",
+    "Swarm.residual_optimal",
+    "Swarm.proposal",
+    "Swarm.branch_converged",
+    "Swarm.branch_breakdown",
+    "Swarm.omega_zero_breaks_beta"
+  ],
+  "ksp-bcgsl": [
+    "Swarm.normStep_true_le_computed",
+    "Swarm.normStep_branch_witness",
+    "Swarm.proposal"
+  ],
+  "ksp-bicg": [
+    "Swarm.proposal",
+    "Swarm.run_invariant",
+    "Swarm.witness_identity_step",
+    "Swarm.witness_branch_split"
+  ],
+  "ksp-cg-singlereduction": [
+    "Swarm.key",
+    "Swarm.proposal",
+    "Swarm.firstIteration",
+    "Swarm.witnessOrth",
+    "Swarm.witnessNoOrth"
+  ],
+  "ksp-cg": [
+    "Swarm.indefinite_witness",
+    "Swarm.sign_change_witness",
+    "Swarm.definite_witness",
+    "Swarm.residual_orthogonal",
+    "Swarm.proposal",
+    "Swarm.residual_orthogonal_general",
+    "Swarm.search_direction_p_dot",
+    "Swarm.indefinite_pc_beta_zero_witness"
+  ],
+  "ksp-cgls": [
+    "Swarm.proposal"
+  ],
+  "ksp-cgne": [
+    "Swarm.proposal",
+    "Swarm.proposal_step"
+  ],
+  "ksp-cgs": [
+    "Swarm.proposal"
+  ],
+  "ksp-chebyshev-firstkind": [
+    "Swarm.coeff_succ_succ",
+    "Swarm.omega_mul_coeff",
+    "Swarm.residual_branch_witness",
+    "Swarm.proposal"
+  ],
+  "ksp-chebyshev-fourthkind": [
+    "Swarm.proposal",
+    "Swarm.proposal_satisfied",
+    "Swarm.growth",
+    "Swarm.norm_branch_witness",
+    "Swarm.residual_invariant_of_beta_one",
+    "Swarm.residual_drift_witness"
+  ],
+  "ksp-cr": [
+    "Swarm.rat_div_pos",
+    "Swarm.CRState.ai_pos",
+    "Swarm.CRState.bi_pos",
+    "Swarm.CRState.ai_mul_apq",
+    "Swarm.CRState.bi_mul_bbot",
+    "Swarm.proposal",
+    "Swarm.branch_witness",
+    "Swarm.branch_witness_neg",
+    "Swarm.abs_btop_not_neg",
+    "Swarm.abs_btop_not_neg_witness"
+  ],
+  "ksp-fbcgs": [
+    "Swarm.proposal",
+    "Swarm.branch_t_zero",
+    "Swarm.witness_s_zero",
+    "Swarm.witness_s_ne_zero",
+    "Swarm.branch_witness",
+    "Swarm.omega_zero_of_tdot_s_zero"
+  ],
+  "ksp-fbcgsr": [
+    "Swarm.neg_mul_neg_self",
+    "Swarm.mul_swap3",
+    "Swarm.omega_of_ratio",
+    "Swarm.proposal",
+    "Swarm.proposal_rho",
+    "Swarm.witness_wrong_omega",
+    "Swarm.witness_right_omega",
+    "Swarm.witness_abs_gap_radicand",
+    "Swarm.witness_abs_gap_norm"
+  ],
+  "ksp-fcg": [
+    "Swarm.mul_swap",
+    "Swarm.dot_axpy",
+    "Swarm.rat_div_mul_self",
+    "Swarm.proposal",
+    "Swarm.cscale_dot",
+    "Swarm.normBranch_witness",
+    "Swarm.zeroCurvature_witness",
+    "Swarm.zeroCurvature_silent_zero_step",
+    "Swarm.absProduct_not_neg",
+    "Swarm.indefinitePC_guard_witness"
+  ],
+  "ksp-gcr-cycle": [
+    "Swarm.dot_add",
+    "Swarm.dot_smul",
+    "Swarm.proposal",
+    "Swarm.proposal_witness_stagnation",
+    "Swarm.proposal_witness_termination",
+    "Swarm.proposal_witness_nonzero"
+  ],
+  "ksp-groppcg": [
+    "Swarm.step_z",
+    "Swarm.step_s",
+    "Swarm.proposal",
+    "Swarm.norm_branch_witness"
+  ],
+  "ksp-lsqr": [
+    "Swarm.pair_norm",
+    "Swarm.phi_sq_add_phibar_sq",
+    "Swarm.rot_orthogonal",
+    "Swarm.scaled_pair_norm",
+    "Swarm.arnorm_eq_theta_phi",
+    "Swarm.proposal",
+    "Swarm.witness_branch"
+  ],
+  "ksp-pipebcgs": [
+    "Swarm.dot_comm",
+    "Swarm.dot_sub",
+    "Swarm.dot_smul",
+    "Swarm.dot_quad",
+    "Swarm.proposal",
+    "Swarm.branch_witness"
+  ],
+  "ksp-pipecg": [
+    "Swarm.alphaNext_invariant",
+    "Swarm.alpha0_invariant",
+    "Swarm.branches_differ_on_witness",
+    "Swarm.alphaNext_defining_and_cleared",
+    "Swarm.proposal"
+  ],
+  "ksp-pipecgrr": [
+    "Swarm.alphaStep_cleared",
+    "Swarm.alphaStep_eq_alphaFirst_of_corr_zero",
+    "Swarm.cleared_witness",
+    "Swarm.proposal"
+  ],
+  "ksp-pipecr": [
+    "Swarm.stepN_pos",
+    "Swarm.branches_agree_at_zero",
+    "Swarm.branch_witness",
+    "Swarm.proposal"
+  ],
+  "ksp-pipeprcg": [
+    "Swarm.pNew_beta_zero",
+    "Swarm.nu_first_iter",
+    "Swarm.nu_sign_flip",
+    "Swarm.branch_witness",
+    "Swarm.branch_alpha",
+    "Swarm.proposal"
+  ],
+  "ksp-qcg": [
+    "Swarm.negcurve_branch_takes_second",
+    "Swarm.negcurve_branch_takes_first",
+    "Swarm.interior_step_is_critical",
+    "Swarm.proposal"
+  ],
+  "ksp-qmrcgs": [
+    "Swarm.proposal",
+    "Swarm.proposal_iterate",
+    "Swarm.witness"
+  ],
+  "snes-bisection": [
+    "Swarm.proposal"
+  ],
+  "snes-bt": [
+    "Swarm.proposal"
+  ],
+  "snes-cp": [
+    "Swarm.proposal",
+    "Swarm.initial_point_boundary"
+  ],
+  "snes-nleqerr": [
+    "Swarm.mn_eq_min",
+    "Swarm.mx_eq_max",
+    "Swarm.le_of_not_le'",
+    "Swarm.mn_le_left",
+    "Swarm.mn_le_right",
+    "Swarm.le_mx_left",
+    "Swarm.le_mx_right",
+    "Swarm.mx_le",
+    "Swarm.pass_fullNewton_iff",
+    "Swarm.pass_boundary",
+    "Swarm.pass_retry_bounds",
+    "Swarm.lambdadash_eq_one_iff",
+    "Swarm.mn_le_of_both",
+    "Swarm.pass_retry_clamped",
+    "Swarm.proposal"
+  ],
+  "snes-none": [
+    "Swarm.evaluate_false_iff",
+    "Swarm.proposal"
+  ],
+  "snes-secant": [
+    "Swarm.Rat.div_pos",
+    "Swarm.Rat.sub_lt_self",
+    "Swarm.proposal",
+    "Swarm.boundary_stop",
+    "Swarm.atol_boundary_stop"
+  ],
+  "ts-arkimex": [
+    "Swarm.map_congr'",
+    "Swarm.sum_map_sub",
+    "Swarm.inc_sub",
+    "Swarm.rollback",
+    "Swarm.complete_implicit_only",
+    "Swarm.doneFlag_iff",
+    "Swarm.proposal",
+    "Swarm.witness"
+  ],
+  "ts-basicsymplectic": [
+    "Swarm.stage_q",
+    "Swarm.stage_p",
+    "Swarm.stage_c_zero",
+    "Swarm.stage_d_zero",
+    "Swarm.stage_zero_coeffs",
+    "Swarm.stageTime_eq",
+    "Swarm.proposal",
+    "Swarm.stageTime_zero_head",
+    "Swarm.euler_witness",
+    "Swarm.euler_witness_two_stages",
+    "Swarm.euler_witness_ne"
+  ],
+  "ts-eimex": [
+    "Swarm.a1_add_a2",
+    "Swarm.bsum_eq",
+    "Swarm.b1_zero",
+    "Swarm.b1_one",
+    "Swarm.b2_zero",
+    "Swarm.b2_one",
+    "Swarm.interp_one",
+    "Swarm.interp_zero",
+    "Swarm.interp_const",
+    "Swarm.proposal"
+  ],
+  "ts-euler": [
+    "Swarm.step_y",
+    "Swarm.mul_rot",
+    "Swarm.step_factor",
+    "Swarm.iter_t",
+    "Swarm.iter_y",
+    "Swarm.proposal"
+  ],
+  "ts-glee": [
+    "Swarm.step_primary",
+    "Swarm.step_embedded",
+    "Swarm.step_unsupported",
+    "Swarm.demo_stage",
+    "Swarm.demo_primary",
+    "Swarm.demo_embedded",
+    "Swarm.demo_unsupported",
+    "Swarm.out_difference",
+    "Swarm.error_estimate_vanishes",
+    "Swarm.proposal"
+  ],
+  "ts-irk": [
+    "Swarm.selectH_complete",
+    "Swarm.selectH_incomplete",
+    "Swarm.evalStep2D_zero_h",
+    "Swarm.evalStep2D_complete_zero_interval",
+    "Swarm.evalStep2_consistent",
+    "Swarm.mul_two_t0",
+    "Swarm.proposal"
+  ],
+  "ts-mimex-split": [
+    "Swarm.post_zero",
+    "Swarm.post_implicit",
+    "Swarm.post_implicit_dt_free",
+    "Swarm.post_explicit",
+    "Swarm.post_explicit_family",
+    "Swarm.post_explicit_of_stage_zero",
+    "Swarm.stepAll_zero_eq_mixed",
+    "Swarm.post_explicit_two_step",
+    "Swarm.proposal"
+  ],
+  "ts-rk-3": [
+    "Swarm.R_eq",
+    "Swarm.R_pos",
+    "Swarm.half_le_R_succ",
+    "Swarm.le_half",
+    "Swarm.stageNum_le_R",
+    "Swarm.weights_sum",
+    "Swarm.witness_s4",
+    "Swarm.proposal"
+  ],
+  "ts-rk": [
+    "Swarm.combine_corr",
+    "Swarm.proposal",
+    "Swarm.witness_complete",
+    "Swarm.witness_unavailable"
+  ],
+  "ts-rosw": [
+    "Swarm.dot_sub",
+    "Swarm.evalStep_order",
+    "Swarm.evalStep_embedded",
+    "Swarm.evalStep_no_bembedt",
+    "Swarm.evalStep_unavailable",
+    "Swarm.embedded_eq_full_plus_correction",
+    "Swarm.proposal"
+  ],
+  "ts-theta": [
+    "Swarm.xdot_eq_xdotC",
+    "Swarm.shift_mul",
+    "Swarm.newtonStep_affine",
+    "Swarm.proposal"
+  ],
+  "ts-veclte": [
+    "Swarm.wsum_map_mul",
+    "Swarm.wsum_diffW",
+    "Swarm.proposal"
+  ]
+}

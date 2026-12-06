@@ -1,0 +1,111 @@
+{
+  "upstream": "00933ba4744655036f777ce15c14e216bf5b8d8c",
+  "eureka": "53be43a62897fb9ad97718dd57b79e26eacde2c0",
+  "pytest": {
+    "selection": {
+      "selection": [
+        "tests/test_status.py",
+        "tests/test_work.py",
+        "tests/test_coverage.py",
+        "tests/test_graph.py",
+        "tests/test_review_bundle.py",
+        "tests/test_impact.py",
+        "tests/test_abstraction.py",
+        "tests/test_debrief.py",
+        "tests/test_claims.py",
+        "tests/test_work_loop.py",
+        "tests/test_library_verify.py"
+      ],
+      "summary": "1271 passed, 19 skipped in 68.46s (0:01:08)"
+    },
+    "cross-layer": {
+      "selection": [
+        "tests/test_audit.py",
+        "tests/test_work_loop_rounds.py",
+        "tests/ui/test_review_cli.py",
+        "tests/test_doctor.py",
+        "tests/test_library_search.py",
+        "tests/test_library_citations.py",
+        "tests/test_article_identity.py",
+        "tests/test_runtime.py"
+      ],
+      "summary": "541 passed in 253.43s (0:04:13)"
+    },
+    "real-lean": {
+      "selection": [
+        "tests/test_lake_artifact_audit.py::test_open_probe_accepts_declared_open_statements_and_reductions",
+        "tests/test_lake_artifact_audit.py::test_open_probe_rejects_sorry_the_markdown_does_not_declare",
+        "tests/test_lake_artifact_audit.py::test_open_probe_rejects_sorry_outside_an_open_statement_body",
+        "tests/test_lake_artifact_audit.py::test_strict_probe_still_rejects_every_sorry",
+        "tests/test_lake_artifact_audit.py::test_strict_probe_requires_every_target_and_checks_non_root_ones",
+        "tests/test_work_loop.py::test_the_probe_accepts_a_faithful_proof_moved_to_another_module_and_refuses_a_changed_definition",
+        "tests/test_skeleton.py::test_proof_edits_keep_the_statement_hash_and_packet"
+      ],
+      "summary": "9 passed in 31.82s"
+    },
+    "full": {
+      "command": "python -m pytest -q",
+      "summary": "4 failed, 8256 passed, 585 skipped, 2 xfailed in 1264.81s (0:21:04)",
+      "failed_node_ids": [
+        "tests/test_plugin_runtime.py::test_copied_plugin_project_entrypoints_need_no_autoform_on_path",
+        "tests/test_plugin_runtime.py::test_wheel_contains_only_the_minimal_runtime",
+        "tests/test_project_create.py::test_file_swapped_in_before_open_is_not_called_a_link[parent]",
+        "tests/test_project_create.py::test_file_swapped_in_before_open_is_not_called_a_link[ancestor]"
+      ],
+      "rechecks": {
+        "plugin_runtime": "Both passed after making the locked environment's uv executable available on PATH.",
+        "project_create": "Both parameter cases rejected the operation with project-parent-unsafe. The tests expected project-parent-invalid. Both failures repeated in isolation."
+      }
+    }
+  },
+  "native_fixture_lean": "4.32.2",
+  "eureka_lean": "4.35.0",
+  "eureka_image": "sha256:398c631ae9faed474155dee04d4bc689759d27074eded74a4d512d98391f73c5",
+  "eureka_exports": {
+    "endomaps": {
+      "artifact_sha256": "9e8be281bc41b5a20ad6a385aa2438c1e4951b30b4230fecf8147eb44368b5ac",
+      "targets": [
+        "Retracts.commonFixed"
+      ],
+      "archive_inspection": "prepared kernel-trust audit for 3 root-package module(s) and 1 lean: target(s)",
+      "kernel": "kernel trust clean (3 root-package declaration(s) audited)"
+    },
+    "petsc-cgne": {
+      "artifact_sha256": "6cc154ca3e015a61902764331d2ca152b5bfeebf3dd44d56ecb0caf99fe9e3a4",
+      "targets": [
+        "Swarm.proposal"
+      ],
+      "archive_inspection": "prepared kernel-trust audit for 2 root-package module(s) and 1 lean: target(s)",
+      "kernel": "kernel trust clean (6 root-package declaration(s) audited)"
+    }
+  },
+  "cgne_target_controls": {
+    "both": {
+      "targets": [
+        "Swarm.proposal",
+        "Swarm.proposal_step"
+      ],
+      "exit": 0,
+      "output": "kernel trust clean (6 root-package declaration(s) audited)"
+    },
+    "missing": {
+      "targets": [
+        "Swarm.proposal",
+        "Swarm.unassigned_target"
+      ],
+      "exit": 1,
+      "output": "/audit/missing.lean:672:0: error: Swarm.unassigned_target [ksp-cgne] is not a declaration of the Lean build; fix the article's lean: name or build the module that declares it\nkernel replay of the root package skipped: it runs once every other check passes\n/audit/missing.lean:672:0: error: root-package declarations failed the kernel-trust audit"
+    }
+  },
+  "cgne_eureka_blind": {
+    "targets": [
+      "Swarm.proposal"
+    ],
+    "project_declarations": [
+      "Swarm.proposal",
+      "Swarm.smul",
+      "Swarm.Vec",
+      "Swarm.vsub"
+    ]
+  }
+}

@@ -38,7 +38,10 @@ fn source_lines(bytes: &[u8]) -> usize {
 /// Everything the attempts of one run share. Per-attempt state is in tools::Ctx.
 pub struct Harness {
     pub task: Task,
+    pub swarm_tools: Option<Vec<Arc<dyn Tool>>>,
     pub client: Client,
+    pub helper_client: Option<Client>,
+    pub helper_budget: std::sync::atomic::AtomicUsize,
     pub sandbox: SandboxSpec,
     pub trace: Arc<Trace>,
     pub agent: AgentConfig,
@@ -196,8 +199,15 @@ impl Harness {
                 timeout: self.shell_timeout,
             }));
         }
-        if role == Role::Lead && self.workflow.accepts_proof() {
-            // Only leads can spawn, so helpers never have helpers of their own.
+        if let Some(swarm_tools) = &self.swarm_tools
+            && role == Role::Lead
+        {
+            tools.extend(swarm_tools.iter().cloned());
+        }
+        if (self.swarm_tools.is_none() && role == Role::Lead && self.workflow.accepts_proof())
+            || (self.swarm_tools.is_some() && self.helper_budget.load(Ordering::Relaxed) > 0)
+        {
+            // The swarm shares a finite delegation budget across the entire attempt tree.
             tools.push(Arc::new(Subagents {
                 harness: Arc::downgrade(self),
                 children: children.clone(),
@@ -236,6 +246,17 @@ impl Harness {
         Box::pin(async move {
             let artifacts = self.artifacts.join(&id);
             std::fs::create_dir(&artifacts)?;
+            let model = if role == Role::Subagent {
+                self.helper_client.as_ref().unwrap_or(&self.client)
+            } else {
+                &self.client
+            };
+            artifact(
+                &artifacts.join("routing.json"),
+                &serde_json::to_vec(
+                    &json!({"model":model.config.model,"role":format!("{role:?}")}),
+                )?,
+            )?;
             self.trace.event(
                 &id,
                 "attempt_start",
@@ -376,15 +397,8 @@ impl Harness {
                     }
                 }
                 let instructions = format!("{}\n\n{}", self.instructions, beam.instructions());
-                let outcome = agent::run(
-                    &self.client,
-                    &self.agent,
-                    &instructions,
-                    &prompt,
-                    &tools,
-                    &ctx,
-                )
-                .await;
+                let outcome =
+                    agent::run(model, &self.agent, &instructions, &prompt, &tools, &ctx).await;
                 note = ctx
                     .ending
                     .lock()
@@ -692,6 +706,12 @@ impl Tool for Subagents {
                     // Also collect any others that are already done.
                     completed.push(child_report(joined));
                 }
+                for report in &completed {
+                    if let Some(id) = report["id"].as_str() {
+                        ctx.trace
+                            .event(&ctx.id, "child_collected", json!({"child":id}));
+                    }
+                }
                 return Ok(serde_json::to_string(
                     &json!({"completed": completed, "remaining": children.running.len()}),
                 )?);
@@ -738,6 +758,16 @@ impl Tool for Subagents {
                 }
                 let bytes = ctx.sandbox.read_file(&ctx.root, path, MAX_FILE).await?;
                 seed.insert(path.clone(), String::from_utf8(bytes)?);
+            }
+            if harness.swarm_tools.is_some() {
+                // Keep compatibility with the minimum supported Rust 1.91.
+                #[allow(deprecated)]
+                harness
+                    .helper_budget
+                    .fetch_update(Ordering::AcqRel, Ordering::Relaxed, |n| {
+                        n.checked_sub(tasks.len())
+                    })
+                    .map_err(|_| anyhow!("delegation budget exhausted"))?;
             }
             let mut ids = Vec::new();
             for (label, prompt) in tasks {

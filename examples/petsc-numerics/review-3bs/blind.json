@@ -1,0 +1,285 @@
+{
+  "declarations": [
+    {
+      "name": "Method3bs.fsal",
+      "type": {
+        "kernel": "Eq.{1} Bool (RK.Tableau.fsal Method3bs.tab) (BEq.beq.{0} (Option.{0} (List.{0} Int)) (Option.instBEq.{0} (List.{0} Int) (List.instBEq.{0} Int (Std.PreorderPackage.toBEq.{0} Int (Std.LinearPreorderPackage.toPreorderPackage.{0} Int (Std.LinearOrderPackage.toLinearPreorderPackage.{0} Int Int.instLinearOrderPackage))))) (List.getLast?.{0} (List.{0} Int) (RK.Tableau.a Method3bs.tab)) (Option.some.{0} (List.{0} Int) (RK.Tableau.b Method3bs.tab)))",
+        "pretty": "Method3bs.tab.fsal = (Method3bs.tab.a.getLast? == some Method3bs.tab.b)"
+      },
+      "universes": []
+    },
+    {
+      "definition": {
+        "kernel": "fun (self : RK.Tableau) => self.4",
+        "pretty": "fun self => self.4"
+      },
+      "name": "RK.Tableau.b",
+      "type": {
+        "kernel": "RK.Tableau -> (List.{0} Int)",
+        "pretty": "RK.Tableau → List Int"
+      },
+      "universes": []
+    },
+    {
+      "RK.Tableau.mk": {
+        "kernel": "Int -> Nat -> (List.{0} (List.{0} Int)) -> (List.{0} Int) -> (List.{0} Int) -> (Option.{0} (List.{0} Int)) -> Bool -> RK.Tableau",
+        "pretty": "Int → Nat → List (List Int) → List Int → List Int → Option (List Int) → Bool → RK.Tableau"
+      },
+      "name": "RK.Tableau",
+      "type": {
+        "kernel": "Type",
+        "pretty": "Type"
+      },
+      "universes": []
+    },
+    {
+      "definition": {
+        "kernel": "fun (self : RK.Tableau) => self.3",
+        "pretty": "fun self => self.3"
+      },
+      "name": "RK.Tableau.a",
+      "type": {
+        "kernel": "RK.Tableau -> (List.{0} (List.{0} Int))",
+        "pretty": "RK.Tableau → List (List Int)"
+      },
+      "universes": []
+    },
+    {
+      "definition": {
+        "kernel": "RK.Tableau.mk (OfNat.ofNat.{0} Int 36028797018963968 (instOfNat 36028797018963968)) (OfNat.ofNat.{0} Nat 4 (instOfNatNat 4)) (List.cons.{0} (List.{0} Int) (List.cons.{0} Int (OfNat.ofNat.{0} Int 0 (instOfNat 0)) (List.cons.{0} Int (OfNat.ofNat.{0} Int 0 (instOfNat 0)) (List.cons.{0} Int (OfNat.ofNat.{0} Int 0 (instOfNat 0)) (List.cons.{0} Int (OfNat.ofNat.{0} Int 0 (instOfNat 0)) (List.nil.{0} Int))))) (List.cons.{0} (List.{0} Int) (List.cons.{0} Int (OfNat.ofNat.{0} Int 18014398509481984 (instOfNat 18014398509481984)) (List.cons.{0} Int (OfNat.ofNat.{0} Int 0 (instOfNat 0)) (List.cons.{0} Int (OfNat.ofNat.{0} Int 0 (instOfNat 0)) (List.cons.{0} Int (OfNat.ofNat.{0} Int 0 (instOfNat 0)) (List.nil.{0} Int))))) (List.cons.{0} (List.{0} Int) (List.cons.{0} Int (OfNat.ofNat.{0} Int 0 (instOfNat 0)) (List.cons.{0} Int (OfNat.ofNat.{0} Int 27021597764222976 (instOfNat 27021597764222976)) (List.cons.{0} Int (OfNat.ofNat.{0} Int 0 (instOfNat 0)) (List.cons.{0} Int (OfNat.ofNat.{0} Int 0 (instOfNat 0)) (List.nil.{0} Int))))) (List.cons.{0} (List.{0} Int) (List.cons.{0} Int (OfNat.ofNat.{0} Int 8006399337547548 (instOfNat 8006399337547548)) (List.cons.{0} Int (OfNat.ofNat.{0} Int 12009599006321322 (instOfNat 12009599006321322)) (List.cons.{0} Int (OfNat.ofNat.{0} Int 16012798675095096 (instOfNat 16012798675095096)) (List.cons.{0} Int (OfNat.ofNat.{0} Int 0 (instOfNat 0)) (List.nil.{0} Int))))) (List.nil.{0} (List.{0} Int)))))) (List.cons.{0} Int (OfNat.ofNat.{0} Int 8006399337547548 (instOfNat 8006399337547548)) (List.cons.{0} Int (OfNat.ofNat.{0} Int 12009599006321322 (instOfNat 12009599006321322)) (List.cons.{0} Int (OfNat.ofNat.{0} Int 16012798675095096 (instOfNat 16012798675095096)) (List.cons.{0} Int (OfNat.ofNat.{0} Int 0 (instOfNat 0)) (List.nil.{0} Int))))) (List.cons.{0} Int (OfNat.ofNat.{0} Int 0 (instOfNat 0)) (List.cons.{0} Int (OfNat.ofNat.{0} Int 18014398509481984 (instOfNat 18014398509481984)) (List.cons.{0} Int (OfNat.ofNat.{0} Int 27021597764222976 (instOfNat 27021597764222976)) (List.cons.{0} Int (OfNat.ofNat.{0} Int 36028797018963968 (instOfNat 36028797018963968)) (List.nil.{0} Int))))) (Option.some.{0} (List.{0} Int) (List.cons.{0} Int (OfNat.ofNat.{0} Int 10508399130531158 (instOfNat 10508399130531158)) (List.cons.{0} Int (OfNat.ofNat.{0} Int 9007199254740992 (instOfNat 9007199254740992)) (List.cons.{0} Int (OfNat.ofNat.{0} Int 12009599006321322 (instOfNat 12009599006321322)) (List.cons.{0} Int (OfNat.ofNat.{0} Int 4503599627370496 (instOfNat 4503599627370496)) (List.nil.{0} Int)))))) Bool.true",
+        "pretty": "{ scale := 36028797018963968, stages := 4,\n  a :=\n    [[0, 0, 0, 0], [18014398509481984, 0, 0, 0], [0, 27021597764222976, 0, 0],\n      [8006399337547548, 12009599006321322, 16012798675095096, 0]],\n  b := [8006399337547548, 12009599006321322, 16012798675095096, 0],\n  c := [0, 18014398509481984, 27021597764222976, 36028797018963968],\n  embedded := some [10508399130531158, 9007199254740992, 12009599006321322, 4503599627370496], fsal := true }"
+      },
+      "name": "Method3bs.tab",
+      "type": {
+        "kernel": "RK.Tableau",
+        "pretty": "RK.Tableau"
+      },
+      "universes": []
+    },
+    {
+      "name": "RK.Tableau.mk",
+      "type": {
+        "kernel": "Int -> Nat -> (List.{0} (List.{0} Int)) -> (List.{0} Int) -> (List.{0} Int) -> (Option.{0} (List.{0} Int)) -> Bool -> RK.Tableau",
+        "pretty": "Int → Nat → List (List Int) → List Int → List Int → Option (List Int) → Bool → RK.Tableau"
+      },
+      "universes": []
+    },
+    {
+      "definition": {
+        "kernel": "fun (self : RK.Tableau) => self.7",
+        "pretty": "fun self => self.7"
+      },
+      "name": "RK.Tableau.fsal",
+      "type": {
+        "kernel": "RK.Tableau -> Bool",
+        "pretty": "RK.Tableau → Bool"
+      },
+      "universes": []
+    },
+    {
+      "name": "Method3bs.embedded",
+      "type": {
+        "kernel": "Eq.{1} Bool (Option.any.{0} (List.{0} Int) (fun (w : List.{0} Int) => RK.moments Method3bs.tab w (OfNat.ofNat.{0} Nat 2 (instOfNatNat 2))) (RK.Tableau.embedded Method3bs.tab)) Bool.true",
+        "pretty": "Option.any (fun w => RK.moments Method3bs.tab w 2) Method3bs.tab.embedded = true"
+      },
+      "universes": []
+    },
+    {
+      "definition": {
+        "kernel": "fun (self : RK.Tableau) => self.6",
+        "pretty": "fun self => self.6"
+      },
+      "name": "RK.Tableau.embedded",
+      "type": {
+        "kernel": "RK.Tableau -> (Option.{0} (List.{0} Int))",
+        "pretty": "RK.Tableau → Option (List Int)"
+      },
+      "universes": []
+    },
+    {
+      "definition": {
+        "kernel": "fun (t : RK.Tableau) (w : List.{0} Int) (order : Nat) => have d : Int := RK.Tableau.scale t; Bool.and (Bool.and (RK.nearUnitFraction (List.sum.{0} Int Int.instAdd (Zero.ofOfNat0.{0} Int (instOfNat 0)) w) d (OfNat.ofNat.{0} Int 1 (instOfNat 1))) (Bool.or (Decidable.decide (LT.lt.{0} Nat instLTNat order (OfNat.ofNat.{0} Nat 2 (instOfNatNat 2))) (Nat.decLt order (OfNat.ofNat.{0} Nat 2 (instOfNatNat 2)))) (RK.nearUnitFraction (RK.dot w (RK.Tableau.c t)) (HMul.hMul.{0, 0, 0} Int Int Int (instHMul.{0} Int Int.instMul) d d) (OfNat.ofNat.{0} Int 2 (instOfNat 2))))) (Bool.or (Decidable.decide (LT.lt.{0} Nat instLTNat order (OfNat.ofNat.{0} Nat 3 (instOfNatNat 3))) (Nat.decLt order (OfNat.ofNat.{0} Nat 3 (instOfNatNat 3)))) (Bool.and (RK.nearUnitFraction (RK.dot w (List.map.{0, 0} Int Int (fun (c : Int) => HMul.hMul.{0, 0, 0} Int Int Int (instHMul.{0} Int Int.instMul) c c) (RK.Tableau.c t))) (HMul.hMul.{0, 0, 0} Int Int Int (instHMul.{0} Int Int.instMul) (HMul.hMul.{0, 0, 0} Int Int Int (instHMul.{0} Int Int.instMul) d d) d) (OfNat.ofNat.{0} Int 3 (instOfNat 3))) (RK.nearUnitFraction (RK.dot w (List.map.{0, 0} (List.{0} Int) Int (fun (row : List.{0} Int) => RK.dot row (RK.Tableau.c t)) (RK.Tableau.a t))) (HMul.hMul.{0, 0, 0} Int Int Int (instHMul.{0} Int Int.instMul) (HMul.hMul.{0, 0, 0} Int Int Int (instHMul.{0} Int Int.instMul) d d) d) (OfNat.ofNat.{0} Int 6 (instOfNat 6)))))",
+        "pretty": "fun t w order =>\n  have d := t.scale;\n  RK.nearUnitFraction w.sum d 1 && (decide (order < 2) || RK.nearUnitFraction (RK.dot w t.c) (d * d) 2) &&\n    (decide (order < 3) ||\n      RK.nearUnitFraction (RK.dot w (List.map (fun c => c * c) t.c)) (d * d * d) 3 &&\n        RK.nearUnitFraction (RK.dot w (List.map (fun row => RK.dot row t.c) t.a)) (d * d * d) 6)"
+      },
+      "name": "RK.moments",
+      "type": {
+        "kernel": "RK.Tableau -> (List.{0} Int) -> Nat -> Bool",
+        "pretty": "RK.Tableau → List Int → Nat → Bool"
+      },
+      "universes": []
+    },
+    {
+      "definition": {
+        "kernel": "fun (self : RK.Tableau) => self.5",
+        "pretty": "fun self => self.5"
+      },
+      "name": "RK.Tableau.c",
+      "type": {
+        "kernel": "RK.Tableau -> (List.{0} Int)",
+        "pretty": "RK.Tableau → List Int"
+      },
+      "universes": []
+    },
+    {
+      "definition": {
+        "kernel": "fun (x : List.{0} Int) (y : List.{0} Int) => List.sum.{0} Int Int.instAdd (Zero.ofOfNat0.{0} Int (instOfNat 0)) (List.zipWith.{0, 0, 0} Int Int Int (fun (x1._@.Proofs.Reference.rk-algebra.2698571486._hygCtx._hyg.13 : Int) (x2._@.Proofs.Reference.rk-algebra.2698571486._hygCtx._hyg.13 : Int) => HMul.hMul.{0, 0, 0} Int Int Int (instHMul.{0} Int Int.instMul) x1._@.Proofs.Reference.rk-algebra.2698571486._hygCtx._hyg.13 x2._@.Proofs.Reference.rk-algebra.2698571486._hygCtx._hyg.13) x y)",
+        "pretty": "fun x y => (List.zipWith (fun x1 x2 => x1 * x2) x y).sum"
+      },
+      "name": "RK.dot",
+      "type": {
+        "kernel": "(List.{0} Int) -> (List.{0} Int) -> Int",
+        "pretty": "List Int → List Int → Int"
+      },
+      "universes": []
+    },
+    {
+      "definition": {
+        "kernel": "fun (n : Int) (d : Int) (k : Int) => Bool.and (Bool.and (Decidable.decide (GT.gt.{0} Int Int.instLTInt d (OfNat.ofNat.{0} Int 0 (instOfNat 0))) (Int.decLt (OfNat.ofNat.{0} Int 0 (instOfNat 0)) d)) (Decidable.decide (GT.gt.{0} Int Int.instLTInt k (OfNat.ofNat.{0} Int 0 (instOfNat 0))) (Int.decLt (OfNat.ofNat.{0} Int 0 (instOfNat 0)) k))) (Decidable.decide (LE.le.{0} Nat instLENat (HMul.hMul.{0, 0, 0} Nat Nat Nat (instHMul.{0} Nat instMulNat) (Int.natAbs (HSub.hSub.{0, 0, 0} Int Int Int (instHSub.{0} Int Int.instSub) (HMul.hMul.{0, 0, 0} Int Int Int (instHMul.{0} Int Int.instMul) k n) d)) (HPow.hPow.{0, 0, 0} Nat Nat Nat (instHPow.{0, 0} Nat Nat (instPowNat.{0} Nat instNatPowNat)) (OfNat.ofNat.{0} Nat 2 (instOfNatNat 2)) (OfNat.ofNat.{0} Nat 40 (instOfNatNat 40)))) (Int.natAbs (HMul.hMul.{0, 0, 0} Int Int Int (instHMul.{0} Int Int.instMul) k d))) (Nat.decLe (HMul.hMul.{0, 0, 0} Nat Nat Nat (instHMul.{0} Nat instMulNat) (Int.natAbs (HSub.hSub.{0, 0, 0} Int Int Int (instHSub.{0} Int Int.instSub) (HMul.hMul.{0, 0, 0} Int Int Int (instHMul.{0} Int Int.instMul) k n) d)) (HPow.hPow.{0, 0, 0} Nat Nat Nat (instHPow.{0, 0} Nat Nat (instPowNat.{0} Nat instNatPowNat)) (OfNat.ofNat.{0} Nat 2 (instOfNatNat 2)) (OfNat.ofNat.{0} Nat 40 (instOfNatNat 40)))) (Int.natAbs (HMul.hMul.{0, 0, 0} Int Int Int (instHMul.{0} Int Int.instMul) k d))))",
+        "pretty": "fun n d k => decide (d > 0) && decide (k > 0) && decide ((k * n - d).natAbs * 2 ^ 40 ≤ (k * d).natAbs)"
+      },
+      "name": "RK.nearUnitFraction",
+      "type": {
+        "kernel": "Int -> Int -> Int -> Bool",
+        "pretty": "Int → Int → Int → Bool"
+      },
+      "universes": []
+    },
+    {
+      "definition": {
+        "kernel": "fun (self : RK.Tableau) => self.1",
+        "pretty": "fun self => self.1"
+      },
+      "name": "RK.Tableau.scale",
+      "type": {
+        "kernel": "RK.Tableau -> Int",
+        "pretty": "RK.Tableau → Int"
+      },
+      "universes": []
+    },
+    {
+      "name": "Method3bs.primary",
+      "type": {
+        "kernel": "Eq.{1} Bool (RK.moments Method3bs.tab (RK.Tableau.b Method3bs.tab) (OfNat.ofNat.{0} Nat 3 (instOfNatNat 3))) Bool.true",
+        "pretty": "RK.moments Method3bs.tab Method3bs.tab.b 3 = true"
+      },
+      "universes": []
+    },
+    {
+      "name": "Method3bs.shape",
+      "type": {
+        "kernel": "Eq.{1} Bool (RK.explicitShape Method3bs.tab) Bool.true",
+        "pretty": "RK.explicitShape Method3bs.tab = true"
+      },
+      "universes": []
+    },
+    {
+      "definition": {
+        "kernel": "fun (t : RK.Tableau) => Bool.and (Bool.and (Bool.and (Bool.and (Bool.and (Bool.and (Decidable.decide (GT.gt.{0} Int Int.instLTInt (RK.Tableau.scale t) (OfNat.ofNat.{0} Int 0 (instOfNat 0))) (Int.decLt (OfNat.ofNat.{0} Int 0 (instOfNat 0)) (RK.Tableau.scale t))) (Decidable.decide (GT.gt.{0} Nat instLTNat (RK.Tableau.stages t) (OfNat.ofNat.{0} Nat 0 (instOfNatNat 0))) (Nat.decLt (OfNat.ofNat.{0} Nat 0 (instOfNatNat 0)) (RK.Tableau.stages t)))) (BEq.beq.{0} Nat (instBEqOfDecidableEq.{0} Nat instDecidableEqNat) (List.length.{0} (List.{0} Int) (RK.Tableau.a t)) (RK.Tableau.stages t))) (BEq.beq.{0} Nat (instBEqOfDecidableEq.{0} Nat instDecidableEqNat) (List.length.{0} Int (RK.Tableau.b t)) (RK.Tableau.stages t))) (BEq.beq.{0} Nat (instBEqOfDecidableEq.{0} Nat instDecidableEqNat) (List.length.{0} Int (RK.Tableau.c t)) (RK.Tableau.stages t))) (Option.all.{0} (List.{0} Int) (fun (w : List.{0} Int) => BEq.beq.{0} Nat (instBEqOfDecidableEq.{0} Nat instDecidableEqNat) (List.length.{0} Int w) (RK.Tableau.stages t)) (RK.Tableau.embedded t))) (List.all.{0} (Prod.{0, 0} (List.{0} Int) Nat) (List.zipIdx.{0} (List.{0} Int) (RK.Tableau.a t) (OfNat.ofNat.{0} Nat 0 (instOfNatNat 0))) (fun (x._@.Proofs.Reference.rk-algebra.407787596._hygCtx._hyg.66 : Prod.{0, 0} (List.{0} Int) Nat) => RK.explicitShape.match_1.{1} (fun (x._@.Proofs.Reference.rk-algebra.407787596._hygCtx.66.Proofs.Reference.rk-algebra.407787596._hygCtx._hyg.73 : Prod.{0, 0} (List.{0} Int) Nat) => Bool) x._@.Proofs.Reference.rk-algebra.407787596._hygCtx._hyg.66 (fun (row : List.{0} Int) (i : Nat) => Bool.and (BEq.beq.{0} Nat (instBEqOfDecidableEq.{0} Nat instDecidableEqNat) (List.length.{0} Int row) (RK.Tableau.stages t)) (List.all.{0} Int (List.drop.{0} Int i row) (fun (x._@.Proofs.Reference.rk-algebra.407787596._hygCtx._hyg.98 : Int) => BEq.beq.{0} Int (Std.PreorderPackage.toBEq.{0} Int (Std.LinearPreorderPackage.toPreorderPackage.{0} Int (Std.LinearOrderPackage.toLinearPreorderPackage.{0} Int Int.instLinearOrderPackage))) x._@.Proofs.Reference.rk-algebra.407787596._hygCtx._hyg.98 (OfNat.ofNat.{0} Int 0 (instOfNat 0)))))))",
+        "pretty": "fun t =>\n  decide (t.scale > 0) && decide (t.stages > 0) && t.a.length == t.stages && t.b.length == t.stages &&\n        t.c.length == t.stages &&\n      Option.all (fun w => w.length == t.stages) t.embedded &&\n    t.a.zipIdx.all fun x =>\n      match x with\n      | (row, i) => row.length == t.stages && (List.drop i row).all fun x => x == 0"
+      },
+      "name": "RK.explicitShape",
+      "type": {
+        "kernel": "RK.Tableau -> Bool",
+        "pretty": "RK.Tableau → Bool"
+      },
+      "universes": []
+    },
+    {
+      "definition": {
+        "kernel": "fun (motive : (Prod.{0, 0} (List.{0} Int) Nat) -> Sort.{u_1}) (x._@.Proofs.Reference.rk-algebra.407787596._hygCtx.66.Proofs.Reference.rk-algebra.407787596._hygCtx._hyg.73 : Prod.{0, 0} (List.{0} Int) Nat) (h_1 : forall (row : List.{0} Int) (i : Nat), motive (Prod.mk.{0, 0} (List.{0} Int) Nat row i)) => Prod.casesOn.{u_1, 0, 0} (List.{0} Int) Nat (fun (x : Prod.{0, 0} (List.{0} Int) Nat) => motive x) x._@.Proofs.Reference.rk-algebra.407787596._hygCtx.66.Proofs.Reference.rk-algebra.407787596._hygCtx._hyg.73 (fun (fst._@.Proofs.Reference.rk-algebra.407787596._hygCtx._hyg.108 : List.{0} Int) (snd._@.Proofs.Reference.rk-algebra.407787596._hygCtx._hyg.109 : Nat) => h_1 fst._@.Proofs.Reference.rk-algebra.407787596._hygCtx._hyg.108 snd._@.Proofs.Reference.rk-algebra.407787596._hygCtx._hyg.109)",
+        "pretty": "fun motive x h_1 => Prod.casesOn x fun fst snd => h_1 fst snd"
+      },
+      "name": "RK.explicitShape.match_1",
+      "type": {
+        "kernel": "forall (motive : (Prod.{0, 0} (List.{0} Int) Nat) -> Sort.{u_1}) (x._@.Proofs.Reference.rk-algebra.407787596._hygCtx.66.Proofs.Reference.rk-algebra.407787596._hygCtx._hyg.73 : Prod.{0, 0} (List.{0} Int) Nat), (forall (row : List.{0} Int) (i : Nat), motive (Prod.mk.{0, 0} (List.{0} Int) Nat row i)) -> (motive x._@.Proofs.Reference.rk-algebra.407787596._hygCtx.66.Proofs.Reference.rk-algebra.407787596._hygCtx._hyg.73)",
+        "pretty": "(motive : List Int × Nat → Sort u_1) →\n  (x : List Int × Nat) → ((row : List Int) → (i : Nat) → motive (row, i)) → motive x"
+      },
+      "universes": [
+        "u_1"
+      ]
+    },
+    {
+      "definition": {
+        "kernel": "fun (self : RK.Tableau) => self.2",
+        "pretty": "fun self => self.2"
+      },
+      "name": "RK.Tableau.stages",
+      "type": {
+        "kernel": "RK.Tableau -> Nat",
+        "pretty": "RK.Tableau → Nat"
+      },
+      "universes": []
+    }
+  ],
+  "lean_toolchain": "leanprover/lean4:v4.35.0",
+  "library_constants": [
+    "Bool",
+    "Option",
+    "List",
+    "Nat",
+    "Int",
+    "Option.some",
+    "List.getLast?",
+    "Int.instLinearOrderPackage",
+    "Std.LinearOrderPackage.toLinearPreorderPackage",
+    "Std.LinearPreorderPackage.toPreorderPackage",
+    "Std.PreorderPackage.toBEq",
+    "List.instBEq",
+    "Option.instBEq",
+    "BEq.beq",
+    "Bool.true",
+    "List.nil",
+    "List.cons",
+    "instOfNatNat",
+    "instOfNat",
+    "OfNat.ofNat",
+    "Eq",
+    "List.map",
+    "Int.instMul",
+    "instHMul",
+    "HMul.hMul",
+    "List.zipWith",
+    "Zero.ofOfNat0",
+    "Int.instAdd",
+    "List.sum",
+    "Nat.decLt",
+    "instLTNat",
+    "LT.lt",
+    "Decidable.decide",
+    "Bool.or",
+    "Nat.decLe",
+    "instNatPowNat",
+    "instPowNat",
+    "instHPow",
+    "HPow.hPow",
+    "Int.instSub",
+    "instHSub",
+    "HSub.hSub",
+    "Int.natAbs",
+    "instMulNat",
+    "instLENat",
+    "LE.le",
+    "Int.decLt",
+    "Int.instLTInt",
+    "GT.gt",
+    "Bool.and",
+    "Option.any",
+    "List.drop",
+    "Prod.casesOn",
+    "Prod.mk",
+    "Prod",
+    "List.zipIdx",
+    "List.all",
+    "Option.all",
+    "List.length",
+    "instDecidableEqNat",
+    "instBEqOfDecidableEq"
+  ],
+  "library_manifest_sha256": "53411ff8d347f18cc93931c9ee28566f3b6ede7c7c36cb45f6c03bfdff987bc3",
+  "targets": [
+    "Method3bs.shape",
+    "Method3bs.primary",
+    "Method3bs.embedded",
+    "Method3bs.fsal"
+  ]
+}

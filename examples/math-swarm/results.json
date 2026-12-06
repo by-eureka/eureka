@@ -1,0 +1,274 @@
+{
+  "source_run": {
+    "revision": "729dd90ee3302a383917ffa3bd467e04b37116db",
+    "plan_sha256": "d7f0322a4adbc0927f5f3fc0c1b08227af575589882a2b2526b82e65984c9b9c",
+    "totals": {
+      "attempts": 5,
+      "by_role": {
+        "lead": {
+          "unrecorded": {
+            "cached_input_tokens": 684160,
+            "input_tokens": 726844,
+            "output_tokens": 14357,
+            "reasoning_tokens": 5810
+          }
+        }
+      },
+      "missing_receipts": 0,
+      "reported_models": 2,
+      "retry_attempts": 0,
+      "terminations": {
+        "reported": 2,
+        "submitted": 3
+      },
+      "turns": 63,
+      "unfinished_tasks": 0,
+      "usage": {
+        "cached_input_tokens": 684160,
+        "input_tokens": 726844,
+        "output_tokens": 14357,
+        "reasoning_tokens": 5810
+      },
+      "verified_contracts": 3,
+      "verified_theorems": 3
+    },
+    "tasks": {
+      "common": {
+        "status": "verified",
+        "attempts": 1,
+        "module_replay": null
+      },
+      "composite": {
+        "status": "verified",
+        "attempts": 1,
+        "module_replay": null
+      },
+      "draft": {
+        "status": "reported",
+        "attempts": 1,
+        "module_replay": {
+          "accepted": true,
+          "exit_code": 0
+        }
+      },
+      "identity": {
+        "status": "reported",
+        "attempts": 1,
+        "module_replay": {
+          "accepted": true,
+          "exit_code": 0
+        }
+      },
+      "left": {
+        "status": "verified",
+        "attempts": 1,
+        "module_replay": null
+      }
+    }
+  },
+  "fresh_comparator_exit_codes": {
+    "common": 0,
+    "composite": 0,
+    "left": 0
+  },
+  "delegation": {
+    "plan": {
+      "revision": "729dd90ee3302a383917ffa3bd467e04b37116db",
+      "profile": {
+        "context": "Ordinary mathematics of endomaps. Quantify over arbitrary types without order, topology or arithmetic."
+      },
+      "tasks": [
+        {
+          "id": "left",
+          "goal": "Delegate this proof to one helper using spawn_subagents. Obtain its proof with wait_subagents, inspect it, then submit the resulting named theorem. Send the result to common.",
+          "statement": "A fixed point of f composed with g is fixed by f when f is idempotent.",
+          "sources": [
+            {
+              "path": "examples/math-swarm/notes.md",
+              "lines": [
+                9,
+                10
+              ]
+            }
+          ],
+          "contract": {
+            "file": "Left.lean",
+            "theorems": [
+              "Retracts.leftFixed"
+            ]
+          }
+        },
+        {
+          "id": "composite",
+          "goal": "Prove the supplied equation by rewriting with commutation and idempotence. Submit.",
+          "statement": "The composite of two commuting idempotents is idempotent.",
+          "sources": [
+            {
+              "path": "examples/math-swarm/notes.md",
+              "lines": [
+                3,
+                7
+              ]
+            }
+          ],
+          "assumptions": [
+            "Both endomaps are idempotent and commute."
+          ],
+          "contract": {
+            "file": "Composite.lean",
+            "theorems": [
+              "Retracts.composite"
+            ]
+          }
+        },
+        {
+          "id": "common",
+          "goal": "Use Retracts.leftFixed in both orders. Submit.",
+          "statement": "The composite fixes exactly the common fixed points.",
+          "sources": [
+            {
+              "path": "examples/math-swarm/notes.md",
+              "lines": [
+                9,
+                14
+              ]
+            }
+          ],
+          "depends_on": [
+            "left"
+          ],
+          "imports": [
+            "left"
+          ],
+          "related": [
+            "composite"
+          ],
+          "contract": {
+            "file": "Common.lean",
+            "theorems": [
+              "Retracts.commonFixed"
+            ]
+          }
+        }
+      ]
+    },
+    "helper_budget_per_obligation": 1,
+    "jobs": 2,
+    "run": {
+      "revision": "729dd90ee3302a383917ffa3bd467e04b37116db",
+      "plan_sha256": "4c8bca44ff3035342e27d3ff8b6804dc25bde579c22046774d7afbae2f931f7f",
+      "totals": {
+        "attempts": 3,
+        "by_role": {
+          "helper": {
+            "deepseek-flash": {
+              "cached_input_tokens": 43136,
+              "input_tokens": 44441,
+              "output_tokens": 656,
+              "reasoning_tokens": 100
+            }
+          },
+          "lead": {
+            "deepseek-flash": {
+              "cached_input_tokens": 440448,
+              "input_tokens": 452181,
+              "output_tokens": 6719,
+              "reasoning_tokens": 1526
+            }
+          }
+        },
+        "missing_receipts": 0,
+        "reported_models": 0,
+        "retry_attempts": 0,
+        "terminations": {
+          "submitted": 4
+        },
+        "turns": 45,
+        "unfinished_tasks": 0,
+        "usage": {
+          "cached_input_tokens": 483584,
+          "input_tokens": 496622,
+          "output_tokens": 7375,
+          "reasoning_tokens": 1626
+        },
+        "verified_contracts": 3,
+        "verified_theorems": 3
+      },
+      "tasks": {
+        "common": {
+          "status": "verified",
+          "attempts": 1,
+          "module_replay": null
+        },
+        "composite": {
+          "status": "verified",
+          "attempts": 1,
+          "module_replay": null
+        },
+        "left": {
+          "status": "verified",
+          "attempts": 1,
+          "module_replay": null
+        }
+      }
+    },
+    "edges": {
+      "delegated": 1,
+      "gathered": 1,
+      "prerequisite": 1
+    }
+  },
+  "local_idempotence_revision": {
+    "from": "d7f0322a4adbc0927f5f3fc0c1b08227af575589882a2b2526b82e65984c9b9c",
+    "pending": [
+      "left",
+      "common",
+      "draft"
+    ],
+    "reused": [
+      "composite",
+      "identity"
+    ],
+    "to": "6f880c1fa64d073e610f19e4224f6e6c7a1376ef536b68660507942b14dbe3a0"
+  },
+  "source_only_revision": {
+    "from": "d7f0322a4adbc0927f5f3fc0c1b08227af575589882a2b2526b82e65984c9b9c",
+    "pending": [],
+    "reused": [
+      "common",
+      "composite",
+      "draft",
+      "identity",
+      "left"
+    ],
+    "to": "f6ee6f24522a4c92e2c135ceaa466b06da4d6d970e7759a2cccc950ec7ec708b"
+  },
+  "original_common_decision_after_reproof": {
+    "acceptance_checked": false,
+    "current": true,
+    "task": "common",
+    "verdict": "faithful"
+  },
+  "original_common_decision_after_changing_source": "Error: stale source assessment",
+  "identity_scope_check": {
+    "source": "notes.md:16",
+    "candidate": "models/identity.lean",
+    "toolchain": "leanprover/lean4:v4.35.0",
+    "universal_application": "universe v\nexample {X : Type v} (h : X → X) : Function.comp h (@id X) = h := Swarm.proposal h",
+    "restricted_control": "theorem Swarm.proposal (h : Nat → Nat) : Function.comp h id = h := rfl",
+    "comparator_challenge": "universe v\ntheorem Swarm.proposal {X : Type v} (h : X → X) : Function.comp h (@id X) = h := rfl",
+    "exit_codes": {
+      "saved_candidate": {
+        "lean_application_to_arbitrary_type": 0,
+        "comparator_challenge_universe_u": 0,
+        "comparator_challenge_universe_v": 1
+      },
+      "restricted_control": {
+        "standalone_lean": 0,
+        "lean_application_to_arbitrary_type": 1,
+        "comparator_challenge_universe_u": 1,
+        "comparator_challenge_universe_v": 1
+      }
+    }
+  }
+}

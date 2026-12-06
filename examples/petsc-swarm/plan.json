@@ -1,0 +1,172 @@
+{
+  "revision": "6a416413e7b2a40f0a13d928bcbb657bfe50a5b0",
+  "tasks": [
+    {
+      "id": "basic",
+      "goal": "Model acceptance on estimated and unavailable errors, including the strict minimum-step guard. Send the branch conditions to glee.",
+      "sources": [
+        {
+          "path": "src/ts/adapt/impls/basic/adaptbasic.c"
+        }
+      ]
+    },
+    {
+      "id": "glee",
+      "goal": "Model how the three norm channels affect acceptance, with a witness distinguishing it from combined-only testing. Check your inbox for basic.",
+      "sources": [
+        {
+          "path": "src/ts/adapt/impls/glee/adaptglee.c"
+        }
+      ]
+    },
+    {
+      "id": "cfl",
+      "goal": "Model the successful CFL path, the safety and clipping rules and whether the CFL bound is an invariant. Send your conditions to matchstep.",
+      "sources": [
+        {
+          "path": "src/ts/adapt/impls/cfl/adaptcfl.c"
+        }
+      ]
+    },
+    {
+      "id": "dsp",
+      "goal": "Model the DSP filter rollback/restart and when controller memory advances. Prove a property of repeated rollback or rejected steps; list excluded side effects.",
+      "sources": [
+        {
+          "path": "src/ts/adapt/impls/dsp/adaptdsp.c"
+        }
+      ]
+    },
+    {
+      "id": "history",
+      "goal": "Follow the step index from the history controller to the history implementation. Model the forward and backward differences for a nonempty history and delimit endpoint behavior. Send the result to history-end.",
+      "sources": [
+        {
+          "path": "src/ts/adapt/impls/history/adapthist.c"
+        },
+        {
+          "path": "src/ts/interface/tshistory.c"
+        }
+      ]
+    },
+    {
+      "id": "none",
+      "goal": "Formalize the unchanged-step and diagnostic outputs at the no-adapt controller boundary. Pass its scope to dispatch.",
+      "sources": [
+        {
+          "path": "src/ts/adapt/impls/none/adaptnone.c"
+        }
+      ]
+    },
+    {
+      "id": "settings",
+      "goal": "Inspect step-limit, safety, clipping and candidate configuration. Formalize one consequential boundary condition or invariant. Send the legal safety range to cfl.",
+      "sources": [
+        {
+          "path": "src/ts/adapt/interface/tsadapt.c",
+          "lines": [
+            1,
+            927
+          ]
+        }
+      ]
+    },
+    {
+      "id": "dispatch",
+      "goal": "Model how the dispatcher changes an accepted controller proposal. Study the order of the matchstep guards and cache behavior. Provide a witness for any distinction between the controller and dispatcher outputs. Send it to matchstep.",
+      "sources": [
+        {
+          "path": "src/ts/adapt/interface/tsadapt.c",
+          "lines": [
+            928,
+            1040
+          ]
+        },
+        {
+          "path": "src/ts/adapt/interface/tsadapt.c",
+          "lines": [
+            1166,
+            1193
+          ]
+        }
+      ]
+    },
+    {
+      "id": "stage",
+      "goal": "Model stage rejection, the nonlinear-failure counter and the distinction between a retry and termination. Identify which rejections can change dt.",
+      "sources": [
+        {
+          "path": "src/ts/adapt/interface/tsadapt.c",
+          "lines": [
+            1041,
+            1193
+          ]
+        }
+      ]
+    },
+    {
+      "id": "history-end",
+      "goal": "Use the history and dispatch evidence. Prove the configured endpoint theorem. Identify the exact guards for using the zero proposal and the scope of the theorem.",
+      "sources": [
+        {
+          "path": "src/ts/adapt/impls/history/adapthist.c"
+        },
+        {
+          "path": "src/ts/interface/tshistory.c"
+        },
+        {
+          "path": "src/ts/adapt/interface/tsadapt.c",
+          "lines": [
+            939,
+            983
+          ]
+        }
+      ],
+      "depends_on": [
+        "history",
+        "dispatch"
+      ],
+      "contract": {
+        "file": "History.lean",
+        "theorems": [
+          "History.terminal"
+        ]
+      }
+    },
+    {
+      "id": "matchstep",
+      "goal": "Check the CFL-to-dispatch correspondence in the handoffs, then prove the configured matchstep claims. Assume finite exact arithmetic, unit safety and method coefficient, an unclipped proposal, no cache and an accepted MATCHSTEP step.",
+      "sources": [
+        {
+          "path": "src/ts/adapt/impls/cfl/adaptcfl.c"
+        },
+        {
+          "path": "src/ts/adapt/interface/tsadapt.c",
+          "lines": [
+            978,
+            1024
+          ]
+        },
+        {
+          "path": "src/ts/adapt/interface/tsadapt.c",
+          "lines": [
+            1180,
+            1189
+          ]
+        }
+      ],
+      "depends_on": [
+        "cfl",
+        "settings",
+        "dispatch"
+      ],
+      "contract": {
+        "file": "MatchStep.lean",
+        "theorems": [
+          "MatchStep.aboveCfl",
+          "MatchStep.bothGuards"
+        ]
+      }
+    }
+  ]
+}

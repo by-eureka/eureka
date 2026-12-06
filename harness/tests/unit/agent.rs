@@ -77,6 +77,7 @@ impl Attempt {
             cache_dir: None,
             capture_requests: true,
             dont_give_up: false,
+            remind_at_limit: false,
         };
         Self { dir, ctx, config }
     }
@@ -154,6 +155,41 @@ async fn tool_calls_preserve_order_errors_usage_and_the_first_terminal_action() 
         calls,
         ["unknown", "bad-json", "bad-path", "write", "read", "done"]
     );
+}
+
+#[tokio::test]
+async fn swarm_turn_reminder_names_the_available_completion_tool_once() {
+    for (tool, name, reminder) in [
+        (
+            Arc::new(Submit) as Arc<dyn Tool>,
+            "submit",
+            "submit your completed proof",
+        ),
+        (
+            Arc::new(FinishReport(Workflow::Review)),
+            "finish_report",
+            "finish_report with the checked claims",
+        ),
+    ] {
+        let mut attempt = Attempt::new().await;
+        attempt.config.remind_at_limit = true;
+        let model = Model::new(
+            vec![
+                Reply::Items(vec![call("unknown", "one", json!({}))]),
+                Reply::Items(vec![call("unknown", "two", json!({}))]),
+                Reply::Items(vec![call(name, "end", json!({"note":"checked"}))]),
+            ],
+            false,
+        )
+        .await;
+        let outcome = attempt.run(&model, &[tool]).await;
+        assert_eq!(outcome.turns, 3);
+        let requests = model.finish().await;
+        for (turn, request) in requests.iter().enumerate() {
+            let input = request["input"].to_string();
+            assert_eq!(input.matches(reminder).count(), usize::from(turn > 0));
+        }
+    }
 }
 
 #[tokio::test]
@@ -380,6 +416,7 @@ fn cache_replacement_preserves_an_open_reader_and_distinguishes_endpoints() {
         cache_dir: Some(dir.path().into()),
         capture_requests: false,
         dont_give_up: false,
+        remind_at_limit: false,
     };
     let body = json!({"model":"same-name","input":[Item::user(TASK)]});
     let first = Completion {
