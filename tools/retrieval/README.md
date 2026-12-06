@@ -57,7 +57,9 @@ tools/retrieval/.venv/bin/pip install -r tools/retrieval/requirements.txt
 tools/retrieval/.venv/bin/python -m unittest discover -s tools/retrieval/tests -v
 ```
 
-There is also an end-to-end test. With the runtime image built and retrieval running, set `HARNESS_PACKAGES` and `HARNESS_IMAGE` and run:
+The offline suite drives the shipped MCP client over stdio and the HTTP service on loopback. A scripted Loogle process supplies the index responses. CI measures statements and branches across the four retrieval Python modules.
+
+To test against the prepared Mathlib index, run the full sandbox lifecycle. With the runtime image built and retrieval running, set `HARNESS_PACKAGES` and `HARNESS_IMAGE` and run:
 
 ```sh
 HARNESS_RETRIEVAL_IMAGE=eureka-agent:dev python3 harness/tests/lifecycle.py Lifecycle.test_retrieval_in_sandbox -v

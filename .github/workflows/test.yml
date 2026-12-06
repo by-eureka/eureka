@@ -17,6 +17,33 @@ jobs:
       - run: cargo test --locked --manifest-path harness/Cargo.toml --lib --bin harness --test responses
       - run: cargo test --locked --manifest-path worktrees/Cargo.toml
       - run: python3 -m unittest discover -s harness/tests -p 'test_*.py'
+  retrieval:
+    name: Retrieval search and MCP contract
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          persist-credentials: false
+      - name: Install the search and coverage tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends ripgrep
+          python3 -m venv "$RUNNER_TEMP/retrieval-env"
+          "$RUNNER_TEMP/retrieval-env/bin/python" -m pip install -r tools/retrieval/requirements.txt coverage==7.13.4
+      - name: Test source search, provider contracts and the stdio client against the HTTP service
+        env:
+          COVERAGE_RCFILE: tools/retrieval/.coveragerc
+        run: |
+          py="$RUNNER_TEMP/retrieval-env/bin/python"
+          "$py" -m coverage run -m unittest discover -s tools/retrieval/tests -v
+          "$py" -m coverage report --fail-under=100
+          "$py" -m coverage json -o retrieval-coverage.json
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: retrieval-coverage
+          path: retrieval-coverage.json
+          if-no-files-found: error
   rust-unit-coverage:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
@@ -149,13 +176,14 @@ jobs:
           PACKAGES="$check_dir/packages" scripts/reverify.sh examples/core examples/solutions/core.lean "$check_dir/result"
   checks:
     if: always()
-    needs: [regression, native-beam, nix, rust-unit-coverage]
+    needs: [regression, native-beam, nix, rust-unit-coverage, retrieval]
     runs-on: ubuntu-24.04
     steps:
       - name: Require every test job to pass
         env:
           UNIT_COVERAGE: ${{ needs.rust-unit-coverage.result }}
+          RETRIEVAL: ${{ needs.retrieval.result }}
           REGRESSION: ${{ needs.regression.result }}
           NIX: ${{ needs.nix.result }}
           NATIVE_BEAM: ${{ needs.native-beam.result }}
-        run: test "$UNIT_COVERAGE" = success && test "$REGRESSION" = success && test "$NATIVE_BEAM" = success && test "$NIX" = success
+        run: test "$UNIT_COVERAGE" = success && test "$RETRIEVAL" = success && test "$REGRESSION" = success && test "$NATIVE_BEAM" = success && test "$NIX" = success

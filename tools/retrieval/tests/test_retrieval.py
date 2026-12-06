@@ -43,6 +43,25 @@ class SearchTests(unittest.IsolatedAsyncioTestCase):
         await self.client.aclose()
         await self.http.aclose()
 
+    async def test_health_snapshot_and_provider_errors_are_distinct_from_no_matches(self):
+        status = await self.client.get("/health")
+        self.assertEqual(status.json(), {"snapshot": SNAPSHOT})
+        self.response = httpx.Response(200, json={"error": "index rebuilding"})
+        failed = await self.client.post("/search", json={"provider": "leanfinder", "query": "addition"})
+        self.assertEqual((failed.status_code, failed.json()), (422, {"error": "leanfinder: index rebuilding"}))
+        self.response = httpx.Response(200, json=[])
+        empty = await self.client.post("/search", json={"provider": "leansearch", "query": "addition"})
+        self.assertEqual((empty.status_code, empty.json()["items"]), (200, []))
+
+    def test_shared_budget_reopens_at_the_end_of_the_window(self):
+        self.backends.LIMITS = {"hammer": (1, 30)}
+        with patch("backends.time.monotonic", side_effect=[10, 39, 40]):
+            self.backends.rate_limit("hammer")
+            with self.assertRaisesRegex(SearchError, "shared limit"):
+                self.backends.rate_limit("hammer")
+            self.backends.rate_limit("hammer")
+        self.assertEqual(list(self.backends.history["hammer"]), [40])
+
     async def test_provider_payloads_and_result_limits(self):
         fixtures = [
             (
@@ -206,6 +225,19 @@ class LocalTests(unittest.IsolatedAsyncioTestCase):
                 offline = await session.call_tool("lean_leansearch", {"query": "x"})
                 self.assertTrue(offline.isError)
 
+    async def test_index_start_failure_discards_the_process_before_retry(self):
+        loogle = Loogle(Path.cwd(), "unused", "unused")
+        loogle.command = [sys.executable, "-u", "-c", "print('index unavailable')"]
+        with self.assertRaisesRegex(SearchError, "failed to load"):
+            await loogle.start()
+        self.assertIsNone(loogle.process)
+        loogle.command = [sys.executable, "-u", "-c", "print('Loogle is ready.'); input()"]
+        try:
+            await loogle.start()
+            self.assertIsNone(loogle.process.returncode)
+        finally:
+            await loogle.close()
+
     async def test_loogle_serialization_bad_queries_and_restart_after_desync(self):
         script = """import sys, json, time
 print("Loogle is ready.", flush=True)
@@ -214,6 +246,7 @@ for line in sys.stdin:
     if q == 'crash': sys.exit(1)
     if q == 'slow': time.sleep(30)
     if q == 'garbage': print('invalid json', flush=True)
+    elif q == 'array': print('[]', flush=True)
     elif q == 'invalid': print(json.dumps({'error': 'bad syntax'}), flush=True)
     else: print(json.dumps({'hits': [{'name': q, 'type': 'test', 'module': 'Test'}]}), flush=True)
 """
@@ -227,8 +260,8 @@ for line in sys.stdin:
             with self.assertRaisesRegex(SearchError, "bad syntax"):
                 await loogle.query("invalid", 1)
             self.assertIs(loogle.process, process)
-            for query in ("crash", "garbage"):
-                with self.assertRaises(ValueError):
+            for query, error in [("crash", ValueError), ("garbage", ValueError), ("array", TypeError)]:
+                with self.assertRaises(error):
                     await loogle.query(query, 1)
                 self.assertIsNone(loogle.process)
                 self.assertEqual((await loogle.query("recovered", 1))[0]["name"], "recovered")
