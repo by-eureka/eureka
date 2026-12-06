@@ -38,12 +38,8 @@ jobs:
           cargo llvm-cov --locked --manifest-path worktrees/Cargo.toml --lib --json --summary-only --output-path worktrees-unit.json
           jq '.data[].totals | {lines,functions,regions}' harness-unit.json worktrees-unit.json
           jq -e '
-            [.data[].files[] | select(.filename | endswith("/harness/src/proof_files.rs")) | .summary]
-            | length == 1 and all(.[]; [.lines, .functions] | all(.[]; .count > 0 and .covered == .count))
-          ' harness-unit.json
-          jq -e '
-            [.data[].files[] | select(.filename | endswith("/harness/src/runtime.rs")) | .summary]
-            | length == 1 and all(.[]; .functions.count > 0 and .functions.covered == .functions.count and .lines.percent >= 95)
+            [.data[].files[] | select(.filename | endswith("/harness/src/proof_files.rs") or endswith("/harness/src/runtime.rs")) | .summary]
+            | length == 2 and all(.[]; [.lines, .functions] | all(.[]; .count > 0 and .covered == .count))
           ' harness-unit.json
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
