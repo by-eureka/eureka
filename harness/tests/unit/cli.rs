@@ -281,3 +281,167 @@ async fn failed_reverification_preserves_the_proof_and_records_each_checker_roun
         assert_eq!(log.matches(detail).count(), rounds);
     }
 }
+
+#[tokio::test]
+async fn startup_errors_identify_the_input_that_needs_repair() {
+    let root = tempfile::tempdir().unwrap();
+    let mut cli = parse(&[]);
+    cli.template = root.path().join("missing problem");
+    cli.packages = root.path().join("missing packages");
+    cli.store = root.path().join("unused store");
+    let error = run(cli).await.unwrap_err();
+    assert!(error.to_string().contains("open template"));
+    assert!(error.to_string().contains("missing problem"));
+
+    let mut cli = parse(&[]);
+    cli.template = root.path().to_owned();
+    cli.packages = root.path().join("missing packages");
+    let error = run(cli).await.unwrap_err();
+    assert!(error.to_string().contains("open prepared packages"));
+    assert!(error.to_string().contains("missing packages"));
+    assert_eq!(root.path().read_dir().unwrap().count(), 0);
+}
+
+#[tokio::test]
+async fn unfinished_seed_can_be_reverified_with_no_provider_or_pod() {
+    use std::fs;
+    use std::os::unix::fs::symlink;
+
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+    // Elan and systemd are resolved through PATH. Replace them only in this child process.
+    if std::env::var_os("EUREKA_CLI_TEST_BIN").is_none() {
+        let bin = tempfile::tempdir().unwrap();
+        for tool in ["elan", "lean"] {
+            symlink(fixtures.join("verifier_tools.sh"), bin.path().join(tool)).unwrap();
+        }
+        symlink(
+            fixtures.join("verifier_process.py"),
+            bin.path().join("systemd-run"),
+        )
+        .unwrap();
+        for tool in ["lake", "leanexport", "leanchecker"] {
+            fs::write(bin.path().join(tool), "").unwrap();
+        }
+        fs::write(bin.path().join("version"), "Lean (version 4.35.0, fixture)").unwrap();
+        fs::write(bin.path().join("mode"), "accept").unwrap();
+        let mut paths = vec![bin.path().to_owned()];
+        paths.extend(std::env::split_paths(&std::env::var_os("PATH").unwrap()));
+        let name = std::thread::current().name().unwrap().to_owned();
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", &name, "--nocapture"])
+            .env("EUREKA_CLI_TEST_BIN", bin.path())
+            .env("PATH", std::env::join_paths(paths).unwrap())
+            .env_remove("DEEPSEEK_API_KEY")
+            .env_remove("OPENAI_API_KEY")
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(
+            String::from_utf8_lossy(&output.stdout)
+                .lines()
+                .any(|line| line.starts_with("VERIFIED "))
+        );
+        return;
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let template = root.join("template");
+    let example = Path::new(env!("CARGO_MANIFEST_DIR")).join("../examples/core");
+    worktrees::copy_template(&example, &template, &Options::default()).unwrap();
+    let original = fs::read_to_string(template.join("Proofs/Solution.lean")).unwrap();
+    let seed = root.join("seed.lean");
+    fs::write(&seed, "the seeded source\n").unwrap();
+    fs::write(root.join("SKILL.md"), "CLI test guide").unwrap();
+    let extra = root.join("peer.json");
+    fs::write(
+        &extra,
+        r#"{"name":"details","command":"extra-test-peer","args":[]}"#,
+    )
+    .unwrap();
+    let packages = root.join("packages");
+    fs::create_dir(&packages).unwrap();
+
+    let configured = |store: &str| {
+        let mut cli = parse(&[]);
+        cli.template = template.clone();
+        cli.packages = packages.clone();
+        cli.store = root.join(store);
+        fs::create_dir(&cli.store).unwrap();
+        cli.beam_skill = root.to_owned();
+        cli.trace = cli.store.join("events.jsonl");
+        cli
+    };
+    let mut disprove = configured("ambiguous");
+    disprove.workflow = Workflow::Disprove;
+    let error = run(disprove).await.unwrap_err();
+    assert!(error.to_string().contains("--refute THEOREM"));
+    let missing_key = configured("no-key");
+    let error = run(missing_key).await.unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("set DEEPSEEK_API_KEY or OPENAI_API_KEY")
+    );
+    assert!(!root.join("no-key/events.jsonl").exists());
+
+    let mut attempt = configured("first");
+    attempt.tapis_backend = Some(fixtures.join("orchestration_pod.py"));
+    attempt.base_url = Some("http://127.0.0.1:1".into());
+    attempt.no_bearer_auth = true;
+    attempt.max_turns = 0;
+    attempt.seed = Some(seed.clone());
+    attempt.dont_give_up = true;
+    attempt.mcp.push(extra);
+    assert_eq!(run(attempt).await.unwrap(), ExitCode::from(2));
+    let events = fs::read_to_string(root.join("first/events.jsonl")).unwrap();
+    let end = events
+        .lines()
+        .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+        .find(|event| event["event"] == "attempt_end")
+        .unwrap();
+    assert_eq!(end["termination"], "turn_limit");
+    let candidate = PathBuf::from(end["candidate"].as_str().unwrap());
+    assert_eq!(fs::read(&candidate).unwrap(), fs::read(&seed).unwrap());
+    let pool = candidate
+        .ancestors()
+        .find(|p| p.join("workflow.json").is_file())
+        .unwrap();
+    let workflow: serde_json::Value =
+        serde_json::from_slice(&fs::read(pool.join("workflow.json")).unwrap()).unwrap();
+    assert_eq!(workflow["workflow"], "autoprove");
+    assert!(
+        workflow["task"]
+            .as_str()
+            .unwrap()
+            .contains("Proofs/Solution.lean")
+    );
+
+    let mut verify = configured("recheck");
+    verify.verify_only = Some(candidate);
+    verify.tapis_backend = Some(root.join("unused-pod"));
+    verify.beam_skill = root.join("unused-guide");
+    assert_eq!(run(verify).await.unwrap(), ExitCode::SUCCESS);
+    let pool = root
+        .join("recheck")
+        .read_dir()
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    let result = receipt(&pool.join("attempts"));
+    assert_eq!(result["status"], "verified");
+    assert_eq!(
+        fs::read(result["candidate"].as_str().unwrap()).unwrap(),
+        fs::read(seed).unwrap()
+    );
+    assert_eq!(
+        fs::read_to_string(template.join("Proofs/Solution.lean")).unwrap(),
+        original
+    );
+}

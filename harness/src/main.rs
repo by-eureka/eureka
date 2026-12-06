@@ -2,7 +2,7 @@
 //! default is a relative path.
 //!
 //! Exits 0 for a verified proof or a finished report, 2 when no lead
-//! completes the workflow, and 1 on a runtime error.
+//! completes the workflow, and 1 on a usage or runtime error.
 
 use anyhow::{Context, Result};
 use clap::Parser;
@@ -179,9 +179,27 @@ impl Cli {
 
 #[tokio::main]
 async fn main() -> Result<ExitCode> {
-    let cli = Cli::parse();
+    match Cli::try_parse() {
+        Ok(cli) => run(cli).await,
+        Err(error) => {
+            // The editor reserves 2 for a run that started but had no completed lead.
+            let status = if error.use_stderr() {
+                ExitCode::FAILURE
+            } else {
+                ExitCode::SUCCESS
+            };
+            error.print()?;
+            Ok(status)
+        }
+    }
+}
+
+async fn run(cli: Cli) -> Result<ExitCode> {
     cli.validate()?;
-    let template = std::fs::canonicalize(&cli.template)?;
+    let template = cli
+        .template
+        .canonicalize()
+        .with_context(|| format!("open template {}", cli.template.display()))?;
     let refutation = if cli.workflow == Workflow::Disprove {
         Some(verify::refutation_template(
             &template,
@@ -193,7 +211,10 @@ async fn main() -> Result<ExitCode> {
     let template = refutation
         .as_ref()
         .map_or(template, |dir| dir.path().join("project"));
-    let packages = std::fs::canonicalize(&cli.packages)?;
+    let packages = cli
+        .packages
+        .canonicalize()
+        .with_context(|| format!("open prepared packages {}", cli.packages.display()))?;
     runtime::validate_packages(&template, &packages)?;
     let mut verifier = verify::LeanVerifier::from_template(&template)?;
     verifier.deps = Some(packages.clone());

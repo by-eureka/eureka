@@ -111,7 +111,11 @@ class Lifecycle(unittest.TestCase):
     def run_harness(self, *extra, timeout=150, env_overrides=None):
         # main.rs won't start without a key; the fake server ignores it.
         env = dict(os.environ, DEEPSEEK_API_KEY='local-test-only')
-        env.update(env_overrides or {})
+        for name, value in (env_overrides or {}).items():
+            if value is None:
+                env.pop(name, None)
+            else:
+                env[name] = value
         try:
             result = subprocess.run(self.args + list(extra), cwd=ROOT, env=env, text=True, capture_output=True, timeout=timeout)
         except subprocess.TimeoutExpired:
@@ -324,6 +328,29 @@ class Lifecycle(unittest.TestCase):
         candidate = Path(record['candidate'])
         self.assertIn('def twice', (candidate/helper).read_text())
         self.assertIn('theorem twice_zero', (candidate/target).read_text())
+
+    def test_bad_launch_and_unfinished_proof_have_distinct_statuses_and_artifacts(self):
+        self.server.respond = lambda _: self.fail('a zero-turn run called the model')
+        contract = json.loads((ROOT / 'harness/contracts/v1/cli-exit.json').read_text())
+        self.assertEqual(contract['version'], 1)
+        codes = contract['runExitCodes']
+        self.assertEqual(codes, {'completed': 0, 'failed': 1, 'unfinished': 2})
+        help_result = self.run_harness('--help')
+        self.assertEqual(help_result.returncode, codes['completed'])
+        self.assertIn('--template', help_result.stdout)
+        invalid = self.run_harness('--unknown-workflow-option')
+        self.assertEqual(invalid.returncode, codes['failed'], invalid.stderr)
+        self.assertIn('--unknown-workflow-option', invalid.stderr)
+        self.assertEqual(invalid.stdout, '')
+        self.assertEqual(list(self.dir.iterdir()), [])
+
+        result = self.run_harness('--max-turns', '0')
+        self.assertEqual(result.returncode, codes['unfinished'], result.stderr)
+        self.assertEqual(result.stdout, '')
+        receipt, = self.records()
+        self.assertEqual((receipt['termination'], receipt['turns']), ('turn_limit', 0))
+        self.assertEqual(Path(receipt['candidate']).read_text(), (self.template / 'Proofs/Solution.lean').read_text())
+        self.assert_attempt_contract(receipt)
 
     def test_missing_packages_stop_before_model_requests(self):
         self.args[self.args.index('--template') + 1] = str(ROOT / 'examples/simple')
@@ -1109,8 +1136,10 @@ for line in sys.stdin:
         self.server.respond = lambda _: self.fail('verify-only called the model')
         candidate = self.dir/'seed.lean'
         candidate.write_text(PROOF)
-        result = self.run_harness('--verify-only', str(candidate))
-        self.assertEqual(result.returncode, 0, result.stderr)
+        result = self.run_harness('--verify-only', str(candidate), env_overrides={
+            'DEEPSEEK_API_KEY': None, 'OPENAI_API_KEY': None})
+        codes = json.loads((ROOT / 'harness/contracts/v1/cli-exit.json').read_text())['runExitCodes']
+        self.assertEqual(result.returncode, codes['completed'], result.stderr)
         self.assertIn('VERIFIED', result.stdout)
         row, = self.records()
         self.assertEqual(row['status'], 'verified')

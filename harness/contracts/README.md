@@ -4,6 +4,10 @@
 
 The provider test compares every entry with the CLI enum and the policies the controller uses. Consumers can qualify a specific harness revision by reading the contract from that checkout. Renaming or removing a supported workflow or changing what counts as verified requires coordinated consumer tests before release.
 
+## Interpret a controller exit
+
+Read the numeric status after the controller process closes. A completed run produced a verified proof or a finished report. An unfinished run may still have a saved candidate. A failed launch can return before creating any run files. Help and version print to stdout and exit successfully. [CLI exit codes](v1/cli-exit.json)
+
 ## Read an agent attempt
 
 Each agent saves a `result.json` under `attempts/<id>/` and emits an `attempt_end` trace event with the same fields. Match the event's `attempt` to the result's `id`. Consumers can ignore additional fields. The [v1 attempt result schema](v1/attempt-result.schema.json) describes both records.

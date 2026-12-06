@@ -47,7 +47,7 @@ MODEL=deepseek-flash LOGPROBS=false scripts/restart.sh runs/first-proof runs/con
 
 Let the controller finish saving before restarting. The new run starts a fresh conversation from the saved candidate, handoff and verifier feedback. Reuse the model, runtime and authentication settings from the first run. The default attempt is `attempt-000001`. Pass another attempt ID as the third argument to `restart.sh`. To start directly from a proof, pass `--seed` to `scripts/run.sh`.
 
-If no lead completes the workflow, the CLI exits with status 2. Each saved candidate stays in the run store. A disprove run also removes the temporary copy of the project it used to check the negated theorem.
+The controller exits with status 0 for a verified proof or completed report. Invalid arguments and controller errors exit with status 1 and print a diagnostic to stderr. If a run starts and no lead completes the workflow, it exits with status 2. Each saved candidate stays in the run store. A disprove run also removes the temporary copy of the project it used to check the negated theorem.
 
 ## Verify a saved candidate
 
