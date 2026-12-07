@@ -154,6 +154,12 @@ jobs:
               ' "$crate-unit.json"
             done
           } >> "$GITHUB_STEP_SUMMARY"
+          jq -e '
+            [.data[].files[] | select(.filename | test("/harness/src/(trace|workflow)[.]rs$"))
+              | {file: .filename, branches: .summary.branches}] as $files
+            | if ($files | length == 2 and all(.[]; .branches.count > 0 and .branches.covered == .branches.count))
+              then $files[] else error("Incomplete guide or trace branch coverage: \($files)") end
+          ' harness-unit.json
           jq -e '.data[0].totals.branches.percent >= 90' worktrees-unit.json
       - name: Identify missing lines when the controller coverage check fails
         if: failure() && hashFiles('harness-unit.lcov') != ''
