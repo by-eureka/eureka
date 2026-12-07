@@ -293,18 +293,37 @@ async fn bounded_read(mut reader: impl AsyncRead + Unpin) -> std::io::Result<Str
             tail.push_back(*byte);
         }
     }
-    let mut out = String::from_utf8_lossy(&head).into_owned();
     let omitted = total - head.len() - tail.len();
     if omitted > 0 {
-        out.push_str(&format!("\n...[{omitted} bytes omitted]...\n"));
+        head.extend_from_slice(format!("\n...[{omitted} bytes omitted]...\n").as_bytes());
     }
-    out.push_str(&String::from_utf8_lossy(tail.make_contiguous()));
-    Ok(out)
+    head.extend(tail);
+    Ok(String::from_utf8_lossy(&head).into_owned())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn bounded_output_keeps_complete_utf8_and_counts_only_discarded_bytes() {
+        const HALF: usize = 16 * 1024;
+        // The first byte of the Lean turnstile is the last byte of the head.
+        let diagnostic = format!("{}⊢{}", "x".repeat(HALF - 1), "y".repeat(HALF - 2));
+        assert_eq!(diagnostic.len(), 2 * HALF);
+        assert_eq!(
+            bounded_read(diagnostic.as_bytes()).await.unwrap(),
+            diagnostic
+        );
+
+        let head = "α".repeat(HALF / 2);
+        let tail = "β".repeat(HALF / 2);
+        let long = format!("{head}∀{tail}");
+        assert_eq!(
+            bounded_read(long.as_bytes()).await.unwrap(),
+            format!("{head}\n...[3 bytes omitted]...\n{tail}")
+        );
+    }
 
     #[test]
     fn beam_server_starts_in_the_attempt_workspace_with_the_image_environment() {
