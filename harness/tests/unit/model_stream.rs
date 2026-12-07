@@ -321,11 +321,17 @@ fn cached_responses_use_the_same_terminal_and_tool_statuses_as_live_streams() {
 
 #[tokio::test]
 async fn silent_and_corrupt_streams_retry_and_unrelated_events_allow_completion() {
-    let valid = b"data: malformed\n\ndata: {\"type\":\"response.created\"}\n\ndata: {\"type\":\"response.completed\"}\n\n";
+    let valid = concat!(
+        "data: malformed\n\n",
+        "data: {\"type\":\"response.created\"}\n\n",
+        "data: {\"type\":\"response.output_item.done\",\"item\":null}\n\n",
+        "data: {\"type\":\"response.output_item.done\",\"item\":{\"type\":\"function_call\",\"name\":\"submit\"}}\n\n",
+        "data: {\"type\":\"response.completed\"}\n\n",
+    );
     for (bytes, hold_open, failure) in [
         (&b"data: \xff\n\n"[..], false, Some("stream:")),
         (&b": keepalive\n\n"[..], true, Some("idle timeout")),
-        (&valid[..], false, None),
+        (valid.as_bytes(), false, None),
     ] {
         let mut model = Model::new(vec![Reply::Stream { bytes, hold_open }], false).await;
         model.client.config.idle_timeout = Duration::from_millis(150);
@@ -346,5 +352,99 @@ async fn silent_and_corrupt_streams_retry_and_unrelated_events_allow_completion(
             None => assert!(result.unwrap().items.is_empty()),
         }
         assert_eq!(model.finish().await.len(), 1);
+    }
+}
+
+#[tokio::test]
+async fn gateway_redirect_returns_the_original_error_without_forwarding_provider_headers() {
+    let destination = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    destination.set_nonblocking(true).unwrap();
+    let model = Model::new(
+        vec![Reply::Redirect {
+            location: format!("http://{}/redirected", destination.local_addr().unwrap()),
+            expected_header: "x-provider-token: loopback-fixture",
+        }],
+        false,
+    )
+    .await;
+    let mut config = model.client.config.clone();
+    config.idle_timeout = Duration::from_secs(1);
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        "x-provider-token",
+        HeaderValue::from_static("loopback-fixture"),
+    );
+    let client = Client::new_with_headers(config, false, headers).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("trace.jsonl");
+    let trace = Trace::open(&path).unwrap();
+    let error = client
+        .complete(&json!({}), &trace, "redirect", Some(&trace))
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("HTTP 307"), "{error:#}");
+    assert!(error.to_string().contains("route moved"), "{error:#}");
+    assert_eq!(
+        destination.accept().unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
+    assert_eq!(model.finish().await, [json!({})]);
+    let events = trace_events(&path);
+    assert!(
+        events
+            .iter()
+            .any(|event| event["event"] == "http_error" && event["status"] == 307)
+    );
+    assert!(!events.iter().any(|event| event["event"] == "request_retry"));
+    assert!(
+        !fs::read_to_string(path)
+            .unwrap()
+            .contains("loopback-fixture")
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn request_capture_write_failure_stops_before_sending_to_the_model() {
+    let model = Model::new(vec![], false).await;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("trace.jsonl");
+    let trace = Trace::open(&path).unwrap();
+    let capture = Trace::open(Path::new("/dev/full")).unwrap();
+    let error = model
+        .client
+        .complete(&json!({}), &trace, "capture", Some(&capture))
+        .await
+        .unwrap_err();
+    assert!(
+        error.to_string().contains("trace write failed"),
+        "{error:#}"
+    );
+    assert!(model.finish().await.is_empty());
+    let events = trace_events(&path);
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0]["event"], "request_start");
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn response_capture_write_failure_keeps_http_errors_and_tools_unprocessed() {
+    for reply in [
+        Reply::Http("503 Service Unavailable", json!({"error":"provider down"})),
+        Reply::Items(vec![call("submit", "not-captured", json!({}))]),
+    ] {
+        let model = Model::new(vec![reply], false).await;
+        let capture = Trace::open(Path::new("/dev/full")).unwrap();
+        let error = model
+            .client
+            .once(&json!({}), Some(&capture), "capture", 1)
+            .await
+            .err()
+            .expect("failed capture must take precedence over interpreting the reply");
+        assert!(
+            error.to_string().contains("trace write failed"),
+            "{error:#}"
+        );
+        assert_eq!(model.finish().await, [json!({})]);
     }
 }

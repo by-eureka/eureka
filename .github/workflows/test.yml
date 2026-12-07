@@ -132,8 +132,9 @@ jobs:
             | .lines.percent >= 95 and .functions.percent >= 90
           ' harness-unit.json
           jq -e '
-            .data[].files[] | select(.filename | endswith("/harness/src/responses.rs")) | .summary
-            | .lines.percent >= 95 and .functions.percent >= 90
+            [.data[].files[] | select(.filename | endswith("/harness/src/responses.rs")) | .summary] as $responses
+            | if ($responses | length == 1 and all(.[]; .lines.percent >= 99 and .functions.count > 0 and .functions.covered == .functions.count))
+              then $responses[] | {lines, functions} else error("Model client unit coverage: \($responses)") end
           ' harness-unit.json
           jq -e '
             [.data[].files[] | select(.filename | endswith("/worktrees/src/lib.rs")) | .summary] as $worktrees

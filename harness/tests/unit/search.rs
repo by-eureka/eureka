@@ -657,6 +657,56 @@ async fn collected_child_errors_reach_the_lead_and_shutdown_drains_remaining_wor
 }
 
 #[tokio::test]
+async fn lead_receipt_keeps_the_model_error_when_cleanup_or_capture_also_fails() {
+    for stage in ["child cleanup", "capture"] {
+        let mut replies = Vec::new();
+        if stage == "child cleanup" {
+            replies.push(Reply::Items(vec![call(
+                "spawn_subagents",
+                "spawn",
+                json!({"tasks":[{"label":"helper","instructions":"inspect the proof"}]}),
+            )]));
+        }
+        replies.push(Reply::Http(
+            "403 Forbidden",
+            json!({"error":"fixture denied the lead's request"}),
+        ));
+        let run = Run::new(Workflow::Prove, replies).await;
+        if stage == "child cleanup" {
+            fs::create_dir(run.h.artifacts.join("attempt-000002")).unwrap();
+        } else {
+            run.flag("fail-capture");
+        }
+        let (winner, reports) = run.h.independent(1, "lead", None).await.unwrap();
+        assert!(winner.is_none() && reports.is_empty());
+        let record = run.saved("attempt-000001");
+        assert_eq!(record["status"], "failed");
+        assert_eq!(record["termination"], "error");
+        let detail = record["detail"].as_str().unwrap();
+        assert!(
+            detail.contains("fixture denied the lead's request"),
+            "{detail}"
+        );
+        assert!(detail.contains(&format!("{stage}:")), "{detail}");
+        if stage == "child cleanup" {
+            let candidate = Path::new(record["candidate"].as_str().unwrap());
+            assert_eq!(
+                fs::read_to_string(candidate.join("Main.lean")).unwrap(),
+                MAIN
+            );
+        } else {
+            assert!(record["candidate"].is_null());
+            assert!(detail.contains("cannot collect Helper.lean"), "{detail}");
+        }
+        assert!(run.verifier.checked.lock().unwrap().is_empty());
+        assert_eq!(
+            run.model.finish().await.len(),
+            if stage == "child cleanup" { 2 } else { 1 }
+        );
+    }
+}
+
+#[tokio::test]
 async fn foreign_verified_work_cannot_stop_another_campaign() {
     let one = Run::new(Workflow::Prove, vec![Reply::Items(vec![submit()])]).await;
     let two = Run::new(Workflow::Prove, vec![]).await;

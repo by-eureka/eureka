@@ -71,4 +71,6 @@ Reverification runs independently of the model. Look for `VERIFIED` and the publ
 
 `run.log` records controller output. `trace.jsonl` records events. The wrapper captures request and response bodies, streamed events and provider-returned reasoning under the attempt directory. These can contain private prompts, project source and model output. Review them before sharing.
 
+When an attempt fails during multiple steps, check `detail` in the attempt's `result.json`. It keeps the lead's failure alongside errors from joining helpers or saving the candidate.
+
 To rescore text with a compatible vLLM server, set `BASE_URL`, `MODEL` and the appropriate credentials, then run `python3 scripts/score-logprobs.py rendered.txt --output scores.json`. Supply the full rendered prompt and answer. `--continuation` appends a separate answer file and `--token-ids` accepts exact token IDs. The script adds no chat template. New scores depend on that input and model. See [the scoring script](../scripts/score-logprobs.py) for its options.

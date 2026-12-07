@@ -18,6 +18,10 @@ pub(crate) enum Reply {
         hold_open: bool,
     },
     Http(&'static str, Value),
+    Redirect {
+        location: String,
+        expected_header: &'static str,
+    },
     ContextLimit,
     Wait(tokio::sync::oneshot::Sender<()>),
 }
@@ -56,6 +60,7 @@ impl Model {
                 let (socket, _) = listener.accept().await.unwrap();
                 let mut reader = BufReader::new(socket);
                 let mut length = None;
+                let mut headers = Vec::new();
                 let mut line = String::new();
                 reader.read_line(&mut line).await.unwrap();
                 assert_eq!(line, "POST /v1/responses HTTP/1.1\r\n");
@@ -65,6 +70,7 @@ impl Model {
                     if line == "\r\n" {
                         break;
                     }
+                    headers.push(line.trim_end().to_owned());
                     if let Some((name, value)) = line.split_once(':') {
                         if name.eq_ignore_ascii_case("content-length") {
                             length = Some(value.trim().parse::<usize>().unwrap());
@@ -79,6 +85,13 @@ impl Model {
                     Reply::DisconnectBeforeHeaders => continue,
                     Reply::Events(events) => ("200 OK", "text/event-stream", events.iter().map(|event| format!("data: {event}\n\n")).collect()),
                     Reply::Http(status, body) => (status, "application/json", body.to_string()),
+                    Reply::Redirect {location, expected_header} => {
+                        assert!(headers.iter().any(|header| header == expected_header));
+                        reader.get_mut().write_all(format!(
+                            "HTTP/1.1 307 Temporary Redirect\r\nLocation: {location}\r\nContent-Length: 11\r\nConnection: close\r\n\r\nroute moved"
+                        ).as_bytes()).await.unwrap();
+                        continue;
+                    }
                     Reply::ContextLimit => ("400 Bad Request", "application/json",
                         json!({"error":{"code":"context_length_exceeded","message":"input is too long"}}).to_string()),
                     Reply::Items(items) => ("200 OK", "text/event-stream", stream("response.completed", items, json!({}))),
