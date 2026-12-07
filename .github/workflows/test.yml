@@ -157,10 +157,10 @@ jobs:
             done
           } >> "$GITHUB_STEP_SUMMARY"
           jq -e '
-            [.data[].files[] | select(.filename | test("/harness/src/(beam|trace|workflow)[.]rs$"))
+            [.data[].files[] | select(.filename | test("/harness/src/(beam|trace|verify|workflow)[.]rs$"))
               | {file: .filename, branches: .summary.branches}] as $files
-            | if ($files | length == 3 and all(.[]; .branches.count > 0 and .branches.covered == .branches.count))
-              then $files[] else error("Incomplete Beam, guide or trace branch coverage: \($files)") end
+            | if ($files | length == 4 and all(.[]; .branches.count > 0 and .branches.covered == .branches.count))
+              then $files[] else error("Incomplete branch coverage: \($files)") end
           ' harness-unit.json
           jq -e '.data[0].totals.branches | .count > 0 and .covered == .count' worktrees-unit.json
       - name: Identify missing lines when the controller coverage check fails
