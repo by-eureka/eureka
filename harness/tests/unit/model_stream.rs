@@ -125,6 +125,64 @@ async fn retry_discards_abandoned_calls_and_keeps_the_provider_diagnostic_in_the
 }
 
 #[tokio::test]
+async fn dropped_connections_replay_the_request_without_returning_abandoned_items() {
+    let abandoned = call("read_file", "abandoned", json!({"path":"old.lean"}));
+    let accepted = call("read_file", "accepted", json!({"path":"current.lean"}));
+    let mut model = Model::new(
+        vec![
+            Reply::DisconnectBeforeHeaders,
+            Reply::Events(vec![
+                json!({"type":"response.output_item.done","item":abandoned}),
+            ]),
+            Reply::Items(vec![accepted.clone()]),
+        ],
+        false,
+    )
+    .await;
+    model.client.config.max_attempts = 3;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("trace.jsonl");
+    let trace = Trace::open(&path).unwrap();
+    let body = model.client.body("rules", &[Item::user("task")], &[], None);
+    let completion = model
+        .client
+        .complete(&body, &trace, "proof", None)
+        .await
+        .unwrap();
+    assert_eq!(
+        serde_json::to_value(completion.items).unwrap(),
+        json!([accepted])
+    );
+    assert_eq!(
+        (
+            completion.usage.input_tokens,
+            completion.usage.output_tokens
+        ),
+        (11, 7)
+    );
+    assert_eq!(model.finish().await, [body.clone(), body.clone(), body]);
+
+    let events = trace_events(&path);
+    let retries: Vec<_> = events
+        .iter()
+        .filter(|e| e["event"] == "request_retry")
+        .collect();
+    assert_eq!(retries.len(), 2);
+    assert_eq!(retries[0]["try"], 1);
+    assert!(
+        retries[0]["reason"]
+            .as_str()
+            .unwrap()
+            .starts_with("transport:")
+    );
+    assert_eq!(retries[1]["try"], 2);
+    assert_eq!(
+        retries[1]["reason"],
+        "stream closed before response.completed"
+    );
+}
+
+#[tokio::test]
 async fn http_failures_keep_their_status_and_retry_only_for_transient_errors() {
     for (status, code, retry) in [
         ("400 Bad Request", 400, false),
