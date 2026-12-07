@@ -26,6 +26,10 @@ The `lean_check` tool returns a JSON array in request order. Each item contains 
 
 The native Lean 4.35 CI job saves the tool event from its oversized batch as the downloadable `native-lean-check` artifact. It contains one JSONL record for replay in trace readers.
 
+## Replay a proof edit
+
+The multi-file patch example records a tool call, the proof sources before and after, and the summary shown by trace readers. Update headers carry the full relative path, including spaces. The line endings in the patch can differ from the ones in the proof files. Only a successful tool call changes the candidate. [Patch trace example](v1/patch-trace.json)
+
 ## Recover a model stream
 
 The controller uses server-sent events from `POST /responses`. The [terminal event examples](v1/model-stream.json) give the expected action for each wire shape. A token limit lets the agent continue with the items it received. A context limit sends the conversation through compaction. A transient failure retries the same request and discards the failed attempt’s items. The raw stream capture keeps each attempt under its own `try` number.
