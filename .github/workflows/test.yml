@@ -118,12 +118,14 @@ jobs:
               then $files[] else error("Incomplete controller coverage: \($files)") end
           ' harness-unit.json
           jq -e '
-            .data[].files[] | select(.filename | endswith("/harness/src/main.rs")) | .summary
-            | .lines.percent >= 80 and .functions.percent >= 75
+            [.data[].files[] | select(.filename | endswith("/harness/src/main.rs")) | .summary] as $cli
+            | if ($cli | length == 1 and all(.[]; .lines.percent >= 95 and .functions.percent >= 85))
+              then $cli[] | {lines, functions} else error("CLI unit coverage: \($cli)") end
           ' harness-unit.json
           jq -e '
-            .data[].files[] | select(.filename | endswith("/harness/src/verify.rs")) | .summary
-            | .lines.percent >= 98 and .functions.count > 0 and .functions.covered == .functions.count
+            [.data[].files[] | select(.filename | endswith("/harness/src/verify.rs")) | .summary] as $verify
+            | if ($verify | length == 1 and all(.[]; [.lines, .functions] | all(.[]; .count > 0 and .covered == .count)))
+              then $verify[] | {lines, functions} else error("Verifier unit coverage: \($verify)") end
           ' harness-unit.json
           jq -e '
             .data[].files[] | select(.filename | endswith("/harness/src/search.rs")) | .summary
@@ -164,7 +166,7 @@ jobs:
       - name: Identify missing lines when the controller coverage check fails
         if: failure() && hashFiles('harness-unit.lcov') != ''
         run: |
-          awk '/^SF:/ {file=substr($0,4)} /^DA:[0-9]+,0$/ && file ~ /\/harness\/src\/(agent|compaction|lean_text|prompt|proof_files|responses|runtime|search|tapis|tools|trace|verify|workflow)\.rs$/ {print file, $0}' harness-unit.lcov
+          awk '/^SF:/ {file=substr($0,4)} /^DA:[0-9]+,0$/ && file ~ /\/harness\/src\/(agent|compaction|lean_text|main|prompt|proof_files|responses|runtime|search|tapis|tools|trace|verify|workflow)\.rs$/ {print file, $0}' harness-unit.lcov
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: ${{ !cancelled() }}
         with:

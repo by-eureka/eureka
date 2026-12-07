@@ -1,4 +1,4 @@
-use crate::responses::{Client, ModelConfig};
+use super::responses::{Client, ModelConfig};
 use serde_json::{Value, json};
 use std::time::Duration;
 use tokio::{

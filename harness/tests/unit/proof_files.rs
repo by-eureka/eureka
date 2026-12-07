@@ -116,7 +116,7 @@ fn saved_files_round_trip_with_their_exact_text_and_layout() {
                     .contains(helper)
             );
         }
-        frozen.verify().unwrap();
+        assert_eq!(frozen.verify().unwrap().report(), "fixture");
     }
 }
 
