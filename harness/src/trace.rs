@@ -171,6 +171,55 @@ mod tests {
         assert!(directory.is_dir());
     }
 
+    #[test]
+    fn capture_is_optional_and_reports_its_destination_when_open_fails() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("stream.jsonl");
+        assert!(Trace::open_capture(false, &path).unwrap().is_none());
+        assert!(!path.exists());
+        let capture = Trace::open_capture(true, &path).unwrap().unwrap();
+        capture.event("lead", "start", json!({}));
+        capture.check().unwrap();
+        let event: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(event["event"], "start");
+        let error = Trace::open_capture(true, dir.path())
+            .err()
+            .expect("opened a directory");
+        assert_eq!(error.to_string(), format!("open {}", dir.path().display()));
+    }
+
+    #[test]
+    fn json_artifact_errors_identify_the_destination_and_preserve_the_previous_receipt() {
+        struct Unserializable;
+
+        impl serde::Serialize for Unserializable {
+            fn serialize<S: serde::Serializer>(&self, _: S) -> Result<S::Ok, S::Error> {
+                Err(serde::ser::Error::custom("cannot serialize fixture"))
+            }
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("result.json");
+        let receipt = json!({"status": "verified"});
+        json_artifact(&path, &receipt).unwrap();
+        let previous = std::fs::read(&path).unwrap();
+        assert_eq!(serde_json::from_slice::<Value>(&previous).unwrap(), receipt);
+        let error = json_artifact(&path, &Unserializable).unwrap_err();
+        assert_eq!(error.to_string(), format!("serialize {}", path.display()));
+        assert_eq!(error.root_cause().to_string(), "cannot serialize fixture");
+        assert!(!path.with_extension("tmp").exists());
+        assert_eq!(std::fs::read(&path).unwrap(), previous);
+
+        std::fs::write(path.with_extension("tmp"), "pending receipt").unwrap();
+        let error = json_artifact(&path, &json!({"status": "failed"})).unwrap_err();
+        assert_eq!(error.to_string(), format!("write {}", path.display()));
+        assert_eq!(std::fs::read(&path).unwrap(), previous);
+        assert_eq!(
+            std::fs::read_to_string(path.with_extension("tmp")).unwrap(),
+            "pending receipt"
+        );
+    }
+
     #[cfg(target_os = "linux")]
     #[test]
     fn failed_writes_are_reported_by_the_next_trace_check() {

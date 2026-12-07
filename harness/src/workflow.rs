@@ -90,7 +90,8 @@ impl Guides {
         ] {
             entries.insert(name.into(), guide.into());
         }
-        match std::fs::read_dir(dir.join("references")) {
+        let references = dir.join("references");
+        match std::fs::read_dir(&references) {
             Ok(files) => {
                 for file in files {
                     let file = file?;
@@ -107,7 +108,7 @@ impl Guides {
                 }
             }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(e) => return Err(e.into()),
+            Err(e) => return Err(e).with_context(|| format!("read {}", references.display())),
         }
         Ok(Self { skill, entries })
     }
@@ -127,6 +128,7 @@ impl Guides {
 #[cfg(test)]
 mod tests {
     use super::*;
+
     #[test]
     fn published_workflows_match_the_cli_and_controller_outcomes() {
         let contract: serde_json::Value =
@@ -178,5 +180,52 @@ mod tests {
         for name in ["../SKILL.md", "outside.md", "unrelated", "/etc/passwd"] {
             assert!(guides.read(name).is_err());
         }
+    }
+
+    #[test]
+    fn guide_loading_reports_required_paths_and_allows_missing_references() {
+        let dir = tempfile::tempdir().unwrap();
+        let skill = dir.path().join("SKILL.md");
+        let error = Guides::load(dir.path())
+            .err()
+            .expect("loaded without SKILL.md");
+        assert_eq!(error.to_string(), format!("read {}", skill.display()));
+        std::fs::write(&skill, "custom skill").unwrap();
+        let references = dir.path().join("references");
+
+        let guides = Guides::load(dir.path()).unwrap();
+        assert_eq!(guides.skill, "custom skill");
+        assert_eq!(guides.read("proof-golfer").unwrap(), Workflow::Golf.guide());
+
+        std::fs::write(&references, "should have been a directory").unwrap();
+        let error = Guides::load(dir.path())
+            .err()
+            .expect("references must be a directory");
+        assert_eq!(error.to_string(), format!("read {}", references.display()));
+        assert_eq!(
+            error.downcast_ref::<std::io::Error>().unwrap().kind(),
+            std::io::ErrorKind::NotADirectory
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_reference_with_a_non_utf8_filename_cannot_be_registered() {
+        use std::ffi::OsStr;
+        use std::os::unix::ffi::OsStrExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("SKILL.md"), "custom skill").unwrap();
+        let references = dir.path().join("references");
+        std::fs::create_dir(&references).unwrap();
+        std::fs::write(
+            references.join(OsStr::from_bytes(b"bad-\xFF.md")),
+            "reference",
+        )
+        .unwrap();
+        let error = Guides::load(dir.path())
+            .err()
+            .expect("invalid guide name accepted");
+        assert_eq!(error.to_string(), "invalid reference filename");
     }
 }
