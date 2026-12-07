@@ -35,3 +35,7 @@ The multi-file patch example records a tool call, the proof sources before and a
 The controller uses server-sent events from `POST /responses`. The [terminal event examples](v1/model-stream.json) give the expected action for each wire shape. A token limit lets the agent continue with the items it received. A context limit sends the conversation through compaction. A transient failure retries the same request and discards the failed attempt’s items. The raw stream capture keeps each attempt under its own `try` number.
 
 A tool call with an explicit status must be `completed` before the agent can execute or replay it. Gateways that omit the item status can signal completion with `response.output_item.done`.
+
+## Show a live provider retry
+
+The controller appends every HTTP try for one model request to the same stream capture. The integer `try` starts at 1. When a new try starts, clear the previous preview, even if the new response has no text yet. The JSON string in each `sse` record’s `data` field carries the provider event. Older captures without try numbers can be read as one stream. [Example capture after a dropped connection](v1/retried-stream.jsonl)
