@@ -677,7 +677,7 @@ sys.exit(7)'"""
         Draft202012Validator.check_schema(schema)
         validator = Draft202012Validator(schema)
         self.server.respond = lambda _: self.fail('reverification called the model')
-        primary, helper = Path('Proofs/Solution.lean'), Path('Proofs/Helper.lean')
+        primary, helper = map(Path, json.loads((self.dir / 'template/proof-files.json').read_text()))
         rejected = self.dir / 'unproved'
         shutil.copytree(saved, rejected)
         shutil.copyfile(self.dir / 'template' / helper, rejected / helper)
@@ -859,7 +859,8 @@ exec "$REAL_DOCKER" "$@"
         template = self.dir / 'template'
         shutil.copytree(ROOT / 'examples' / example, template)
         self.args[self.args.index('--template') + 1] = str(template)
-        primary, helper = 'Proofs/Solution.lean', 'Proofs/Helper.lean'
+        fixture = json.loads((ROOT / 'harness/contracts/v1/patch-trace.json').read_text())
+        helper, primary = fixture['summary']['paths']
         (template / 'proof-files.json').write_text(json.dumps([primary, helper]))
         config = json.loads((template / 'config.json').read_text())
         config['theorem_names'] = ['first', 'second']
@@ -867,14 +868,12 @@ exec "$REAL_DOCKER" "$@"
         first, second = 'theorem first : True := by sorry', 'theorem second : True := by sorry'
         support = 'Proofs/Support.lean'
         (template / support).write_text('theorem EurekaSupport.witness : True := trivial\n')
-        header = 'import Proofs.Support\n'
-        (template / helper).write_text(header + first + '\n')
-        (template / primary).write_text('import Proofs.Helper\n' + second + '\n')
+        for path, source in fixture['before'].items():
+            (template / path).write_bytes(source.encode())
         (template / 'Proofs/Challenge.lean').write_text(first + '\n' + second + '\n')
-        solved_first, solved_second = first.replace('sorry', 'exact EurekaSupport.witness'), second.replace('sorry', 'exact first')
-        def batch(last):
-            return (f'*** Begin Patch\n*** Update File: {helper}\n@@\n-{first}\n+{solved_first}\n'
-                    f'*** Update File: {last}\n@@\n-{second}\n+{solved_second}\n*** End Patch')
+        protected = fixture['arguments']['patch'].replace('*** Update File: ' + primary,
+                                                        '*** Update File: Proofs/Challenge.lean')
+        child_source = fixture['after'][helper].rstrip('\n') + ' -- child only\n'
 
         lead_turn = child_turn = 0
         def respond(body):
@@ -884,18 +883,18 @@ exec "$REAL_DOCKER" "$@"
                 child_turn += 1
                 if child_turn == 1:
                     return [call('read_file', {'path': helper}), call('read_file', {'path': primary})]
-                self.assertIn(solved_first, outputs[-2])
-                self.assertIn(solved_second, outputs[-1])
-                return [call('write_file', {'path': helper, 'content': header + solved_first + ' -- child only\n'}),
+                self.assertIn(fixture['after'][helper].splitlines()[-1], outputs[-2])
+                self.assertIn(fixture['after'][primary].splitlines()[-1], outputs[-1])
+                return [call('write_file', {'path': helper, 'content': child_source}),
                         call('finish', {'note': 'checked both sources'})]
             lead_turn += 1
             if lead_turn == 1:
-                return [call('apply_patch', {'patch': batch('Proofs/Challenge.lean')}),
+                return [call('apply_patch', {'patch': protected}),
                         call('read_file', {'path': helper})]
             if lead_turn == 2:
                 self.assertIn('outside the declared proof files', outputs[-2])
                 self.assertIn(first, outputs[-1])
-                return [call('apply_patch', {'patch': batch(primary)}),
+                return [call('apply_patch', fixture['arguments']),
                         call('spawn_subagents', {'tasks': [dict(label='check', instructions='inspect files')]})]
             if lead_turn == 3:
                 self.assertIn('started', json.loads(outputs[-1]))
@@ -905,7 +904,7 @@ exec "$REAL_DOCKER" "$@"
                 return [call('wait_subagents', {})]
             handoff, = status['completed']
             self.assertIn('child only', handoff['files'][helper])
-            self.assertIn(solved_second, handoff['files'][primary])
+            self.assertEqual(fixture['after'][primary], handoff['files'][primary])
             return [call('submit', {})]
         self.server.respond = respond
         result = self.run_harness('--no-shell', timeout=timeout)
@@ -915,7 +914,14 @@ exec "$REAL_DOCKER" "$@"
         self.assert_attempt_contract(child)
         self.assertEqual(lead['status'], 'verified')
         self.assertEqual(child['status'], 'finished')
-        self.assertEqual((Path(lead['candidate']) / helper).read_text(), header + solved_first + '\n')
+        trace = Path(self.args[self.args.index('--trace') + 1])
+        events = [e for e in map(json.loads, trace.read_text().splitlines())
+                  if e['event'] == 'tool' and e['name'] == 'apply_patch']
+        self.assertEqual([e['error'] for e in events], [True, False])
+        self.assertEqual(json.loads(events[1]['arguments']), fixture['arguments'])
+        self.assertEqual(events[1]['output'], 'Updated ' + ', '.join(sorted(fixture['after'])))
+        for path, source in fixture['after'].items():
+            self.assertEqual((Path(lead['candidate']) / path).read_bytes(), source.encode())
         self.assertIn('child only', (Path(child['candidate']) / helper).read_text())
 
         winner, = store.glob('pool-*/results/**/winner/project')
