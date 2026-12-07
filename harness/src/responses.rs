@@ -678,7 +678,22 @@ mod tests {
         });
         let item: Item = serde_json::from_value(call.clone()).unwrap();
         assert_eq!(serde_json::to_value(&item).unwrap(), call);
-        assert!(matches!(item, Item::FunctionCall { ref name, .. } if name == "lean_goals"));
+        assert_eq!(item.assistant_text(), None);
+    }
+
+    #[test]
+    fn assistant_text_joins_chunks_and_excludes_user_messages() {
+        assert_eq!(Item::user("Check the theorem.").assistant_text(), None);
+        let item: Item = serde_json::from_value(serde_json::json!({
+            "type": "message",
+            "role": "assistant",
+            "content": [
+                {"type":"output_text","text":"Proof"},
+                {"type":"output_text","text":" complete."}
+            ]
+        }))
+        .unwrap();
+        assert_eq!(item.assistant_text().as_deref(), Some("Proof complete."));
     }
 
     #[test]
@@ -710,18 +725,27 @@ mod tests {
             );
             assert!(c.require_logprobs().is_err());
         }
-        c.response = Some(
-            serde_json::json!({"output":[{"content":[{"type":"output_text","text":"hello","logprobs":[{"token":"hello","logprob":-0.2}]}]}]}),
-        );
+        c.response = Some(serde_json::json!({"output":[{"content":[
+            {"type":"output_text","text":""},
+            {"type":"output_text","text":"hello","logprobs":[{"token":"hello","logprob":-0.2}]}
+        ]}]}));
         assert!(c.require_logprobs().is_ok());
     }
 
     #[test]
+    fn gateway_header_config_uses_the_current_process_environment() {
+        let value = std::env::var("PATH").unwrap();
+        let headers = headers_from_env(&["X-Test-Path=PATH".into()]).unwrap();
+        assert_eq!(headers["x-test-path"].as_bytes(), value.as_bytes());
+        assert!(headers["x-test-path"].is_sensitive());
+    }
+
+    #[test]
     fn header_env_resolves_without_exposing_secret_in_spec() {
-        let specs = vec!["X-Tapis-Token=TAPIS_TOKEN".to_owned()];
-        let headers = headers_from_env_with(&specs, |name| match name {
-            "TAPIS_TOKEN" => Some("secret-token".to_owned()),
-            _ => None,
+        let specs = vec![" X-Tapis-Token = TAPIS_TOKEN_2 ".to_owned()];
+        let headers = headers_from_env_with(&specs, |name| {
+            assert_eq!(name, "TAPIS_TOKEN_2");
+            Some("secret-token".to_owned())
         })
         .unwrap();
         assert_eq!(headers.get("X-Tapis-Token").unwrap(), "secret-token");
@@ -730,7 +754,6 @@ mod tests {
 
     #[test]
     fn header_env_rejects_bad_specs_missing_env_and_duplicates() {
-        assert!(headers_from_env_with(&["bad".to_owned()], |_| Some("x".to_owned())).is_err());
         assert!(headers_from_env_with(&["X-Test=MISSING".to_owned()], |_| None).is_err());
         assert!(
             headers_from_env_with(&["X-Test=A".to_owned(), "X-Test=B".to_owned()], |_| Some(
@@ -738,6 +761,32 @@ mod tests {
             ))
             .is_err()
         );
+        let mut names = Vec::new();
+        let mut lookup = |name: &str| {
+            names.push(name.to_owned());
+            Some("fixture".into())
+        };
+        assert!(headers_from_env_with(&["bad".into()], &mut lookup).is_err());
+        for value in ["", "1TOKEN", "PRIVATE-KEY"] {
+            let error =
+                headers_from_env_with(&[format!("X-Test={value}")], &mut lookup).unwrap_err();
+            assert!(
+                error.to_string().contains("environment variable name"),
+                "{error:#}"
+            );
+        }
+        headers_from_env_with(&["X-Test=VALID_KEY".into()], lookup).unwrap();
+        assert_eq!(names, ["VALID_KEY"]);
+        let error = headers_from_env_with(&["X-Test=TEST_TOKEN".to_owned()], |_| {
+            Some("private\0placeholder".into())
+        })
+        .unwrap_err();
+        let detail = format!("{error:#}");
+        assert!(
+            detail.contains("`TEST_TOKEN` for header `x-test`"),
+            "{detail}"
+        );
+        assert!(!detail.contains("placeholder"), "{detail}");
     }
 
     #[test]
@@ -777,6 +826,20 @@ mod tests {
                 "secret-token"
             );
         }
+        headers.insert(
+            reqwest::header::AUTHORIZATION,
+            HeaderValue::from_static("Token fixture"),
+        );
+        let error = Client::new_with_headers(config.clone(), true, headers.clone())
+            .err()
+            .expect("explicit authorization must not be combined with bearer auth");
+        assert!(error.to_string().contains("--no-bearer-auth"), "{error:#}");
+        let explicit = Client::new_with_headers(config, false, headers).unwrap();
+        let request = explicit
+            .request("http://example.invalid/v1/responses", &Value::Null)
+            .build()
+            .unwrap();
+        assert_eq!(request.headers()["authorization"], "Token fixture");
     }
 
     #[test]
