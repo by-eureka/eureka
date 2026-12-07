@@ -47,6 +47,14 @@ pub struct Sandbox {
     closed: OnceCell<()>,
 }
 
+/// Docker could still hold the workspace mount after both operations failed.
+#[derive(Debug, thiserror::Error)]
+#[error("{startup:#}. Docker startup cleanup also failed ({cleanup:#})")]
+pub(crate) struct StartupCleanupFailed {
+    startup: anyhow::Error,
+    cleanup: anyhow::Error,
+}
+
 impl Sandbox {
     /// Start a container for the attempt at `root`. Returns once it is running.
     pub async fn create(spec: &SandboxSpec, attempt: &str, root: &Path) -> Result<Self> {
@@ -92,21 +100,24 @@ impl Sandbox {
                 &format!("{}:{WORK}/.lake/packages:ro", packages.display()),
             ])
             .args(["-w", WORK, "--entrypoint", "sleep", &spec.image, "infinity"]);
-        let started = run(cmd).await.context("docker run");
         let sandbox = Self {
             name,
             pod: None,
             env: spec.env.clone(),
             closed: OnceCell::new(),
         };
-        if let Err(error) = started {
-            let _ = sandbox.close().await;
-            return Err(error);
-        }
         // HOME must exist for Lean and Beam; /tmp is the only scratch space.
-        if let Err(error) = run(sandbox.command("mkdir", &["-p", HOME])).await {
-            sandbox.close().await?;
-            return Err(error);
+        let startup = match run(cmd).await.context("docker run") {
+            Ok(_) => run(sandbox.command("mkdir", &["-p", HOME]))
+                .await
+                .context("prepare Docker sandbox home"),
+            Err(error) => Err(error),
+        };
+        if let Err(startup) = startup {
+            return match sandbox.close().await {
+                Ok(()) => Err(startup),
+                Err(cleanup) => Err(StartupCleanupFailed { startup, cleanup }.into()),
+            };
         }
         Ok(sandbox)
     }

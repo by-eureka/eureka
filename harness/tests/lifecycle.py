@@ -768,12 +768,27 @@ exec "$REAL_SYSTEMD_RUN" "$@"
 
     def test_failed_docker_cleanup_retains_worktree_and_accounts_for_the_attempt(self):
         self.server.respond = lambda _: [call('submit', {})]
+        self.check_failed_docker_cleanup(fail_startup=False)
+
+    def test_failed_docker_startup_and_cleanup_keep_both_errors_and_the_worktree(self):
+        self.server.respond = lambda _: self.fail('failed sandbox startup contacted the model')
+        self.check_failed_docker_cleanup(fail_startup=True)
+
+    def check_failed_docker_cleanup(self, *, fail_startup):
         real_docker = shutil.which('docker')
         self.assertIsNotNone(real_docker)
         marker = self.dir / 'retained-container'
         shim = self.dir / 'docker'
         shim.write_text('''#!/bin/sh
 set -eu
+if [ "$FAIL_SANDBOX_HOME" = 1 ] && [ "$1" = exec ]; then
+    for arg do
+        if [ "$arg" = mkdir ]; then
+            echo "injected Docker home setup failure" >&2
+            exit 1
+        fi
+    done
+fi
 if [ "$1" = rm ] && [ "$2" = -f ] && [ ! -f "$RETAINED_CONTAINER" ]; then
     case "$3" in
         harness-pool-*) echo "$3" > "$RETAINED_CONTAINER"
@@ -785,20 +800,30 @@ exec "$REAL_DOCKER" "$@"
 ''')
         shim.chmod(0o700)
         env = {'PATH': str(self.dir) + os.pathsep + os.environ['PATH'],
-               'REAL_DOCKER': real_docker, 'RETAINED_CONTAINER': str(marker)}
+               'REAL_DOCKER': real_docker, 'RETAINED_CONTAINER': str(marker),
+               'FAIL_SANDBOX_HOME': '1' if fail_startup else '0'}
         try:
             result = self.run_harness(env_overrides=env)
-            self.assertNotEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.returncode, 1, result.stderr)
             self.assertIn('cannot stop sandbox', result.stderr)
             row, = self.records()
             self.assert_attempt_contract(row)
             self.assertEqual(row['status'], 'cleanup_failed')
-            self.assertTrue(row['submitted'])
+            self.assertEqual(row['submitted'], not fail_startup)
             self.assertIsNone(row['candidate'])
             self.assertEqual(row['detail'], row['error'])
             self.assertIn('injected Docker cleanup failure', row['error'])
-            self.assertEqual(row['turns'], 1)
-            self.assertEqual((row['usage']['input_tokens'], row['usage']['output_tokens']), (11, 7))
+            if fail_startup:
+                self.assertEqual(row['termination'], 'startup_error')
+                for detail in (result.stderr, row['error']):
+                    self.assertIn('prepare Docker sandbox home', detail)
+                    self.assertIn('injected Docker home setup failure', detail)
+                    self.assertIn('injected Docker cleanup failure', detail)
+                self.assertEqual(row['turns'], 0)
+                self.assertEqual((row['usage']['input_tokens'], row['usage']['output_tokens']), (0, 0))
+            else:
+                self.assertEqual(row['turns'], 1)
+                self.assertEqual((row['usage']['input_tokens'], row['usage']['output_tokens']), (11, 7))
             source = Path('Proofs/Solution.lean')
             self.assertEqual((Path(row['root']) / source).read_bytes(), (Path(self.args[self.args.index('--template') + 1]) / source).read_bytes())
             events = [json.loads(line) for line in (self.dir / 'trace.jsonl').read_text().splitlines()]
