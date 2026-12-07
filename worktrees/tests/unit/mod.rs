@@ -70,6 +70,27 @@ fn path_limits_count_utf8_bytes_and_preserve_lean_names() {
 }
 
 #[test]
+fn invalid_module_paths_report_the_original_spelling() {
+    for input in [
+        "",
+        "/Main.lean",
+        "Proofs//Main.lean",
+        "Proofs/",
+        "./Main.lean",
+        "Proofs/../Main.lean",
+        "Proofs\\Main.lean",
+        "Main\0.lean",
+    ] {
+        let error = RelPath::new(input).unwrap_err();
+        assert!(matches!(&error, Error::InvalidPath(path) if path == input));
+        assert_eq!(
+            error.to_string(),
+            format!("invalid relative path: {input:?}")
+        );
+    }
+}
+
+#[test]
 fn capture_limits_accept_the_boundaries_and_reject_unusable_values() {
     let allowed = Options {
         max_file_bytes: 1,
