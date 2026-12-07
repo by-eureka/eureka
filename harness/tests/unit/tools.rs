@@ -368,12 +368,10 @@ async fn only_tactic_probes_are_grouped_and_external_tools_keep_the_original_arg
     let large = "🧮".repeat(MAX_OUTPUT);
     replies.push(json!({"name":"lookup","reply":{"content":[{"type":"text","text":large}]}}));
     a.replies(json!(replies));
+    let pasted = " intro h\n\u{2003}exact h";
     for name in commands {
         let result = a
-            .call(
-                &BeamTool(spec_for(name)),
-                json!({"text":"intro h\nexact h"}),
-            )
+            .call(&BeamTool(spec_for(name)), json!({"text":pasted}))
             .await
             .unwrap();
         assert_eq!(
@@ -406,14 +404,14 @@ async fn only_tactic_probes_are_grouped_and_external_tools_keep_the_original_arg
     let calls = a.log("mcp.jsonl");
     assert_eq!(calls[7]["arguments"], json!({"workspace":"catalog"}));
     assert_eq!(calls[7]["name"], "lookup");
-    assert_eq!(calls[4]["arguments"]["text"], "intro h\nexact h");
+    assert_eq!(calls[4]["arguments"]["text"], pasted);
     let events = a.log("trace.jsonl");
     assert_eq!(events.len(), 4);
     for (call, event) in calls.iter().zip(&events) {
         assert_eq!(event["event"], "normalized");
-        assert_eq!(event["from"], "intro h\nexact h");
+        assert_eq!(event["from"], pasted);
         assert_eq!(event["to"], call["arguments"]["text"]);
-        assert_ne!(event["from"], event["to"]);
+        assert_eq!(event["to"], "(intro h\n exact h)");
     }
 }
 
