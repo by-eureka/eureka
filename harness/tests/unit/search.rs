@@ -770,7 +770,7 @@ async fn docker_startup_failure_preserves_its_cause_and_retains_an_unstopped_wor
             "prepare Docker sandbox home",
         ),
     ] {
-        fs::write(state.join("startup-error"), step).unwrap();
+        fs::write(state.join("startup-mode"), step).unwrap();
         for cleanup in ["immediate", "prune", "unavailable"] {
             fs::write(state.join("cleanup-mode"), cleanup).unwrap();
             fs::write(state.join("removals"), "").unwrap();
@@ -825,4 +825,62 @@ async fn docker_startup_failure_preserves_its_cause_and_retains_an_unstopped_wor
             assert!(run.model.finish().await.is_empty());
         }
     }
+}
+
+#[tokio::test]
+async fn docker_shell_watchdog_closes_the_writer_after_a_stalled_exec() {
+    let Some(state) = docker_fixture() else {
+        return;
+    };
+    fs::write(state.join("startup-mode"), "healthy").unwrap();
+    fs::write(state.join("cleanup-mode"), "immediate").unwrap();
+    fs::write(state.join("hang-shell"), "").unwrap();
+    let run = Run::new(Workflow::Prove, vec![]).await;
+    let mut spec = run.h.sandbox.clone();
+    spec.tapis = None;
+    let root = run.dir.path().join("workspace");
+    fs::create_dir(&root).unwrap();
+    let sandbox = Sandbox::create(&spec, "watchdog", &root).await.unwrap();
+    assert_eq!(
+        sandbox.name(),
+        fs::read_to_string(state.join("name")).unwrap().trim_end()
+    );
+    let path = RelPath::new("Saved.lean").unwrap();
+    sandbox
+        .write_file(&root, &path, MAIN.as_bytes())
+        .await
+        .unwrap();
+    assert_eq!(fs::read(root.join(path.as_str())).unwrap(), MAIN.as_bytes());
+    assert_eq!(
+        sandbox
+            .read_file(&root, &path, MAIN.len() as u64)
+            .await
+            .unwrap(),
+        MAIN.as_bytes()
+    );
+
+    let shell = sandbox.shell("printf ready", Duration::from_secs(1));
+    tokio::pin!(shell);
+    tokio::select! {
+        biased;
+        result = &mut shell => panic!("the fixture exec must stall: {result:?}"),
+        () = tokio::task::yield_now() => {}
+    }
+    // Advance only the watchdog. The cleanup subprocess runs on the live clock.
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(12)).await;
+    tokio::time::resume();
+    let error = shell.await.unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("shell watchdog/transport failed"),
+        "{error:#}"
+    );
+    assert!(!state.join("container").exists());
+    sandbox.close().await.unwrap();
+    assert_eq!(
+        fs::read_to_string(state.join("removals")).unwrap(),
+        format!("rm -f {}\n", sandbox.name())
+    );
 }

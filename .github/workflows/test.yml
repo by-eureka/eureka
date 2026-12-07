@@ -112,9 +112,9 @@ jobs:
         run: |
           jq '.data[].totals | {lines,functions,regions}' harness-unit.json worktrees-unit.json
           jq -e '
-            [.data[].files[] | select(.filename | test("/harness/src/(agent|beam|compaction|lean_text|prompt|proof_files|runtime|tapis|tools|trace|workflow)[.]rs$"))
+            [.data[].files[] | select(.filename | test("/harness/src/(agent|beam|compaction|lean_text|prompt|proof_files|runtime|sandbox|tapis|tools|trace|workflow)[.]rs$"))
               | {file: .filename, lines: .summary.lines, functions: .summary.functions}] as $files
-            | if ($files | length == 11 and all(.[]; [.lines, .functions] | all(.[]; .count > 0 and .covered == .count)))
+            | if ($files | length == 12 and all(.[]; [.lines, .functions] | all(.[]; .count > 0 and .covered == .count)))
               then $files[] else error("Incomplete controller coverage: \($files)") end
           ' harness-unit.json
           jq -e '
@@ -157,9 +157,9 @@ jobs:
             done
           } >> "$GITHUB_STEP_SUMMARY"
           jq -e '
-            [.data[].files[] | select(.filename | test("/harness/src/(beam|trace|verify|workflow)[.]rs$"))
+            [.data[].files[] | select(.filename | test("/harness/src/(beam|sandbox|trace|verify|workflow)[.]rs$"))
               | {file: .filename, branches: .summary.branches}] as $files
-            | if ($files | length == 4 and all(.[]; .branches.count > 0 and .branches.covered == .branches.count))
+            | if ($files | length == 5 and all(.[]; .branches.count > 0 and .branches.covered == .branches.count))
               then $files[] else error("Incomplete branch coverage: \($files)") end
           ' harness-unit.json
           jq -e '.data[0].totals.branches | .count > 0 and .covered == .count' worktrees-unit.json
