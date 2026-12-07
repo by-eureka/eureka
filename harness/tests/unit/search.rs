@@ -2,6 +2,7 @@ use super::*;
 use crate::model_fixture::{Model, Reply, call, message};
 use crate::tapis::TapisSpec;
 use std::fs;
+use std::sync::{Condvar, OnceLock};
 use tempfile::TempDir;
 use worktrees::{Options, Pool, RelPath, Verification, Verifier, VerifyError};
 
@@ -12,6 +13,7 @@ const HANDOFF: &str = "theorem helper : True := by trivial\n";
 
 struct FileVerifier {
     checked: Mutex<Vec<(String, String)>>,
+    contenders: OnceLock<Condvar>,
 }
 
 impl Verifier for FileVerifier {
@@ -22,7 +24,19 @@ impl Verifier for FileVerifier {
     fn verify(&self, input: &Verification<'_>) -> Result<String, VerifyError> {
         let main = fs::read_to_string(input.root().join("Main.lean"))?;
         let helper = fs::read_to_string(input.root().join("Helper.lean"))?;
-        self.checked.lock().unwrap().push((main.clone(), helper));
+        let mut checked = self.checked.lock().unwrap();
+        checked.push((main.clone(), helper));
+        if let Some(contenders) = self.contenders.get() {
+            contenders.notify_all();
+            let (_checked, timeout) = contenders
+                .wait_timeout_while(checked, Duration::from_secs(15), |inputs| inputs.len() < 2)
+                .unwrap();
+            if timeout.timed_out() {
+                return Err(
+                    std::io::Error::other("both contenders did not reach verification").into(),
+                );
+            }
+        }
         if main.starts_with("-- rejected") {
             Err(VerifyError::Rejected("fixture rejected the claim".into()))
         } else if main.starts_with("-- unavailable") {
@@ -57,6 +71,7 @@ impl Run {
         fs::write(dir.path().join("SKILL.md"), "fixture guide").unwrap();
         let verifier = Arc::new(FileVerifier {
             checked: Mutex::new(Vec::new()),
+            contenders: OnceLock::new(),
         });
         let options = Options {
             additional_targets: [RelPath::new("Helper.lean").unwrap()].into(),
@@ -162,6 +177,13 @@ fn submit() -> Value {
     call("submit", "done", json!({"note":"ready"}))
 }
 
+#[test]
+fn golf_counts_empty_files_blank_lines_and_unterminated_source() {
+    for (source, expected) in [("", 0), ("\n", 1), ("α\n\n", 2), ("α\r\nβ", 2)] {
+        assert_eq!(source_lines(source.as_bytes()), expected, "{source:?}");
+    }
+}
+
 #[tokio::test]
 async fn verified_candidates_publish_once_and_later_contenders_get_the_same_winner() {
     let run = Run::new(
@@ -205,6 +227,67 @@ async fn verified_candidates_publish_once_and_later_contenders_get_the_same_winn
     assert!(run.h.stop.is_cancelled());
     assert_eq!(run.h.usage.lock().unwrap().input_tokens, 22);
     assert_eq!(run.model.finish().await.len(), 2);
+}
+
+#[tokio::test]
+async fn independent_leads_keep_both_verified_receipts_and_one_winner() {
+    let run = Run::new(
+        Workflow::Prove,
+        vec![
+            Reply::Items(vec![write("Main.lean", SHORT), submit()]),
+            Reply::Items(vec![write("Helper.lean", HANDOFF), submit()]),
+        ],
+    )
+    .await;
+    run.verifier.contenders.set(Condvar::new()).unwrap();
+    let (winner, reports) = run.h.independent(2, "check", None).await.unwrap();
+    assert!(reports.is_empty());
+    let winner = winner.unwrap();
+    assert_eq!(winner.root(), run.h.task.winner().unwrap().unwrap().root());
+    let winner_id = winner.agent().unwrap();
+    let mut recorded_sources = Vec::new();
+    for id in ["attempt-000001", "attempt-000002"] {
+        assert_eq!(run.saved(id)["status"], "verified");
+        let candidate = run.h.artifacts.join(id).join("candidate");
+        let source = fs::read_to_string(candidate.join("Main.lean")).unwrap();
+        if id == winner_id {
+            assert_eq!(
+                fs::read_to_string(winner.root().join("Main.lean")).unwrap(),
+                source
+            );
+            assert_eq!(
+                fs::read(winner.root().join("Helper.lean")).unwrap(),
+                fs::read(candidate.join("Helper.lean")).unwrap()
+            );
+        }
+        recorded_sources.push(source);
+    }
+    assert_ne!(recorded_sources[0], recorded_sources[1]);
+    assert!(run.h.stop.is_cancelled());
+    assert_eq!(run.model.finish().await.len(), 2);
+}
+
+#[tokio::test]
+async fn parallel_receipt_failures_keep_each_attempt_path() {
+    let mut run = Run::new(Workflow::Prove, vec![]).await;
+    Arc::get_mut(&mut run.h).unwrap().agent.max_turns = 0;
+    run.flag("fail-receipt");
+    let error = run.h.independent(2, "check", None).await.unwrap_err();
+    let diagnostic = format!("{error:#}");
+    for id in ["attempt-000001", "attempt-000002"] {
+        let artifacts = run.h.artifacts.join(id);
+        assert!(
+            diagnostic.contains(artifacts.join("result.json").to_str().unwrap()),
+            "{diagnostic}"
+        );
+        assert_eq!(
+            fs::read_to_string(artifacts.join("result.tmp")).unwrap(),
+            "existing receipt writer"
+        );
+    }
+    assert!(run.h.task.winner().unwrap().is_none());
+    assert!(run.events().iter().any(|event| event["event"] == "run_end"));
+    run.model.finish().await;
 }
 
 #[tokio::test]
@@ -466,6 +549,28 @@ async fn golf_capture_failure_prevents_automatic_verification() {
     );
     assert!(run.verifier.checked.lock().unwrap().is_empty());
     run.model.finish().await;
+}
+
+#[tokio::test]
+async fn golf_helpers_can_save_a_shorter_draft_without_shell_or_automatic_verification() {
+    let mut run = Run::new(
+        Workflow::Golf,
+        vec![Reply::Items(vec![write("Main.lean", SHORT)])],
+    )
+    .await;
+    let settings = Arc::get_mut(&mut run.h).unwrap();
+    settings.agent.max_turns = 1;
+    settings.shell = false;
+    let helper = run.attempt("helper", Role::Subagent, None).await;
+    let result = run.saved(&helper.id);
+    assert_eq!(result["termination"], "turn_limit");
+    assert_eq!(result["status"], "not_submitted");
+    assert_eq!(helper.target_text.as_deref(), Some(SHORT));
+    assert!(run.verifier.checked.lock().unwrap().is_empty());
+    let requests = run.model.finish().await;
+    let tools = requests[0]["tools"].as_array().unwrap();
+    assert!(tools.iter().any(|spec| spec["name"] == "write_file"));
+    assert!(!tools.iter().any(|spec| spec["name"] == "shell"));
 }
 
 #[tokio::test]
