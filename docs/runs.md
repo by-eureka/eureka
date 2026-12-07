@@ -67,6 +67,8 @@ If a controller reports `invalid result store` after you restore a published res
 
 Reverification runs independently of the model. Look for `VERIFIED` and the publication path. For a runnable example with a known-good candidate, see the [quick start](../README.md#quick-start).
 
+If the controller cannot save `reverification/result.json`, it exits with the receipt path and the verifier's verdict. The saved candidate and `reverification/verification.txt` are available for diagnosis.
+
 ## Inspect saved requests and scores
 
 `run.log` records controller output. `trace.jsonl` records events. The wrapper captures request and response bodies, streamed events and provider-returned reasoning under the attempt directory. These can contain private prompts, project source and model output. Review them before sharing.

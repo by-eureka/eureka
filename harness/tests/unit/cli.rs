@@ -187,6 +187,14 @@ impl worktrees::Verifier for SourceVerifier {
 }
 
 fn saved_candidate_task(root: &Path, multi: bool) -> Task {
+    saved_candidate_task_with_verifier(root, multi, Arc::new(SourceVerifier))
+}
+
+fn saved_candidate_task_with_verifier(
+    root: &Path,
+    multi: bool,
+    verifier: Arc<dyn worktrees::Verifier>,
+) -> Task {
     let template = root.join("template");
     let store = root.join("store");
     std::fs::create_dir_all(template.join("Lib")).unwrap();
@@ -199,7 +207,7 @@ fn saved_candidate_task(root: &Path, multi: bool) -> Task {
             .additional_targets
             .insert(worktrees::RelPath::new("Lib/Helper.lean").unwrap());
     }
-    Pool::create(&template, &store, options, Arc::new(SourceVerifier))
+    Pool::create(&template, &store, options, verifier)
         .unwrap()
         .task(worktrees::RelPath::new("Main.lean").unwrap())
         .unwrap()
@@ -289,6 +297,79 @@ async fn failed_reverification_preserves_the_proof_and_records_each_checker_roun
         let log =
             std::fs::read_to_string(dir.path().join("reverification/verification.txt")).unwrap();
         assert_eq!(log.matches(detail).count(), rounds);
+    }
+}
+
+#[tokio::test]
+async fn a_failed_reverification_receipt_reports_the_verdict_and_keeps_the_candidate() {
+    struct BlockReceipt(PathBuf);
+
+    impl worktrees::Verifier for BlockReceipt {
+        fn policy_id(&self) -> &str {
+            "block-reverification-receipt"
+        }
+
+        fn verify(
+            &self,
+            input: &worktrees::Verification<'_>,
+        ) -> Result<String, worktrees::VerifyError> {
+            fs::write(&self.0, "existing receipt writer")?;
+            SourceVerifier.verify(input)
+        }
+    }
+
+    for (source, verdict, logged, rounds) in [
+        (
+            "saved proof",
+            "successful verification",
+            "checked saved proof",
+            1,
+        ),
+        (
+            "rejected proof",
+            "verification rejected: claim failed",
+            "claim failed",
+            1,
+        ),
+        (
+            "broken verifier",
+            "checker unavailable",
+            "checker unavailable",
+            2,
+        ),
+    ] {
+        let root = tempfile::tempdir().unwrap();
+        let result_dir = root.path().join("reverification");
+        let temporary = result_dir.join("result.tmp");
+        let task = saved_candidate_task_with_verifier(
+            root.path(),
+            false,
+            Arc::new(BlockReceipt(temporary.clone())),
+        );
+        let candidate = root.path().join("submitted.lean");
+        fs::write(&candidate, source).unwrap();
+
+        let error = reverify(&task, &candidate, root.path()).await.unwrap_err();
+        let detail = format!("{error:#}");
+        assert!(detail.contains(verdict), "{detail}");
+        assert!(
+            detail.contains(result_dir.join("result.json").to_str().unwrap()),
+            "{detail}"
+        );
+        let io = error.downcast_ref::<std::io::Error>().unwrap();
+        assert_eq!(io.kind(), std::io::ErrorKind::AlreadyExists);
+        assert_eq!(
+            fs::read_to_string(temporary).unwrap(),
+            "existing receipt writer"
+        );
+        assert_eq!(
+            fs::read_to_string(result_dir.join("candidate.lean")).unwrap(),
+            source
+        );
+        let log = fs::read_to_string(result_dir.join("verification.txt")).unwrap();
+        assert_eq!(log.matches(logged).count(), rounds);
+        assert!(!result_dir.join("result.json").exists());
+        assert!(task.winner().unwrap().is_none());
     }
 }
 

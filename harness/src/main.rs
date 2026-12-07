@@ -410,13 +410,18 @@ async fn reverify(task: &Task, candidate: &Path, artifacts: &Path) -> Result<Pub
     let frozen = attempt.freeze()?;
     let candidate = proof_files::save(&frozen, &dir)?;
     let result = harness::search::verify_candidate(frozen, &dir).await;
+    let receipt = dir.join("result.json");
     trace::artifact(
-        &dir.join("result.json"),
+        &receipt,
         &serde_json::to_vec_pretty(&serde_json::json!({
             "status": match &result { Ok(_) => "verified", Err(worktrees::Error::Rejected(_)) => "rejected", Err(_) => "failed" },
             "detail": result.as_ref().err().map(ToString::to_string), "candidate": candidate
         }))?,
-    )?;
+    )
+    .with_context(|| match &result {
+        Ok(_) => format!("write {} after successful verification", receipt.display()),
+        Err(error) => format!("write {} after {error}", receipt.display()),
+    })?;
     let published = match task.publish(result?)? {
         worktrees::PublishOutcome::Committed(p) | worktrees::PublishOutcome::AlreadyWon(p) => p,
     };
