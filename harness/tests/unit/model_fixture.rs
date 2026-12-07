@@ -12,6 +12,7 @@ pub(crate) enum Reply {
     Items(Vec<Value>),
     Terminal(&'static str, Vec<Value>, Value),
     Events(Vec<Value>),
+    DisconnectBeforeHeaders,
     Stream {
         bytes: &'static [u8],
         hold_open: bool,
@@ -75,6 +76,7 @@ impl Model {
                 requests.push(serde_json::from_slice(&body).unwrap());
                 let (status, mime, response) = match reply {
                     Reply::ForRequest(answer) => ("200 OK", "text/event-stream", stream("response.completed", answer(requests.last().unwrap()), json!({}))),
+                    Reply::DisconnectBeforeHeaders => continue,
                     Reply::Events(events) => ("200 OK", "text/event-stream", events.iter().map(|event| format!("data: {event}\n\n")).collect()),
                     Reply::Http(status, body) => (status, "application/json", body.to_string()),
                     Reply::ContextLimit => ("400 Bad Request", "application/json",
