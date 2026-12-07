@@ -640,3 +640,53 @@ fn reopened_controllers_recover_the_winner_only_after_its_report_is_restored() {
     assert_eq!(retry.published().report().unwrap(), "accepted");
     assert_eq!(fs::read(retry.published().file()).unwrap(), b"first proof");
 }
+
+#[test]
+fn reopened_winners_must_fit_the_original_file_and_project_budgets() {
+    let f = Fixture::new();
+    fs::write(f.source.join("Solution.lean"), b"123").unwrap();
+    fs::write(f.source.join("Aux.lean"), b"ab").unwrap();
+    fs::write(f.source.join("Fixed.lean"), b"c").unwrap();
+    let options = Options {
+        max_file_bytes: 5,
+        max_source_bytes: 8,
+        additional_targets: [RelPath::new("Aux.lean").unwrap()].into(),
+        ..Options::default()
+    };
+    let pool = Pool::create(&f.source, &f.store, options.clone(), Arc::new(Accept)).unwrap();
+    let publisher = task(&pool);
+    let result = publisher.publish(verified(&publisher, b"12345")).unwrap();
+    let first = result.published();
+    let auxiliary = first.root().join("Aux.lean");
+    let reopened = Pool::open(pool.store(), options, Arc::new(Accept)).unwrap();
+    let reader = task(&reopened);
+    assert_eq!(reader.winner().unwrap().unwrap().file(), first.file());
+
+    for (primary, aux) in [
+        ("123456", ""),
+        ("", "abcdef"),
+        ("12345", "abcd"),
+        ("12345", "abc"),
+    ] {
+        fs::write(first.file(), primary).unwrap();
+        fs::write(&auxiliary, aux).unwrap();
+        assert!(
+            matches!(reader.winner(), Err(Error::CorruptStore(path)) if path == first.dir),
+            "restored primary {primary:?}, auxiliary {aux:?}"
+        );
+        assert!(
+            matches!(reader.publish(verified(&reader, b"next")), Err(Error::CorruptStore(path)) if path == first.dir)
+        );
+        assert_eq!(fs::read(first.file()).unwrap(), primary.as_bytes());
+    }
+
+    fs::write(first.file(), b"12345").unwrap();
+    fs::remove_file(&auxiliary).unwrap();
+    fs::create_dir(&auxiliary).unwrap();
+    assert!(matches!(reader.winner(), Err(Error::CorruptStore(path)) if path == first.dir));
+    fs::remove_dir(&auxiliary).unwrap();
+    fs::write(auxiliary, b"ab").unwrap();
+    let retry = reader.publish(verified(&reader, b"next")).unwrap();
+    assert!(matches!(retry, PublishOutcome::AlreadyWon(_)));
+    assert_eq!(fs::read(retry.published().file()).unwrap(), b"12345");
+}

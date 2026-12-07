@@ -226,6 +226,16 @@ fn independently_checks_each_named_theorem_against_the_unedited_project() {
     fs::rename(&file, &saved).unwrap();
     assert!(matches!(task.winner(), Err(Error::CorruptStore(_))));
     fs::rename(saved, file).unwrap();
+    let proof_path = winner.root().join(helper.as_path());
+    let original_proof = fs::read(&proof_path).unwrap();
+    fs::OpenOptions::new()
+        .write(true)
+        .open(&proof_path)
+        .unwrap()
+        .set_len(task.limits().max_file_bytes + 1)
+        .unwrap();
+    assert!(matches!(task.winner(), Err(Error::CorruptStore(_))));
+    fs::write(proof_path, original_proof).unwrap();
     let recovered = task.winner().unwrap().unwrap();
     assert_eq!(
         fs::read_to_string(recovered.root().join(support)).unwrap(),
