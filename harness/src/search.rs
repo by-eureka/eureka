@@ -138,12 +138,15 @@ impl AttemptResult {
         report
     }
 
+    fn save_receipt(&self, report: &Value) -> Result<()> {
+        let path = self.artifacts.join("result.json");
+        artifact(&path, &serde_json::to_vec_pretty(report)?)
+            .with_context(|| format!("write {}", path.display()))
+    }
+
     fn record_end(&self, trace: &Trace) -> Result<()> {
         let report = self.report();
-        artifact(
-            &self.artifacts.join("result.json"),
-            &serde_json::to_vec_pretty(&report)?,
-        )?;
+        self.save_receipt(&report)?;
         trace.event(&self.id, "attempt_end", report);
         trace.check()
     }
@@ -517,10 +520,7 @@ impl Harness {
             // Persist progress before any verifier process can fail.
             let mut pending = result.report();
             pending["status"] = json!(if verify_lead { "verifying" } else { "captured" });
-            artifact(
-                &result.artifacts.join("result.json"),
-                &serde_json::to_vec_pretty(&pending)?,
-            )?;
+            result.save_receipt(&pending)?;
             result.verdict = match (outcome.error, frozen) {
                 // Something broke (model, cleanup, capture). That says nothing
                 // about the proof, so it's Failed rather than Rejected.
@@ -554,6 +554,10 @@ impl Harness {
     pub async fn publish(self: &Arc<Self>, verified: Verified) -> Result<Published> {
         let task = self.task.clone();
         let outcome = tokio::task::spawn_blocking(move || task.publish(verified)).await?;
+        self.record_publication(outcome)
+    }
+
+    fn record_publication(&self, outcome: Result<PublishOutcome, Error>) -> Result<Published> {
         let published = match outcome {
             Ok(PublishOutcome::Committed(p)) | Ok(PublishOutcome::AlreadyWon(p)) => p,
             Err(Error::CommitUncertain { published, source }) => {
@@ -643,6 +647,11 @@ impl Harness {
                 .await
                 .map(|_| ())
         };
+        self.trace.event(
+            "harness",
+            "run_end",
+            json!({"usage": self.usage.lock().unwrap().clone()}),
+        );
         if let Err(prune_error) = pruned {
             return match error {
                 Some(error) => {
@@ -651,11 +660,6 @@ impl Harness {
                 None => Err(prune_error),
             };
         }
-        self.trace.event(
-            "harness",
-            "run_end",
-            json!({"usage": self.usage.lock().unwrap().clone()}),
-        );
         if let Some(error) = error {
             return Err(error);
         }
@@ -667,25 +671,38 @@ impl Harness {
 /// Retry only operational verifier failures, once, using the identical saved bytes
 /// in another fresh trusted tree. Both reports survive regardless of the verdict.
 pub async fn verify_candidate(frozen: Frozen, dir: &Path) -> Result<Verified, Error> {
+    let path = dir.join("verification.txt");
     let mut reports = String::new();
-    for round in 1..=2 {
-        // `verify` consumes `frozen`, so keep the bytes for a retry.
-        let frozen = frozen.clone();
-        let result = tokio::task::spawn_blocking(move || frozen.verify())
-            .await
-            .unwrap_or_else(|e| Err(Error::VerifierFailed(std::io::Error::other(e))));
-        let report = match &result {
-            Ok(v) => v.report().to_owned(),
-            Err(e) => e.to_string(),
-        };
-        reports.push_str(&format!("Verification {round}\n{report}\n"));
-        artifact(&dir.join("verification.txt"), reports.as_bytes())
-            .map_err(|e| Error::VerifierFailed(std::io::Error::other(e.to_string())))?;
-        if round == 2 || !matches!(result, Err(Error::VerifierFailed(_))) {
-            return result;
-        }
+    let result = verify_and_record(frozen.clone(), &path, &mut reports, 1).await?;
+    if matches!(result, Err(Error::VerifierFailed(_))) {
+        verify_and_record(frozen, &path, &mut reports, 2).await?
+    } else {
+        result
     }
-    unreachable!()
+}
+
+// Keep report I/O errors separate from verifier failures that can be retried.
+async fn verify_and_record(
+    frozen: Frozen,
+    path: &Path,
+    reports: &mut String,
+    round: usize,
+) -> Result<Result<Verified, Error>, Error> {
+    let result = tokio::task::spawn_blocking(move || frozen.verify())
+        .await
+        .unwrap_or_else(|e| Err(Error::VerifierFailed(std::io::Error::other(e))));
+    let report = match &result {
+        Ok(v) => v.report().to_owned(),
+        Err(e) => e.to_string(),
+    };
+    reports.push_str(&format!("Verification {round}\n{report}\n"));
+    artifact(path, reports.as_bytes()).map_err(|error| {
+        Error::VerifierFailed(std::io::Error::other(format!(
+            "write {}: {error:#}\n{reports}",
+            path.display()
+        )))
+    })?;
+    Ok(result)
 }
 
 struct Subagents {
