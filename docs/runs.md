@@ -59,6 +59,8 @@ scripts/reverify.sh examples/core "$candidate" runs/recheck
 
 Read `verification.txt` beside the saved candidate to see each verification round. If the verifier fails to run, the harness makes one more attempt with the same saved files in a fresh workspace. A rejected proof stops immediately. The result is `verified` only when the comparator accepts the proof.
 
+If a controller reports `invalid result store` after you restore a published result, check the proof modules and their project dependencies against the backup. Each proof module must fit the original per-file limit, and the modules plus the original dependencies must fit the source byte limit. Restore the original files before retrying.
+
 Reverification runs independently of the model. Look for `VERIFIED` and the publication path. For a runnable example with a known-good candidate, see the [quick start](../README.md#quick-start).
 
 ## Inspect saved requests and scores

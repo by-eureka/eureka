@@ -681,8 +681,8 @@ impl Task {
     }
 
     /// Lookup is safe during publication. An incomplete restored result returns
-    /// CorruptStore. Restore the proof files and their original project dependencies
-    /// before retrying publication.
+    /// CorruptStore. The restored proof files and their original project dependencies
+    /// must fit the pool's file and source byte limits before publication can resume.
     pub fn winner(&self) -> Result<Option<Published>, Error> {
         let dir = self.result_dir.join("winner");
         match fs::symlink_metadata(&dir) {
@@ -723,11 +723,15 @@ impl Task {
         published.agent()?;
         published.report()?;
         let project = published.root();
+        let limits = self.limits();
+        let mut remaining = limits.max_source_bytes;
         for target in self.targets() {
             let (parent, name) = parent_beneath(&project, target)?;
-            if !parent.symlink_metadata(name)?.is_file() {
+            let metadata = parent.symlink_metadata(name)?;
+            if !metadata.is_file() || metadata.len() > remaining.min(limits.max_file_bytes) {
                 return Err(Error::CorruptStore(dir.clone()));
             }
+            remaining -= metadata.len();
         }
         // The proof modules were edited by the agent. The rest of the published
         // project must still match the pool's baseline, including empty directories.
@@ -740,6 +744,9 @@ impl Task {
             let matches = match baseline {
                 Entry::Directory => metadata.is_dir(),
                 Entry::File { bytes, executable } => {
+                    remaining = remaining
+                        .checked_sub(bytes.len() as u64)
+                        .ok_or_else(|| Error::CorruptStore(dir.clone()))?;
                     metadata.is_file()
                         && metadata.permissions().mode() & 0o111 == *executable
                         && read_regular(&parent, &name, bytes.len() as u64)?.as_slice()
