@@ -300,6 +300,29 @@ class Lifecycle(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.records()[0]['status'], 'reported')
 
+    def test_shell_returns_unicode_diagnostics_on_both_streams_before_submission(self):
+        padding = ' ' * (16 * 1024 - 1)
+        stdout, stderr = padding + '⊢ True', padding + '∀ n : Nat'
+        script = """python3 -c 'import sys
+sys.stdout.buffer.write(b" " * 16383 + "⊢ True".encode())
+sys.stderr.buffer.write(b" " * 16383 + "∀ n : Nat".encode())
+sys.exit(7)'"""
+        received = []
+
+        def respond(body):
+            outputs = [i['output'] for i in body['input'] if i.get('call_id') == 'call-shell'
+                       and i['type'] == 'function_call_output']
+            if not outputs:
+                return [call('shell', {'command': script})]
+            received.extend(outputs)
+            return [call('write_file', {'path': 'Proofs/Solution.lean', 'content': PROOF}), call('submit', {})]
+
+        self.server.respond = respond
+        result = self.run_harness('--workflow', 'autoprove')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(received, [f'{stdout}\n--- stderr ---\n{stderr}\n--- exit status: 7 ---'])
+        self.assertEqual(self.records()[0]['status'], 'verified')
+
     def test_formalization_across_an_import(self):
         template = self.dir/'template'
         shutil.copytree(ROOT/'examples/core', template, ignore=shutil.ignore_patterns('.lake', '.beam'))
