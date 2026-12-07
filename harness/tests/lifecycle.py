@@ -711,6 +711,13 @@ sys.exit(7)'"""
 set -eu
 for arg do
     if [ "$arg" = "--challenge-from-export" ]; then
+        if [ -n "${BLOCKED_RECEIPT_STORE:-}" ]; then
+            for report in "$BLOCKED_RECEIPT_STORE"/pool-*/attempts/reverification; do
+                if [ -d "$report" ]; then
+                    printf '%s\\n' 'existing receipt writer' > "$report/result.tmp"
+                fi
+            done
+        fi
         echo attempt >> "$VERIFY_CALLS"
         if [ "$(wc -l < "$VERIFY_CALLS")" -le "$UNAVAILABLE_ROUNDS" ]; then
             echo "verifier service unavailable in fixture" >&2
@@ -722,6 +729,17 @@ done
 exec "$REAL_SYSTEMD_RUN" "$@"
 ''')
         unit.chmod(0o700)
+
+        def verify(store, source, *, outages=0, block_receipt=False):
+            store.mkdir()
+            calls = store / 'calls'
+            env = {'PATH': str(shim) + os.pathsep + os.environ['PATH'], 'VERIFY_CALLS': str(calls),
+                   'UNAVAILABLE_ROUNDS': str(outages), 'REAL_SYSTEMD_RUN': shutil.which('systemd-run'),
+                   'BLOCKED_RECEIPT_STORE': str(store) if block_receipt else None}
+            self.args[self.args.index('--store') + 1] = str(store)
+            result = self.run_harness('--verify-only', str(source), env_overrides=env)
+            return result, calls.read_text().splitlines()
+
         for case, source, outages, verdict, attempts in [
                 ('valid', saved, 0, 'verified', 1),
                 ('unproved', rejected, 0, 'rejected', 1),
@@ -730,17 +748,12 @@ exec "$REAL_SYSTEMD_RUN" "$@"
                 ('unavailable', saved, 2, 'failed', 2)]:
             with self.subTest(case=case):
                 store = self.dir / ('verify-' + case)
-                store.mkdir()
-                calls = store / 'calls'
-                env = {'PATH': str(shim) + os.pathsep + os.environ['PATH'], 'VERIFY_CALLS': str(calls),
-                       'UNAVAILABLE_ROUNDS': str(outages), 'REAL_SYSTEMD_RUN': shutil.which('systemd-run')}
-                self.args[self.args.index('--store') + 1] = str(store)
-                result = self.run_harness('--verify-only', str(source), env_overrides=env)
+                result, calls = verify(store, source, outages=outages)
                 self.assertEqual(result.returncode == 0, verdict == 'verified', result.stderr)
                 row, = self.records(store)
                 validator.validate(row)
                 self.assertEqual(row['status'], verdict, row['detail'])
-                self.assertEqual(calls.read_text().splitlines(), ['attempt'] * attempts)
+                self.assertEqual(calls, ['attempt'] * attempts)
                 report = (Path(row['candidate']).parent / 'verification.txt').read_text()
                 self.assertEqual(re.findall(r'^Verification (\d+)$', report, re.MULTILINE),
                                  [str(index + 1) for index in range(attempts)])
@@ -753,6 +766,24 @@ exec "$REAL_SYSTEMD_RUN" "$@"
                 for project in [candidate, *winners]:
                     for name in (primary, helper):
                         self.assertEqual((project / name).read_bytes(), (source / name).read_bytes())
+
+        for case, source, diagnostic in [('verified', saved, 'successful verification'),
+                                         ('rejected', rejected, 'verification rejected')]:
+            with self.subTest(blocked_receipt=case):
+                store = self.dir / ('verify-blocked-receipt-' + case)
+                result, calls = verify(store, source, block_receipt=True)
+                artifact_dir, = store.glob('pool-*/attempts/reverification')
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertIn(str(artifact_dir / 'result.json'), result.stderr)
+                self.assertIn(diagnostic, result.stderr)
+                self.assertIn('File exists', result.stderr)
+                self.assertEqual(calls, ['attempt'])
+                self.assertEqual((artifact_dir / 'result.tmp').read_text().strip(), 'existing receipt writer')
+                self.assertTrue((artifact_dir / 'verification.txt').is_file())
+                self.assertEqual(self.records(store), [])
+                self.assertEqual(list(store.glob('pool-*/results/**/winner')), [])
+                for name in (primary, helper):
+                    self.assertEqual((artifact_dir / 'candidate' / name).read_bytes(), (source / name).read_bytes())
 
         partial = self.dir / 'partial'
         shutil.copytree(saved, partial)
