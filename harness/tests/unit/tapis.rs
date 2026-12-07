@@ -38,6 +38,7 @@ read)
     exec cat "$state/$1"
     ;;
 delete)
+    echo delete >> "$state/delete-calls"
     if test -e "$state/busy"; then echo 'still running' >&2; exit 1; fi
     test ! -e "$state/deleted"
     touch "$state/deleted"
@@ -122,6 +123,47 @@ async fn create_exec_and_transfer_use_the_backend_protocol() {
     );
     pod.close().await.unwrap();
     assert!(backend.state("lead").join("deleted").is_file());
+}
+
+#[tokio::test]
+async fn concurrent_sandbox_cleanup_shares_success_and_retries_failure() {
+    use crate::sandbox::{Sandbox, SandboxSpec};
+    let backend = Backend::new();
+    let root = backend.temp.path();
+    fs::write(root.join("startup-reply"), "pod-one\n").unwrap();
+    let sandbox = Sandbox::create(
+        &SandboxSpec {
+            tapis: Some(backend.spec.clone()),
+            image: "fixture".into(),
+            network: "none".into(),
+            packages: root.into(),
+            run_id: "unit".into(),
+            memory_mib: 128,
+            cpus: 1.0,
+            pids: 16,
+            env: vec![],
+        },
+        "lead",
+        root,
+    )
+    .await
+    .unwrap();
+    let state = backend.state("lead");
+    fs::write(state.join("busy"), "").unwrap();
+    let err = sandbox.close().await.unwrap_err();
+    assert!(err.to_string().contains("still running"), "{err:#}");
+    fs::remove_file(state.join("busy")).unwrap();
+
+    let (owner, other) = tokio::join!(sandbox.close(), sandbox.close());
+    owner.unwrap();
+    other.unwrap();
+    sandbox.close().await.unwrap();
+    assert!(state.join("deleted").is_file());
+    assert_eq!(
+        fs::read_to_string(state.join("delete-calls")).unwrap(),
+        "delete\ndelete\n",
+        "one failed delete and one successful retry",
+    );
 }
 
 #[tokio::test]

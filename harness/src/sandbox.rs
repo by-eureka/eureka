@@ -11,10 +11,11 @@ use anyhow::{Context, Result, bail};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncReadExt};
 use tokio::process::Command;
+use tokio::sync::OnceCell;
 
 /// Path of the attempt root as seen from inside the container.
 pub const WORK: &str = "/work";
@@ -43,7 +44,7 @@ pub struct Sandbox {
     name: String,
     pod: Option<crate::tapis::TapisPod>,
     env: Vec<(String, String)>,
-    closed: AtomicBool,
+    closed: OnceCell<()>,
 }
 
 impl Sandbox {
@@ -57,7 +58,7 @@ impl Sandbox {
                 name,
                 pod: Some(pod),
                 env: vec![],
-                closed: AtomicBool::new(false),
+                closed: OnceCell::new(),
             });
         }
         let root = std::fs::canonicalize(root)?;
@@ -96,7 +97,7 @@ impl Sandbox {
             name,
             pod: None,
             env: spec.env.clone(),
-            closed: AtomicBool::new(false),
+            closed: OnceCell::new(),
         };
         if let Err(error) = started {
             let _ = sandbox.close().await;
@@ -212,19 +213,18 @@ impl Sandbox {
 
     /// Stop and delete this attempt's sandbox.
     pub async fn close(&self) -> Result<()> {
-        if self.closed.load(Ordering::SeqCst) {
-            return Ok(());
-        }
-        if let Some(pod) = &self.pod {
-            pod.close().await?;
-            self.closed.store(true, Ordering::SeqCst);
-            return Ok(());
-        }
-        let mut cmd = Command::new("docker");
-        cmd.args(["rm", "-f", &self.name]);
-        run(cmd).await.context("docker rm")?;
-        self.closed.store(true, Ordering::SeqCst);
-        Ok(())
+        self.closed
+            .get_or_try_init(|| async {
+                if let Some(pod) = &self.pod {
+                    return pod.close().await;
+                }
+                let mut cmd = Command::new("docker");
+                cmd.args(["rm", "-f", &self.name]);
+                run(cmd).await.context("docker rm")?;
+                Ok(())
+            })
+            .await
+            .copied()
     }
 }
 
@@ -331,7 +331,7 @@ mod tests {
             name: "proof-attempt".into(),
             pod: None,
             env: crate::runtime::env(),
-            closed: AtomicBool::new(false),
+            closed: OnceCell::new(),
         };
         let cmd = crate::runtime::mcp(&sandbox);
         let cmd = cmd.as_std();
