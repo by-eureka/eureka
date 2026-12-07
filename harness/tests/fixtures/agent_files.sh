@@ -4,6 +4,7 @@ set -eu
 state=$2
 case "$1" in
     create) mkdir -p "$state"; printf '%s\n' "$3" > "$state/root"; echo test-pod ;;
+    delete) rm -f -- "$state/root" ;;
     read) cat -- "$(cat "$state/root")/$3" ;;
     write)
         # A lost acknowledgement can follow a successful write. Script the failed

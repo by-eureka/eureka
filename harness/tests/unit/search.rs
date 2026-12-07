@@ -416,6 +416,59 @@ async fn golf_verification_at_the_limit_counts_all_files_and_keeps_the_submissio
 }
 
 #[tokio::test]
+async fn a_shorter_candidate_is_saved_without_verification_if_cancelled_during_capture() {
+    let mut run = Run::new(
+        Workflow::Golf,
+        vec![Reply::Items(vec![write("Main.lean", SHORT)])],
+    )
+    .await;
+    Arc::get_mut(&mut run.h).unwrap().agent.max_turns = 1;
+    run.flag("pause-capture");
+    let cancel = async {
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while !run.h.artifacts.join("capture-started").is_file() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        run.h.stop.cancel();
+        run.flag("resume-capture");
+    };
+    let (attempt, ()) = tokio::join!(run.attempt("golf", Role::Lead, None), cancel);
+    let receipt = run.saved(&attempt.id);
+    assert_eq!(receipt["status"], "not_submitted");
+    assert_eq!(receipt["termination"], "turn_limit");
+    assert_eq!(attempt.target_text.as_deref(), Some(SHORT));
+    assert!(run.verifier.checked.lock().unwrap().is_empty());
+    assert!(attempt.artifacts.join("tapis/deleted").is_file());
+    run.model.finish().await;
+}
+
+#[tokio::test]
+async fn golf_capture_failure_prevents_automatic_verification() {
+    let mut run = Run::new(
+        Workflow::Golf,
+        vec![Reply::Items(vec![write("Main.lean", SHORT)])],
+    )
+    .await;
+    Arc::get_mut(&mut run.h).unwrap().agent.max_turns = 1;
+    run.flag("fail-capture");
+    let attempt = run.attempt("golf", Role::Lead, None).await;
+    let receipt = run.saved(&attempt.id);
+    assert_eq!(receipt["termination"], "turn_limit");
+    assert_eq!(receipt["status"], "failed");
+    assert!(
+        receipt["detail"]
+            .as_str()
+            .unwrap()
+            .contains("cannot collect Helper.lean")
+    );
+    assert!(run.verifier.checked.lock().unwrap().is_empty());
+    run.model.finish().await;
+}
+
+#[tokio::test]
 async fn unreadable_lean_text_leaves_a_failed_attempt_record_and_the_original_candidate_bytes() {
     for (role, path) in [
         (Role::Lead, "Main.lean"),
@@ -584,6 +637,45 @@ async fn a_failed_seed_check_and_invalid_spawn_requests_do_not_allocate_children
 }
 
 #[tokio::test]
+async fn malformed_and_unready_seed_sync_results_leave_the_helper_queue_empty() {
+    for (flag, detail) in [
+        ("invalid-sync", "invalid sync response"),
+        ("unready-seed", "repair the seed"),
+    ] {
+        let run = Run::new(
+            Workflow::Autoprove,
+            vec![
+                Reply::Items(vec![call(
+                    "spawn_subagents",
+                    "check",
+                    json!({"tasks":[{"label":"helper","instructions":"inspect the project"}]}),
+                )]),
+                Reply::Items(vec![message("will continue alone")]),
+            ],
+        )
+        .await;
+        run.flag(flag);
+        run.attempt("lead", Role::Lead, None).await;
+        assert!(
+            !run.events()
+                .iter()
+                .any(|event| event["event"] == "child_spawn")
+        );
+        let requests = run.model.finish().await;
+        let output = requests[1]["input"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find_map(|item| item.get("output").and_then(Value::as_str))
+            .unwrap();
+        assert!(
+            output.starts_with("ERROR:") && output.contains(detail),
+            "{output}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn seed_paths_outside_the_declared_targets_stop_the_run_before_any_pod_or_model_request() {
     let run = Run::new(Workflow::Prove, vec![]).await;
     let seed = [(RelPath::new("Other.lean").unwrap(), "out of scope".into())].into();
@@ -657,6 +749,100 @@ async fn collected_child_errors_reach_the_lead_and_shutdown_drains_remaining_wor
 }
 
 #[tokio::test]
+async fn a_wait_delivers_all_already_finished_children_once() {
+    let mut run = Run::new(
+        Workflow::Prove,
+        vec![Reply::Items(vec![call(
+            "finish",
+            "done",
+            json!({"note":"single file ready"}),
+        )])],
+    )
+    .await;
+    let pool = Pool::create(
+        &run.dir.path().join("source"),
+        run.dir.path(),
+        Options::default(),
+        run.verifier.clone(),
+    )
+    .unwrap();
+    Arc::get_mut(&mut run.h).unwrap().task = pool.task(RelPath::new("Main.lean").unwrap()).unwrap();
+    let child = run.attempt("helper", Role::Subagent, None).await;
+    let mut running = JoinSet::new();
+    let ready = [
+        running.spawn(async { Ok(child) }),
+        running.spawn(async { Err(anyhow!("another helper failed to start")) }),
+    ];
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while !ready.iter().all(tokio::task::AbortHandle::is_finished) {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    let children = Arc::new(tokio::sync::Mutex::new(Children {
+        running,
+        stop: CancellationToken::new(),
+    }));
+    let tool = Subagents {
+        harness: Arc::downgrade(&run.h),
+        children,
+        wait: true,
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = crate::tool_fixture::context(dir.path()).await;
+    let data: Value = serde_json::from_str(&tool.call(json!({}), &ctx).await.unwrap()).unwrap();
+    let completed = data["completed"].as_array().unwrap();
+    assert_eq!(data["remaining"], 0);
+    assert_eq!(completed.len(), 2);
+    let finished = completed
+        .iter()
+        .find(|result| result["status"] == "finished")
+        .unwrap();
+    assert_eq!(finished["note"], "single file ready");
+    assert_eq!(finished["target_text"], MAIN);
+    assert!(finished.get("files").is_none());
+    let failed = completed
+        .iter()
+        .find(|result| result["status"] == "failed")
+        .unwrap();
+    assert_eq!(failed["detail"], "another helper failed to start");
+    assert_eq!(
+        serde_json::from_str::<Value>(&tool.call(json!({}), &ctx).await.unwrap()).unwrap(),
+        json!({"completed":[],"remaining":0}),
+    );
+    ctx.sandbox.close().await.unwrap();
+    run.model.finish().await;
+}
+
+#[tokio::test]
+async fn a_retained_spawn_tool_returns_an_error_after_its_harness_exits() {
+    let run = Run::new(Workflow::Prove, vec![]).await;
+    let tool = Subagents {
+        harness: Arc::downgrade(&run.h),
+        children: Arc::new(tokio::sync::Mutex::new(Children {
+            running: JoinSet::new(),
+            stop: CancellationToken::new(),
+        })),
+        wait: false,
+    };
+    run.model.finish().await;
+    drop(run.h);
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = crate::tool_fixture::context(dir.path()).await;
+    let error = tool
+        .call(
+            json!({"tasks":[{"label":"helper","instructions":"inspect"}]}),
+            &ctx,
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(error.to_string(), "harness is gone");
+    assert!(tool.children.lock().await.running.is_empty());
+    ctx.sandbox.close().await.unwrap();
+}
+
+#[tokio::test]
 async fn lead_receipt_keeps_the_model_error_when_cleanup_or_capture_also_fails() {
     for stage in ["child cleanup", "capture"] {
         let mut replies = Vec::new();
@@ -719,6 +905,141 @@ async fn foreign_verified_work_cannot_stop_another_campaign() {
     assert!(two.h.task.winner().unwrap().is_none());
     one.model.finish().await;
     two.model.finish().await;
+}
+
+#[tokio::test]
+async fn failed_pruning_still_emits_run_usage_and_preserves_the_attempt_receipt() {
+    let run = Run::new(Workflow::Prove, vec![Reply::Items(vec![submit()])]).await;
+    run.flag("fail-delete");
+    let error = run.h.independent(1, "lead", None).await.unwrap_err();
+    assert!(error.to_string().contains("pod remains in service"));
+    let receipt = run.saved("attempt-000001");
+    assert_eq!(receipt["status"], "verified");
+    let winner = run.h.task.winner().unwrap().unwrap();
+    assert_eq!(fs::read_to_string(winner.file()).unwrap(), MAIN);
+    let events = run.events();
+    assert!(
+        events
+            .iter()
+            .any(|event| event["event"] == "pod_cleanup_deferred")
+    );
+    let endings: Vec<_> = events
+        .iter()
+        .filter(|event| event["event"] == "run_end")
+        .collect();
+    assert_eq!(endings.len(), 1);
+    assert_eq!(endings[0]["usage"], receipt["usage"]);
+    run.model.finish().await;
+}
+
+#[tokio::test]
+async fn publication_error_stops_the_campaign_without_replacing_the_winner() {
+    let run = Run::new(
+        Workflow::Prove,
+        vec![Reply::Items(vec![write("Main.lean", SHORT), submit()])],
+    )
+    .await;
+    let original = run
+        .h
+        .task
+        .attempt("original")
+        .unwrap()
+        .freeze()
+        .unwrap()
+        .verify()
+        .unwrap();
+    let winner = run.h.task.publish(original).unwrap();
+    let root = winner.published().root();
+    let lock = root.ancestors().nth(2).unwrap().join("lock");
+    // Simulate an unusable result store while leaving its already published project readable.
+    fs::remove_file(&lock).unwrap();
+    fs::create_dir(&lock).unwrap();
+
+    let error = run.h.independent(1, "lead", None).await.unwrap_err();
+    assert!(matches!(error.downcast_ref::<Error>(), Some(Error::Io(_))));
+    assert!(run.h.stop.is_cancelled());
+    let receipt = run.saved("attempt-000001");
+    assert_eq!(receipt["status"], "verified");
+    assert_eq!(
+        fs::read_to_string(Path::new(receipt["candidate"].as_str().unwrap()).join("Main.lean"))
+            .unwrap(),
+        SHORT
+    );
+    let published = run.h.task.winner().unwrap().unwrap();
+    assert_eq!(published.agent().unwrap(), "original");
+    assert_eq!(fs::read_to_string(published.file()).unwrap(), MAIN);
+    run.model.finish().await;
+}
+
+#[tokio::test]
+async fn a_visible_winner_with_uncertain_durability_is_returned_and_traced() {
+    let run = Run::new(Workflow::Prove, vec![]).await;
+    let verified = run
+        .h
+        .task
+        .attempt("original")
+        .unwrap()
+        .freeze()
+        .unwrap()
+        .verify()
+        .unwrap();
+    let published = run.h.task.publish(verified).unwrap().published().clone();
+    let winner = run
+        .h
+        .record_publication(Err(Error::CommitUncertain {
+            published,
+            source: std::io::Error::other("directory sync failed"),
+        }))
+        .unwrap();
+    assert_eq!(run.h.task.winner().unwrap().unwrap().root(), winner.root());
+    assert_eq!(fs::read_to_string(winner.file()).unwrap(), MAIN);
+    assert!(run.h.stop.is_cancelled());
+    let events = run.events();
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0]["event"], "commit_uncertain");
+    assert_eq!(events[0]["error"], "directory sync failed");
+    run.model.finish().await;
+}
+
+#[tokio::test]
+async fn a_failed_pending_receipt_stops_verification_and_preserves_candidate_bytes() {
+    let run = Run::new(Workflow::Prove, vec![Reply::Items(vec![submit()])]).await;
+    run.flag("fail-receipt");
+    let error = run.h.independent(1, "lead", None).await.unwrap_err();
+    let dir = run.h.artifacts.join("attempt-000001");
+    assert!(
+        error
+            .to_string()
+            .contains(&dir.join("result.json").display().to_string())
+    );
+    assert_eq!(
+        fs::read_to_string(dir.join("result.tmp")).unwrap(),
+        "existing receipt writer"
+    );
+    assert_eq!(
+        fs::read_to_string(dir.join("candidate/Main.lean")).unwrap(),
+        MAIN
+    );
+    assert!(dir.join("tapis/deleted").is_file());
+    assert!(run.verifier.checked.lock().unwrap().is_empty());
+    assert!(run.h.task.winner().unwrap().is_none());
+    run.model.finish().await;
+}
+
+#[tokio::test]
+async fn failed_terminal_receipt_does_not_replace_the_result_or_emit_a_second_end_event() {
+    let run = Run::new(Workflow::Prove, vec![Reply::Items(vec![submit()])]).await;
+    let result = run.attempt("lead", Role::Lead, None).await;
+    let receipt = run.saved("lead");
+    fs::write(
+        result.artifacts.join("result.tmp"),
+        "existing receipt writer",
+    )
+    .unwrap();
+    let error = result.record_end(&run.h.trace).unwrap_err();
+    assert!(error.to_string().contains("result.json"));
+    assert_eq!(run.saved("lead"), receipt);
+    run.model.finish().await;
 }
 
 #[tokio::test]

@@ -73,4 +73,6 @@ Reverification runs independently of the model. Look for `VERIFIED` and the publ
 
 When an attempt fails during multiple steps, check `detail` in the attempt's `result.json`. It keeps the lead's failure alongside errors from joining helpers or saving the candidate.
 
+If writing the verification report fails, the attempt diagnostic includes the report path and the verifier output. The final usage event in the trace still records completed work when sandbox cleanup fails.
+
 To rescore text with a compatible vLLM server, set `BASE_URL`, `MODEL` and the appropriate credentials, then run `python3 scripts/score-logprobs.py rendered.txt --output scores.json`. Supply the full rendered prompt and answer. `--continuation` appends a separate answer file and `--token-ids` accepts exact token IDs. The script adds no chat template. New scores depend on that input and model. See [the scoring script](../scripts/score-logprobs.py) for its options.
