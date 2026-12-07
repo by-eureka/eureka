@@ -67,6 +67,57 @@ async fn provider_terminal_events_match_the_wire_contract() {
 }
 
 #[tokio::test]
+async fn retried_stream_capture_matches_the_live_preview_contract() {
+    let mut model = Model::new(
+        vec![
+            Reply::Events(vec![
+                json!({"type": "response.reasoning_summary_text.delta", "delta": "Try induction."}),
+            ]),
+            Reply::Events(vec![
+                json!({"type": "response.output_text.delta", "delta": "Use "}),
+                json!({"type": "response.output_text.delta", "delta": "λ."}),
+                json!({"type": "response.completed"}),
+            ]),
+        ],
+        false,
+    )
+    .await;
+    model.client.config.max_attempts = 2;
+    let dir = tempfile::tempdir().unwrap();
+    let trace = Trace::open(&dir.path().join("trace.jsonl")).unwrap();
+    let path = dir.path().join("stream-0001.jsonl");
+    let capture = Trace::open(&path).unwrap();
+    model
+        .client
+        .complete(&json!({}), &trace, "lead", Some(&capture))
+        .await
+        .unwrap();
+    assert_eq!(model.finish().await, [json!({}), json!({})]);
+
+    let expected: Vec<Value> = include_str!("../../contracts/v1/retried-stream.jsonl")
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    let actual = trace_events(&path);
+    assert_eq!(actual.len(), expected.len());
+    for (mut row, mut known) in actual.into_iter().zip(expected) {
+        assert!(
+            row.as_object_mut()
+                .unwrap()
+                .remove("ts_ms")
+                .unwrap()
+                .is_number()
+        );
+        if known["event"] == "sse" {
+            for record in [&mut row, &mut known] {
+                record["data"] = serde_json::from_str(record["data"].as_str().unwrap()).unwrap();
+            }
+        }
+        assert_eq!(row, known);
+    }
+}
+
+#[tokio::test]
 async fn retry_discards_abandoned_calls_and_keeps_the_provider_diagnostic_in_the_trace() {
     let abandoned = call("submit", "abandoned", json!({}));
     let good = call("read_file", "received", json!({"path":"Main.lean"}));
