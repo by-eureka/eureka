@@ -4,6 +4,10 @@
 
 The provider test compares every entry with the CLI enum and the policies the controller uses. Consumers can qualify a specific harness revision by reading the contract from that checkout. Renaming or removing a supported workflow or changing what counts as verified requires coordinated consumer tests before release.
 
+## Restart from a saved run
+
+The controller writes `workflow.json` in the pool with the selected workflow, the task sent to the lead and the resolved project-relative primary proof path. Restart reuses this path unless the operator supplies `--target`. For older receipts without a target, the controller uses the first proof-manifest entry or `Proofs/Solution.lean`. [Run workflow settings schema](v1/run-workflow.schema.json)
+
 ## Interpret a controller exit
 
 Read the numeric status after the controller process closes. A completed run produced a verified proof or a finished report. An unfinished run may still have a saved candidate. A failed launch can return before creating any run files. Help and version print to stdout and exit successfully. [CLI exit codes](v1/cli-exit.json)

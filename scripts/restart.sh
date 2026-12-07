@@ -83,9 +83,11 @@ prompt = (
 )
 settings = pools[0] / "workflow.json"
 workflow = "autoprove"
+target = ""
 if settings.is_file():
     saved = json.loads(settings.read_text())
     workflow = saved["workflow"]
+    target = saved.get("target", "")
     # The pool already contains the negated challenge, ready for proving.
     if workflow == "disprove":
         workflow = "prove"
@@ -117,15 +119,22 @@ else:
 for name, value in {"template": str(template), "seed": str(candidate),
                     "run": str(new), "prompt": prompt, "workflow": workflow}.items():
     (scratch / name).write_text(value)
+(scratch / "target").write_text(target + "\0")
 (scratch / "restart.json").write_text(json.dumps(metadata, indent=2) + "\n")
 PY
 
 # run.sh supplies --dont-give-up and the usual model, runtime and retrieval settings.
 run=$(cat "$scratch/run")
 selection=(--workflow "$(cat "$scratch/workflow")")
+target=()
+IFS= read -r -d '' saved_target < "$scratch/target"
+if [[ -n "$saved_target" ]]; then
+    target=(--target="$saved_target")
+fi
 for arg in "$@"; do
     if [[ $arg == --workflow || $arg == --workflow=* ]]; then selection=(); fi
+    if [[ $arg == --target || $arg == --target=* ]]; then target=(); fi
 done
 "$ROOT/scripts/run.sh" "$(cat "$scratch/template")" "$run" \
-    "${selection[@]}" --seed "$(cat "$scratch/seed")" --prompt "$(cat "$scratch/prompt")" "$@"
+    "${selection[@]}" "${target[@]}" --seed "$(cat "$scratch/seed")" --prompt "$(cat "$scratch/prompt")" "$@"
 cp "$scratch/restart.json" "$run/restart.json"
