@@ -160,6 +160,7 @@ mod tests {
 
     #[test]
     fn render_prefers_structured_and_marks_errors() {
+        assert_eq!(render(&json!({"structuredContent": null})).unwrap(), "");
         let ok = json!({"content": [{"type": "text", "text": "{\"ok\":true}"}]});
         assert_eq!(render(&ok).unwrap(), "{\"ok\":true}");
         let structured =

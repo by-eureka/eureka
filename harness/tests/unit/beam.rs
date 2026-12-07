@@ -2,6 +2,14 @@ use super::*;
 use std::fs;
 use tempfile::tempdir;
 
+fn peer(root: &Path) -> tokio::process::Command {
+    let mut command = host_server(Path::new("python3"));
+    command
+        .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/agent_mcp.py"))
+        .arg(root);
+    command
+}
+
 #[tokio::test]
 async fn paginated_beam_and_extra_catalogs_preserve_their_workspace_contracts() {
     let dir = tempdir().unwrap();
@@ -33,11 +41,8 @@ async fn paginated_beam_and_extra_catalogs_preserve_their_workspace_contracts() 
     )
     .unwrap();
     let peer = || {
-        let mut command = tokio::process::Command::new("python3");
-        command
-            .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/agent_mcp.py"))
-            .arg(dir.path())
-            .arg(&catalog_file);
+        let mut command = peer(dir.path());
+        command.arg(&catalog_file);
         command
     };
     let caller_workspace = json!({"root": "catalog"});
@@ -82,6 +87,65 @@ async fn paginated_beam_and_extra_catalogs_preserve_their_workspace_contracts() 
             sent["arguments"],
             json!({"workspace": effective, "query": "Nat.add_zero"})
         );
+    }
+}
+
+#[tokio::test]
+async fn stdio_mcp_preserves_request_errors_tool_errors_and_lean_diagnostics() {
+    let dir = tempdir().unwrap();
+    let diagnostics = json!({
+        "success": false,
+        "messages": [{"severity": "error", "text": "unknown constant"}],
+    });
+    fs::write(
+        dir.path().join("replies.json"),
+        json!([
+            {"name":"lean_check", "match":{"text":"diagnostics"}, "reply":{
+                "structuredContent": diagnostics,
+                "content": [{"type":"text", "text":"different fallback"}],
+            }},
+            {"name":"lean_check", "match":{"text":"unavailable"}, "error":{
+                "code": -32603, "message":"Lean process unavailable",
+            }},
+            {"name":"lean_check", "match":{"text":"closed"}, "reply":{
+                "isError": true,
+                "content": [{"type":"text", "text":"workspace closed"}],
+            }},
+            {"name":"lean_check", "match":{"text":"mixed"}, "reply":{"content":[
+                {"type":"text", "text":"first"},
+                {"type":"image", "data":"AA==", "mimeType":"image/png"},
+                {"type":"text", "text":"second"},
+            ]}},
+        ])
+        .to_string(),
+    )
+    .unwrap();
+    let beam = Beam::spawn(peer(dir.path()), dir.path()).await.unwrap();
+    let output = beam
+        .call("lean_check", &json!({"text":"diagnostics"}))
+        .await
+        .unwrap();
+    assert_eq!(serde_json::from_str::<Value>(&output).unwrap(), diagnostics);
+    assert_eq!(
+        beam.call("lean_check", &json!({"text":"mixed"}))
+            .await
+            .unwrap(),
+        "firstsecond"
+    );
+    for (text, operation, detail) in [
+        (
+            "unavailable",
+            "MCP call lean_check",
+            "Lean process unavailable",
+        ),
+        ("closed", "MCP tool lean_check", "workspace closed"),
+    ] {
+        let error = beam
+            .call("lean_check", &json!({"text":text}))
+            .await
+            .unwrap_err();
+        assert_eq!(error.to_string(), operation);
+        assert!(format!("{error:#}").contains(detail), "{error:#}");
     }
 }
 
