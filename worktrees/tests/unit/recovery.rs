@@ -690,3 +690,127 @@ fn reopened_winners_must_fit_the_original_file_and_project_budgets() {
     assert!(matches!(retry, PublishOutcome::AlreadyWon(_)));
     assert_eq!(fs::read(retry.published().file()).unwrap(), b"12345");
 }
+
+#[test]
+fn additional_modules_must_be_files_in_the_captured_template() {
+    let f = Fixture::new();
+    fs::create_dir(f.source.join("Proofs")).unwrap();
+    let helper = RelPath::new("Proofs/Helper.lean").unwrap();
+    let options = Options {
+        additional_targets: [helper.clone()].into(),
+        ..Options::default()
+    };
+    for create_directory in [false, true] {
+        if create_directory {
+            fs::create_dir(f.source.join(helper.as_path())).unwrap();
+        }
+        let pool = Pool::create(&f.source, &f.store, options.clone(), Arc::new(Accept)).unwrap();
+        let Err(Error::InvalidConfiguration(reason)) =
+            pool.task(RelPath::new("Solution.lean").unwrap())
+        else {
+            panic!("expected the missing or non-file helper to be rejected");
+        };
+        assert_eq!(
+            reason,
+            "expected a distinct template file: Proofs/Helper.lean"
+        );
+        assert_eq!(
+            fs::read_dir(pool.store().join("results")).unwrap().count(),
+            0
+        );
+    }
+    fs::remove_dir(f.source.join(helper.as_path())).unwrap();
+    fs::write(f.source.join(helper.as_path()), b"helper").unwrap();
+    let repaired = Pool::create(&f.source, &f.store, options, Arc::new(Accept)).unwrap();
+    let task = task(&repaired);
+    let win = task.publish(verified(&task, b"proof")).unwrap();
+    assert_eq!(
+        fs::read(win.published().root().join(helper.as_path())).unwrap(),
+        b"helper"
+    );
+}
+
+#[test]
+fn restoring_the_result_directory_and_its_dependency_recovers_the_original_winner() {
+    let f = Fixture::new();
+    fs::write(f.source.join("Library.lean"), b"library").unwrap();
+    let pool = f.pool();
+    let writer = task(&pool);
+    let winner = writer.publish(verified(&writer, b"first proof")).unwrap();
+    let first = winner.published();
+    let reopened = Pool::open(pool.store(), Options::default(), Arc::new(Accept)).unwrap();
+    let reader = task(&reopened);
+
+    let backup = f._dir.path.join("winner-backup");
+    fs::rename(&first.dir, &backup).unwrap();
+    fs::write(&first.dir, b"incomplete restoration").unwrap();
+    assert!(matches!(reader.winner(), Err(Error::CorruptStore(path)) if path == first.dir));
+    assert_eq!(fs::read(&first.dir).unwrap(), b"incomplete restoration");
+    fs::remove_file(&first.dir).unwrap();
+    fs::rename(backup, &first.dir).unwrap();
+
+    let library = first.root().join("Library.lean");
+    fs::remove_file(&library).unwrap();
+    fs::create_dir(&library).unwrap();
+    assert!(matches!(reader.winner(), Err(Error::CorruptStore(path)) if path == first.dir));
+    assert!(matches!(
+        reader.publish(verified(&reader, b"retry")),
+        Err(Error::CorruptStore(path)) if path == first.dir
+    ));
+    fs::remove_dir(&library).unwrap();
+    fs::write(&library, b"library").unwrap();
+
+    let retry = reader.publish(verified(&reader, b"later proof")).unwrap();
+    assert!(matches!(retry, PublishOutcome::AlreadyWon(_)));
+    assert_eq!(fs::read(retry.published().file()).unwrap(), b"first proof");
+}
+
+#[test]
+fn pruning_reports_an_unreadable_lease_and_resumes_after_repair() {
+    let f = Fixture::new();
+    let pool = f.pool();
+    let live = task(&pool).attempt("live").unwrap();
+    let abandoned = pool.store().join("scratch/interrupted");
+    fs::create_dir_all(abandoned.join("lease")).unwrap();
+    assert!(
+        matches!(pool.prune_abandoned(), Err(Error::Io(e)) if e.kind() == io::ErrorKind::IsADirectory)
+    );
+    assert!(abandoned.is_dir());
+    assert!(live.root().is_dir());
+
+    fs::remove_dir(abandoned.join("lease")).unwrap();
+    assert_eq!(pool.prune_abandoned().unwrap(), 1);
+    assert!(!abandoned.exists());
+    assert_eq!(
+        fs::read(live.root().join("Solution.lean")).unwrap(),
+        b"original"
+    );
+}
+
+#[test]
+fn copying_a_project_identifies_unrepresentable_filenames_and_runtime_sockets() {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::net::UnixListener;
+
+    let f = Fixture::new();
+    let copy = f._dir.path.join("copy");
+    let invalid_name = f.source.join(OsStr::from_bytes(b"proof-\xff.lean"));
+    fs::write(&invalid_name, b"proof").unwrap();
+    let error = copy_template(&f.source, &copy, &Options::default()).unwrap_err();
+    assert!(matches!(error, Error::InvalidPath(reason) if reason == "non-UTF-8 filename"));
+    assert!(!copy.exists());
+    fs::remove_file(invalid_name).unwrap();
+
+    let socket = f.source.join("editor.sock");
+    let listener = UnixListener::bind(&socket).unwrap();
+    let error = copy_template(&f.source, &copy, &Options::default()).unwrap_err();
+    assert!(matches!(&error, Error::UnsupportedEntry(path) if path == Path::new("editor.sock")));
+    assert!(error.to_string().contains("editor.sock"));
+    assert!(!copy.exists());
+    drop(listener);
+    fs::remove_file(socket).unwrap();
+
+    copy_template(&f.source, &copy, &Options::default()).unwrap();
+    assert_eq!(fs::read(copy.join("Solution.lean")).unwrap(), b"original");
+}
