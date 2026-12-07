@@ -22,10 +22,16 @@ for line in sys.stdin:
         params = request['params']
         with (base / 'mcp.jsonl').open('a') as log:
             print(json.dumps(params), file=log)
-        result = next((r['reply'] for r in json.loads((base / 'replies.json').read_text())
-                       if r['name'] == params['name'] and all(params['arguments'].get(k) == v
-                       for k, v in r.get('match', {}).items())),
-                      {'isError': True, 'content': [{'type': 'text', 'text': 'unscripted tool call'}]})
+        reply = next((r for r in json.loads((base / 'replies.json').read_text())
+                      if r['name'] == params['name'] and all(params['arguments'].get(k) == v
+                      for k, v in r.get('match', {}).items())), None)
+        if reply is None:
+            result = {'isError': True, 'content': [{'type': 'text', 'text': 'unscripted tool call'}]}
+        elif 'error' in reply:
+            print(json.dumps({'jsonrpc': '2.0', 'id': request['id'], 'error': reply['error']}), flush=True)
+            continue
+        else:
+            result = reply['reply']
     else:
         raise ValueError('Unexpected MCP request: ' + request['method'])
     print(json.dumps({'jsonrpc': '2.0', 'id': request['id'], 'result': result}), flush=True)

@@ -22,6 +22,8 @@ The default template, image and packages must be upgraded together. Before calli
 
 After setup, look for the printed **Runtime image** and **Prepared packages** paths. [Start a proof run](../../docs/runs.md#start-a-proof-run) using the same checkout.
 
+If Docker startup and cleanup both fail, the attempt's `result.json` records both errors and the path to the retained workspace. The controller retries container removal by run label before exiting.
+
 ### Change the toolchain
 
 Read the template’s `lean-toolchain` and `lake-manifest.json` together. For an upgrade, pin Mathlib, regenerate the manifest, then build into a new image tag and package directory. The setup script reads the compiler from `examples/simple/lean-toolchain`. Add official archive digests for new releases to [lean-releases.json](lean-releases.json). The [native test matrix](../../.github/workflows/test.yml) records the compiler versions exercised by CI.

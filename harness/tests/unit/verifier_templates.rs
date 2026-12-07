@@ -113,6 +113,7 @@ fn invalid_compiler_or_missing_tools_stop_verifier_preparation() {
             Some("Lean (version 4.34.0, fixture)"),
             "requires Lean 4.35",
         ),
+        ("tool bin/version-error", Some(""), "requires Lean 4.35"),
         ("tool bin/leanexport", None, "lacks bundled leanexport"),
         ("tool bin/leanchecker", None, "lacks bundled leanchecker"),
     ] {
@@ -255,6 +256,19 @@ fn refutations_require_one_unambiguous_theorem_and_preserve_existing_modules() {
     }
 }
 
+fn process_verifier(p: &Project) -> LeanVerifier {
+    let bin = p.dir.path().join("tool bin");
+    let mut v = p.verifier().unwrap();
+    v.systemd_run = bin.join("systemd-run");
+    symlink(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/verifier_process.py"),
+        &v.systemd_run,
+    )
+    .unwrap();
+    v.timeout = Duration::from_secs(33);
+    v
+}
+
 fn process_fixture(
     p: &Project,
     multiple: bool,
@@ -267,15 +281,7 @@ fn process_fixture(
         )
         .unwrap();
     }
-    let bin = p.dir.path().join("tool bin");
-    let mut v = p.verifier().unwrap();
-    v.systemd_run = bin.join("systemd-run");
-    symlink(
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/verifier_process.py"),
-        &v.systemd_run,
-    )
-    .unwrap();
-    v.timeout = Duration::from_secs(33);
+    let mut v = process_verifier(p);
     if deps {
         let packages = p.dir.path().join("read only packages");
         fs::create_dir(&packages).unwrap();
@@ -318,6 +324,16 @@ fn failed_or_empty_exports_can_be_retried_before_parallel_leads_share_one_refere
         assert!(!cached.exists());
     }
     fs::write(&mode, "accept").unwrap();
+    fs::create_dir(&cached).unwrap();
+    let unrelated_file = cached.join("keep");
+    fs::write(&unrelated_file, "keep this file").unwrap();
+    assert!(v.prepare(&pool).is_err());
+    assert_eq!(
+        fs::read_to_string(&unrelated_file).unwrap(),
+        "keep this file"
+    );
+    fs::remove_file(&unrelated_file).unwrap();
+    fs::remove_dir(&cached).unwrap();
     fs::write(&cached, b"").unwrap(); // A pre-existing empty reference must also be rebuilt.
     let start = std::sync::Barrier::new(2);
     std::thread::scope(|scope| {
@@ -332,7 +348,7 @@ fn failed_or_empty_exports_can_be_retried_before_parallel_leads_share_one_refere
     let log = invocations(&p);
     assert_eq!(
         log.len(),
-        3,
+        4,
         "the two successful callers must share one export"
     );
     for entry in log {
@@ -355,6 +371,54 @@ fn failed_or_empty_exports_can_be_retried_before_parallel_leads_share_one_refere
                 .starts_with(".reference-")
         );
     }
+}
+
+#[test]
+fn multi_file_rust_pool_exports_a_reference_without_a_proof_manifest() {
+    let p = Project::new();
+    let helper = worktrees::RelPath::new("Proofs/Helper.lean").unwrap();
+    fs::write(
+        p.root().join(helper.as_str()),
+        "theorem helper : True := trivial\n",
+    )
+    .unwrap();
+    let v = std::sync::Arc::new(process_verifier(&p));
+    assert!(!v.separate_reference);
+    fs::write(p.dir.path().join("tool bin/mode"), "accept").unwrap();
+    let pool = Pool::create(
+        p.root(),
+        p.dir.path(),
+        worktrees::Options {
+            additional_targets: [helper].into(),
+            ..Default::default()
+        },
+        v,
+    )
+    .unwrap();
+    let task = pool
+        .task(worktrees::RelPath::new("Proofs/Solution.lean").unwrap())
+        .unwrap();
+    let verdict = task
+        .attempt("two files")
+        .unwrap()
+        .freeze()
+        .unwrap()
+        .verify()
+        .unwrap();
+    assert_eq!(verdict.report(), "Your solution is okay!");
+    let log = invocations(&p);
+    assert_eq!(log.len(), 2);
+    assert_eq!(log[0]["challenge"], "theorem goal : True := trivial\n");
+    let reference = pool.store().join("challenge.ndjson");
+    assert_eq!(
+        fs::read(&reference).unwrap(),
+        b"{\"fixture\":\"reference\"}\n"
+    );
+    let args = log[1]["args"].as_array().unwrap();
+    assert!(
+        args.windows(2)
+            .any(|a| a == [json!("--challenge-from-export"), json!(reference)])
+    );
 }
 
 #[test]

@@ -546,6 +546,18 @@ mod tests {
                 Err(VerifyError::Operational(_))
             ));
         }
+        for (stdout, stderr) in [
+            ("Building Proofs.Solution", "error: service unavailable"),
+            (
+                "Building Proofs.Solution\nExporting Proofs.Challenge",
+                "Proofs/Challenge.lean:1:1: error: trusted export failed",
+            ),
+        ] {
+            assert!(matches!(
+                classify(false, stdout, stderr, stderr.into()),
+                Err(VerifyError::Operational(_))
+            ));
+        }
         for text in [
             "Illegal axiom detected: sorryAx",
             "theorem statement do not match",

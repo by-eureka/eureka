@@ -8,6 +8,7 @@ case "${0##*/}" in
         printf '%s/lake\n' "${0%/*}" ;;
     lean)
         test "$1" = --version
-        cat "${0%/*}/version" ;;
+        cat "${0%/*}/version"
+        test ! -e "${0%/*}/version-error" ;;
     *) exit 2 ;;
 esac

@@ -286,7 +286,7 @@ impl Harness {
             let mut sandbox = None;
             let mut note = None;
             // Errors in here still fall through to the cleanup below.
-            let mut outcome = match async {
+            let (mut outcome, startup_cleanup_failed) = match async {
                 let s = Arc::new(Sandbox::create(&self.sandbox, &id, &root).await?);
                 sandbox = Some(s.clone());
                 if root.join("proof-files.json").is_file() {
@@ -395,12 +395,15 @@ impl Harness {
             }
             .await
             {
-                Ok(outcome) => outcome,
-                Err(error) => Outcome {
-                    error: Some(format!("startup: {error:#}")),
-                    termination: "startup_error".into(),
-                    ..Default::default()
-                },
+                Ok(outcome) => (outcome, false),
+                Err(error) => (
+                    Outcome {
+                        error: Some(format!("startup: {error:#}")),
+                        termination: "startup_error".into(),
+                        ..Default::default()
+                    },
+                    error.is::<crate::sandbox::StartupCleanupFailed>(),
+                ),
             };
             if let Err(error) = children.lock().await.close().await {
                 outcome.error = Some(format!("child cleanup: {error:#}"));
@@ -433,29 +436,31 @@ impl Harness {
             } else {
                 Ok(())
             };
-            if let Some(sandbox) = sandbox
-                && let Err(error) = sandbox.close().await
-            {
+            let cleanup_error = match sandbox {
+                Some(sandbox) => sandbox
+                    .close()
+                    .await
+                    .err()
+                    .map(|error| format!("{error:#}")),
+                None if startup_cleanup_failed => outcome.error.take(),
+                None => None,
+            };
+            if let Some(error) = cleanup_error {
                 if self.sandbox.tapis.is_some() {
                     // A pod cannot write the private host copy. Verify the collected files and
                     // let the run's final prune retry deletion, even if verification fails.
-                    self.trace.event(
-                        &id,
-                        "pod_cleanup_deferred",
-                        json!({"error": format!("{error:#}")}),
-                    );
+                    self.trace
+                        .event(&id, "pod_cleanup_deferred", json!({"error": error}));
                 } else {
                     // A live Docker writer may still hold the host bind mount.
                     std::mem::forget(attempt);
-                    result.verdict = Verdict::CleanupFailed {
-                        root: root.clone(),
-                        error: format!("{error:#}"),
-                    };
-                    result.record_end(&self.trace)?;
-                    bail!(
-                        "{id}: cannot stop sandbox; retained {}: {error:#}",
+                    let message = format!(
+                        "{id}: cannot stop sandbox; retained {}: {error}",
                         root.display()
                     );
+                    result.verdict = Verdict::CleanupFailed { root, error };
+                    result.record_end(&self.trace)?;
+                    bail!(message);
                 }
             }
             // Freeze the declared files once the captured host copy has no sandbox writers.
@@ -622,10 +627,20 @@ impl Harness {
             }
         }
         // Also catches containers left by a panicking task, after every task joins.
-        if let Some(tapis) = &self.sandbox.tapis {
-            tapis.prune().await?;
+        let pruned = if let Some(tapis) = &self.sandbox.tapis {
+            tapis.prune().await
         } else {
-            crate::sandbox::prune(&self.sandbox.run_id).await?;
+            crate::sandbox::prune(&self.sandbox.run_id)
+                .await
+                .map(|_| ())
+        };
+        if let Err(prune_error) = pruned {
+            return match error {
+                Some(error) => {
+                    Err(error.context(format!("sandbox prune also failed ({prune_error:#})")))
+                }
+                None => Err(prune_error),
+            };
         }
         self.trace.event(
             "harness",

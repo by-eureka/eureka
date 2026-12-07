@@ -697,11 +697,12 @@ async fn duplicate_external_tool_names_fail_at_startup_before_any_model_request(
     assert!(run.model.finish().await.is_empty());
 }
 
-#[tokio::test]
-async fn a_docker_writer_that_cannot_be_stopped_retains_its_worktree_and_records_spent_usage() {
+fn docker_fixture() -> Option<PathBuf> {
     // Docker discovery uses PATH. Scope the stub to one subprocess, because Rust
     // runs the other tests concurrently and the parent may have a real Docker CLI.
-    if std::env::var_os("SEARCH_DOCKER_STATE").is_none() {
+    if let Some(state) = std::env::var_os("SEARCH_DOCKER_STATE") {
+        Some(state.into())
+    } else {
         let state = tempfile::tempdir().unwrap();
         let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
         std::os::unix::fs::symlink(
@@ -720,8 +721,15 @@ async fn a_docker_writer_that_cannot_be_stopped_retains_its_worktree_and_records
             .status()
             .unwrap();
         assert!(status.success());
-        return;
+        None
     }
+}
+
+#[tokio::test]
+async fn a_docker_writer_that_cannot_be_stopped_retains_its_worktree_and_records_spent_usage() {
+    let Some(state) = docker_fixture() else {
+        return;
+    };
     let mut run = Run::new(Workflow::Prove, vec![Reply::Items(vec![submit()])]).await;
     Arc::get_mut(&mut run.h).unwrap().sandbox.tapis = None;
     let error = run.h.independent(1, "lead", None).await.unwrap_err();
@@ -745,7 +753,134 @@ async fn a_docker_writer_that_cannot_be_stopped_retains_its_worktree_and_records
         MAIN
     );
     assert!(run.verifier.checked.lock().unwrap().is_empty());
-    let state = PathBuf::from(std::env::var_os("SEARCH_DOCKER_STATE").unwrap());
     assert!(state.join("pruned").is_file());
     assert_eq!(run.model.finish().await.len(), 1);
+}
+
+#[tokio::test]
+async fn docker_startup_failure_preserves_its_cause_and_retains_an_unstopped_workspace() {
+    let Some(state) = docker_fixture() else {
+        return;
+    };
+    for (step, failure, operation) in [
+        ("run", "fixture cannot start container", "docker run"),
+        (
+            "home",
+            "fixture cannot create home",
+            "prepare Docker sandbox home",
+        ),
+    ] {
+        fs::write(state.join("startup-mode"), step).unwrap();
+        for cleanup in ["immediate", "prune", "unavailable"] {
+            fs::write(state.join("cleanup-mode"), cleanup).unwrap();
+            fs::write(state.join("removals"), "").unwrap();
+            fs::write(state.join("pruned"), "").unwrap();
+            let mut run = Run::new(Workflow::Prove, vec![]).await;
+            Arc::get_mut(&mut run.h).unwrap().sandbox.tapis = None;
+            let result = run.h.independent(1, "lead", None).await;
+            let receipt = run.saved("attempt-000001");
+            assert_eq!(receipt["termination"], "startup_error");
+            assert_eq!(receipt["turns"], 0);
+            let detail = receipt["detail"].as_str().unwrap();
+            assert!(
+                detail.contains(operation) && detail.contains(failure),
+                "{detail}"
+            );
+            let name = fs::read_to_string(state.join("name")).unwrap();
+            let removals = fs::read_to_string(state.join("removals")).unwrap();
+            let prune = fs::read_to_string(state.join("pruned")).unwrap();
+            assert_eq!(prune, "ps -aq --filter label=harness.run=fixture\n");
+            let container = state.join("container");
+            assert_eq!(container.exists(), cleanup == "unavailable");
+            if cleanup != "immediate" {
+                let error = format!("{:#}", result.unwrap_err());
+                assert!(
+                    error.contains(failure) && error.contains("could not stop the writer"),
+                    "{error}"
+                );
+                assert_eq!(receipt["status"], "cleanup_failed");
+                assert!(detail.contains("could not stop the writer"), "{detail}");
+                assert!(receipt["candidate"].is_null());
+                let root = Path::new(receipt["root"].as_str().unwrap());
+                assert_eq!(fs::read_to_string(root.join("Main.lean")).unwrap(), MAIN);
+                assert_eq!(
+                    removals,
+                    format!("rm -f {}\nrm -f fixture-container\n", name.trim_end())
+                );
+                if cleanup == "unavailable" {
+                    assert!(
+                        error.contains("fixture final prune returned an error"),
+                        "{error}"
+                    );
+                    fs::remove_file(container).unwrap();
+                }
+            } else {
+                let (winner, reports) = result.unwrap();
+                assert!(winner.is_none() && reports.is_empty());
+                assert_eq!(receipt["status"], "failed");
+                assert!(Path::new(receipt["candidate"].as_str().unwrap()).is_dir());
+                assert_eq!(removals, format!("rm -f {name}"));
+            }
+            assert!(run.verifier.checked.lock().unwrap().is_empty());
+            assert!(run.model.finish().await.is_empty());
+        }
+    }
+}
+
+#[tokio::test]
+async fn docker_shell_watchdog_closes_the_writer_after_a_stalled_exec() {
+    let Some(state) = docker_fixture() else {
+        return;
+    };
+    fs::write(state.join("startup-mode"), "healthy").unwrap();
+    fs::write(state.join("cleanup-mode"), "immediate").unwrap();
+    fs::write(state.join("hang-shell"), "").unwrap();
+    let run = Run::new(Workflow::Prove, vec![]).await;
+    let mut spec = run.h.sandbox.clone();
+    spec.tapis = None;
+    let root = run.dir.path().join("workspace");
+    fs::create_dir(&root).unwrap();
+    let sandbox = Sandbox::create(&spec, "watchdog", &root).await.unwrap();
+    assert_eq!(
+        sandbox.name(),
+        fs::read_to_string(state.join("name")).unwrap().trim_end()
+    );
+    let path = RelPath::new("Saved.lean").unwrap();
+    sandbox
+        .write_file(&root, &path, MAIN.as_bytes())
+        .await
+        .unwrap();
+    assert_eq!(fs::read(root.join(path.as_str())).unwrap(), MAIN.as_bytes());
+    assert_eq!(
+        sandbox
+            .read_file(&root, &path, MAIN.len() as u64)
+            .await
+            .unwrap(),
+        MAIN.as_bytes()
+    );
+
+    let shell = sandbox.shell("printf ready", Duration::from_secs(1));
+    tokio::pin!(shell);
+    tokio::select! {
+        biased;
+        result = &mut shell => panic!("the fixture exec must stall: {result:?}"),
+        () = tokio::task::yield_now() => {}
+    }
+    // Advance only the watchdog. The cleanup subprocess runs on the live clock.
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(12)).await;
+    tokio::time::resume();
+    let error = shell.await.unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("shell watchdog/transport failed"),
+        "{error:#}"
+    );
+    assert!(!state.join("container").exists());
+    sandbox.close().await.unwrap();
+    assert_eq!(
+        fs::read_to_string(state.join("removals")).unwrap(),
+        format!("rm -f {}\n", sandbox.name())
+    );
 }
