@@ -340,7 +340,9 @@ async fn run(cli: Cli) -> Result<ExitCode> {
     trace::artifact(
         &pool.store().join("workflow.json"),
         &serde_json::to_vec(&serde_json::json!({
-            "workflow": cli.workflow.name(), "task": prompt
+            "workflow": cli.workflow.name(),
+            "task": prompt,
+            "target": harness.task.target().as_str(),
         }))?,
     )?;
     let stop = harness.stop.clone();

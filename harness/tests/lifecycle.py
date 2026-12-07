@@ -18,6 +18,8 @@ import json
 import os
 from pathlib import Path
 import re
+import select
+import signal
 import subprocess
 import shutil
 import sys
@@ -1120,6 +1122,85 @@ exec "$REAL_DOCKER" "$@"
             if process.poll() is None:
                 process.terminate()
                 process.communicate(timeout=60)
+
+    def test_restart_seeds_the_original_nondefault_target_and_verifies_it(self):
+        from jsonschema import Draft202012Validator
+
+        template = self.dir / 'template'
+        shutil.copytree(ROOT / 'examples/core', template)
+        target = 'Proofs/Alternate.lean'
+        (template / 'Proofs/Solution.lean').rename(template / target)
+        original = (template / target).read_bytes()
+        config = template / 'config.json'
+        config.write_text(json.dumps({**json.loads(config.read_text()), 'solution_module': 'Proofs.Alternate'}))
+        previous = self.dir / 'first run'
+        store = previous / 'store'
+        store.mkdir(parents=True)
+        task = 'Complete the two arithmetic theorems.'
+        for flag, value in [('--template', template), ('--store', store),
+                            ('--trace', previous / 'trace.jsonl'), ('--max-turns', 1)]:
+            self.args[self.args.index(flag) + 1] = str(value)
+        self.server.respond = lambda _: [call('write_file', {'path': target, 'content': PROOF})]
+        unfinished = self.run_harness('--target', target, '--prompt', task)
+        self.assertEqual(unfinished.returncode, 2, unfinished.stderr)
+        saved, = self.records(store)
+        self.assertEqual(saved['status'], 'not_submitted', saved)
+        self.assertEqual(Path(saved['candidate']).read_text(), PROOF)
+
+        resumed_reads = []
+
+        def respond(body):
+            output = [item['output'] for item in body['input'] if item['type'] == 'function_call_output']
+            if not output:
+                self.assertIn(task, json.dumps(body['input']))
+                return [call('read_file', {'path': target})]
+            resumed_reads.extend(output)
+            return [call('submit', {})]
+
+        self.server.respond = respond
+        resumed = self.dir / 'second run'
+        env = dict(os.environ, IMAGE=os.environ['HARNESS_IMAGE'], PACKAGES=os.environ['HARNESS_PACKAGES'],
+                   BASE_URL=f'http://127.0.0.1:{self.server.server_port}', MODEL='scripted',
+                   MAX_TURNS='2', LOGPROBS='false', NO_BEARER_AUTH='true', RETRIEVAL='0', NETWORK='none')
+        launch = subprocess.run([ROOT / 'scripts/restart.sh', previous, resumed], cwd=ROOT, env=env,
+                                capture_output=True, text=True, timeout=15)
+        self.assertEqual(launch.returncode, 0, launch.stderr)
+        pid = int((resumed / 'pid').read_text())
+        try:
+            fd = os.pidfd_open(pid)
+        except ProcessLookupError:
+            pass  # The background controller can fail before opening the pidfd.
+        else:
+            try:
+                poller = select.poll()
+                poller.register(fd, select.POLLIN)
+                if not poller.poll(90_000):
+                    signal.pidfd_send_signal(fd, signal.SIGTERM)
+                    poller.poll(15_000)
+                    self.fail(f'Restarted controller timed out:\n{(resumed / "run.log").read_text()}')
+            finally:
+                os.close(fd)
+        log = (resumed / 'run.log').read_text()
+        self.assertFalse(self.server.errors, self.server.errors)
+        read, = resumed_reads
+        self.assertIn('Nat.add_comm a b', read)
+        self.assertIn('Nat.two_mul n', read)
+        self.assertIn('VERIFIED ', log)
+        winner, = (resumed / 'store').glob(f'pool-*/results/**/winner/project/{target}')
+        self.assertEqual(winner.read_text(), PROOF)
+        verified, = self.records(resumed / 'store')
+        self.assertEqual(verified['status'], 'verified', verified)
+        self.args[self.args.index('--trace') + 1] = str(resumed / 'trace.jsonl')
+        self.assert_attempt_contract(verified)
+        self.assertEqual((template / target).read_bytes(), original)
+        self.assertEqual(Path(saved['candidate']).read_text(), PROOF)
+
+        settings_path, = store.glob('pool-*/workflow.json')
+        settings = json.loads(settings_path.read_text())
+        schema = json.loads((ROOT / 'harness/contracts/v1/run-workflow.schema.json').read_text())
+        Draft202012Validator.check_schema(schema)
+        Draft202012Validator(schema).validate(settings)
+        self.assertEqual(settings, {'workflow': 'autoprove', 'task': task, 'target': target})
 
     def test_failed_verification_is_recoverable(self):
         # The template still has sorries, so this fails, but the candidate and

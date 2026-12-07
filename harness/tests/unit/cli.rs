@@ -414,6 +414,7 @@ async fn unfinished_seed_can_be_reverified_with_no_provider_or_pod() {
     let workflow: serde_json::Value =
         serde_json::from_slice(&fs::read(pool.join("workflow.json")).unwrap()).unwrap();
     assert_eq!(workflow["workflow"], "autoprove");
+    assert_eq!(workflow["target"], "Proofs/Solution.lean");
     assert!(
         workflow["task"]
             .as_str()
