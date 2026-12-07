@@ -161,6 +161,25 @@ class Lifecycle(unittest.TestCase):
         self.assertLessEqual(len(output.encode()), 64 * 1024)
         return rows
 
+    def test_invalid_launch_inputs_name_the_file_and_never_start_an_attempt(self):
+        self.server.respond = lambda _: self.fail('startup failure contacted the model')
+        missing = self.dir / 'missing input'
+        malformed = self.dir / 'bad peer.json'
+        malformed.write_text('{')
+        for flag, path, diagnostic in (
+            ('--tapis-backend', missing, 'open Tapis backend'),
+            ('--seed', missing, 'load seed'),
+            ('--mcp', malformed, 'load MCP server'),
+        ):
+            with self.subTest(flag=flag):
+                result = self.run_harness('--workflow', 'review', flag, str(path))
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertEqual(result.stdout, '')
+                self.assertIn(f'{diagnostic} {path}', result.stderr)
+                self.assertEqual(self.records(), [])
+                trace = self.dir / 'trace.jsonl'
+                self.assertFalse(trace.exists() and trace.read_text())
+
     def test_workflow_guides_and_outcomes(self):
         path = 'Proofs/Solution.lean'
         modes = ('draft', 'formalize', 'autoformalize', 'prove', 'autoprove', 'disprove',

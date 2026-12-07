@@ -1,7 +1,17 @@
 use super::*;
+use harness::responses;
 use serde_json::json;
+use std::fs;
+use std::os::unix::fs::symlink;
+use std::process::{Command, Output};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
+
+// Share the provider fixture with the library's model tests.
+#[allow(dead_code)]
+#[path = "model_fixture.rs"]
+mod model_fixture;
+use model_fixture::{Model, Reply, call};
 
 #[test]
 fn custom_headers_require_an_explicit_destination() {
@@ -302,44 +312,106 @@ async fn startup_errors_identify_the_input_that_needs_repair() {
     assert_eq!(root.path().read_dir().unwrap().count(), 0);
 }
 
+fn with_tool_fixtures() -> Option<Output> {
+    // Elan and systemd are resolved through PATH. Replace them only in this child process.
+    if std::env::var_os("EUREKA_CLI_TEST_BIN").is_some() {
+        return None;
+    }
+    let bin = tempfile::tempdir().unwrap();
+    for tool in ["elan", "lean"] {
+        symlink(fixtures().join("verifier_tools.sh"), bin.path().join(tool)).unwrap();
+    }
+    symlink(
+        fixtures().join("verifier_process.py"),
+        bin.path().join("systemd-run"),
+    )
+    .unwrap();
+    for tool in ["lake", "leanexport", "leanchecker"] {
+        fs::write(bin.path().join(tool), "").unwrap();
+    }
+    fs::write(bin.path().join("version"), "Lean (version 4.35.0, fixture)").unwrap();
+    fs::write(bin.path().join("mode"), "accept").unwrap();
+    let mut paths = vec![bin.path().to_owned()];
+    paths.extend(std::env::split_paths(&std::env::var_os("PATH").unwrap()));
+    let name = std::thread::current().name().unwrap().to_owned();
+    let output = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", &name, "--nocapture"])
+        .env("EUREKA_CLI_TEST_BIN", bin.path())
+        .env("PATH", std::env::join_paths(paths).unwrap())
+        .env_remove("DEEPSEEK_API_KEY")
+        .env_remove("OPENAI_API_KEY")
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    Some(output)
+}
+
+fn fixtures() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures")
+}
+
+struct Project {
+    dir: tempfile::TempDir,
+    template: PathBuf,
+    packages: PathBuf,
+}
+
+impl Project {
+    fn new() -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let template = dir.path().join("template");
+        let example = Path::new(env!("CARGO_MANIFEST_DIR")).join("../examples/core");
+        worktrees::copy_template(&example, &template, &Options::default()).unwrap();
+        let packages = dir.path().join("packages");
+        fs::create_dir(&packages).unwrap();
+        fs::write(dir.path().join("SKILL.md"), "CLI test guide").unwrap();
+        Self {
+            dir,
+            template,
+            packages,
+        }
+    }
+
+    fn cli(&self, name: &str) -> Cli {
+        let mut cli = parse(&[]);
+        cli.template = self.template.clone();
+        cli.packages = self.packages.clone();
+        cli.store = self.dir.path().join(name);
+        fs::create_dir(&cli.store).unwrap();
+        cli.beam_skill = self.dir.path().to_owned();
+        cli.trace = cli.store.join("events.jsonl");
+        cli
+    }
+
+    fn tapis_cli(&self, name: &str) -> Cli {
+        let mut cli = self.cli(name);
+        cli.tapis_backend = Some(fixtures().join("orchestration_pod.py"));
+        cli.no_bearer_auth = true;
+        cli.logprobs = false;
+        cli
+    }
+}
+
+fn pool_path(store: &Path) -> PathBuf {
+    let pools: Vec<_> = store
+        .read_dir()
+        .unwrap()
+        .map(|item| item.unwrap())
+        .filter(|item| item.file_name().to_string_lossy().starts_with("pool-"))
+        .map(|item| item.path())
+        .collect();
+    assert_eq!(pools.len(), 1, "{pools:?}");
+    pools.into_iter().next().unwrap()
+}
+
 #[tokio::test]
 async fn unfinished_seed_can_be_reverified_with_no_provider_or_pod() {
-    use std::fs;
-    use std::os::unix::fs::symlink;
-
-    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
-    // Elan and systemd are resolved through PATH. Replace them only in this child process.
-    if std::env::var_os("EUREKA_CLI_TEST_BIN").is_none() {
-        let bin = tempfile::tempdir().unwrap();
-        for tool in ["elan", "lean"] {
-            symlink(fixtures.join("verifier_tools.sh"), bin.path().join(tool)).unwrap();
-        }
-        symlink(
-            fixtures.join("verifier_process.py"),
-            bin.path().join("systemd-run"),
-        )
-        .unwrap();
-        for tool in ["lake", "leanexport", "leanchecker"] {
-            fs::write(bin.path().join(tool), "").unwrap();
-        }
-        fs::write(bin.path().join("version"), "Lean (version 4.35.0, fixture)").unwrap();
-        fs::write(bin.path().join("mode"), "accept").unwrap();
-        let mut paths = vec![bin.path().to_owned()];
-        paths.extend(std::env::split_paths(&std::env::var_os("PATH").unwrap()));
-        let name = std::thread::current().name().unwrap().to_owned();
-        let output = std::process::Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", &name, "--nocapture"])
-            .env("EUREKA_CLI_TEST_BIN", bin.path())
-            .env("PATH", std::env::join_paths(paths).unwrap())
-            .env_remove("DEEPSEEK_API_KEY")
-            .env_remove("OPENAI_API_KEY")
-            .output()
-            .unwrap();
-        assert!(
-            output.status.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
+    if let Some(output) = with_tool_fixtures() {
         assert!(
             String::from_utf8_lossy(&output.stdout)
                 .lines()
@@ -348,39 +420,22 @@ async fn unfinished_seed_can_be_reverified_with_no_provider_or_pod() {
         return;
     }
 
-    let dir = tempfile::tempdir().unwrap();
-    let root = dir.path();
-    let template = root.join("template");
-    let example = Path::new(env!("CARGO_MANIFEST_DIR")).join("../examples/core");
-    worktrees::copy_template(&example, &template, &Options::default()).unwrap();
-    let original = fs::read_to_string(template.join("Proofs/Solution.lean")).unwrap();
+    let project = Project::new();
+    let root = project.dir.path();
+    let original = fs::read_to_string(project.template.join("Proofs/Solution.lean")).unwrap();
     let seed = root.join("seed.lean");
     fs::write(&seed, "the seeded source\n").unwrap();
-    fs::write(root.join("SKILL.md"), "CLI test guide").unwrap();
     let extra = root.join("peer.json");
     fs::write(
         &extra,
         r#"{"name":"details","command":"extra-test-peer","args":[]}"#,
     )
     .unwrap();
-    let packages = root.join("packages");
-    fs::create_dir(&packages).unwrap();
-
-    let configured = |store: &str| {
-        let mut cli = parse(&[]);
-        cli.template = template.clone();
-        cli.packages = packages.clone();
-        cli.store = root.join(store);
-        fs::create_dir(&cli.store).unwrap();
-        cli.beam_skill = root.to_owned();
-        cli.trace = cli.store.join("events.jsonl");
-        cli
-    };
-    let mut disprove = configured("ambiguous");
+    let mut disprove = project.cli("ambiguous");
     disprove.workflow = Workflow::Disprove;
     let error = run(disprove).await.unwrap_err();
     assert!(error.to_string().contains("--refute THEOREM"));
-    let missing_key = configured("no-key");
+    let missing_key = project.cli("no-key");
     let error = run(missing_key).await.unwrap_err();
     assert!(
         error
@@ -389,15 +444,13 @@ async fn unfinished_seed_can_be_reverified_with_no_provider_or_pod() {
     );
     assert!(!root.join("no-key/events.jsonl").exists());
 
-    let mut attempt = configured("first");
-    attempt.tapis_backend = Some(fixtures.join("orchestration_pod.py"));
+    let mut attempt = project.tapis_cli("first");
     attempt.base_url = Some("http://127.0.0.1:1".into());
-    attempt.no_bearer_auth = true;
     attempt.max_turns = 0;
     attempt.seed = Some(seed.clone());
     attempt.dont_give_up = true;
     attempt.mcp.push(extra);
-    assert_eq!(run(attempt).await.unwrap(), ExitCode::from(2));
+    assert_eq!(dispatch(Ok(attempt)).await.unwrap(), ExitCode::from(2));
     let events = fs::read_to_string(root.join("first/events.jsonl")).unwrap();
     let end = events
         .lines()
@@ -422,19 +475,12 @@ async fn unfinished_seed_can_be_reverified_with_no_provider_or_pod() {
             .contains("Proofs/Solution.lean")
     );
 
-    let mut verify = configured("recheck");
+    let mut verify = project.cli("recheck");
     verify.verify_only = Some(candidate);
     verify.tapis_backend = Some(root.join("unused-pod"));
     verify.beam_skill = root.join("unused-guide");
     assert_eq!(run(verify).await.unwrap(), ExitCode::SUCCESS);
-    let pool = root
-        .join("recheck")
-        .read_dir()
-        .unwrap()
-        .next()
-        .unwrap()
-        .unwrap()
-        .path();
+    let pool = pool_path(&root.join("recheck"));
     let result = receipt(&pool.join("attempts"));
     assert_eq!(result["status"], "verified");
     assert_eq!(
@@ -442,7 +488,218 @@ async fn unfinished_seed_can_be_reverified_with_no_provider_or_pod() {
         fs::read(seed).unwrap()
     );
     assert_eq!(
-        fs::read_to_string(template.join("Proofs/Solution.lean")).unwrap(),
+        fs::read_to_string(project.template.join("Proofs/Solution.lean")).unwrap(),
         original
     );
+}
+
+#[tokio::test]
+async fn startup_errors_name_the_selected_runtime_files() {
+    if with_tool_fixtures().is_some() {
+        return;
+    }
+    let project = Project::new();
+    let non_file = project.dir.path().join("missing input.json");
+
+    for (input, diagnostic) in [
+        ("docker", "validate Docker image"),
+        ("tapis", "open Tapis backend"),
+        ("seed", "load seed"),
+        ("guide", "load Beam skill"),
+        ("mcp", "load MCP server"),
+    ] {
+        let mut cli = project.tapis_cli(input);
+        cli.workflow = Workflow::Review;
+        let log = cli.trace.clone();
+        match input {
+            "docker" => {
+                cli.tapis_backend = None;
+                cli.image = " ".into();
+            }
+            "tapis" => cli.tapis_backend = Some(non_file.clone()),
+            "seed" => cli.seed = Some(non_file.clone()),
+            "guide" => cli.beam_skill = non_file.clone(),
+            "mcp" => cli.mcp.push(non_file.clone()),
+            _ => unreachable!(),
+        }
+        let err = run(cli).await.unwrap_err();
+        assert!(err.to_string().starts_with(diagnostic), "{err:#}");
+        if input == "docker" {
+            assert!(format!("{err:#}").contains("missing runtime image name"));
+        } else {
+            assert!(
+                err.to_string().contains(non_file.to_str().unwrap()),
+                "{err:#}"
+            );
+        }
+        if log.exists() {
+            assert_eq!(fs::metadata(log).unwrap().len(), 0, "no attempt may start");
+        }
+    }
+}
+
+#[tokio::test]
+async fn workflow_completion_distinguishes_published_proofs_and_reports() {
+    if let Some(output) = with_tool_fixtures() {
+        let stdout = String::from_utf8(output.stdout).unwrap();
+        assert!(
+            stdout.lines().any(
+                |line| line.starts_with("VERIFIED ") && line.ends_with("/Proofs/Solution.lean")
+            ),
+            "{stdout}"
+        );
+        assert!(
+            stdout.lines().any(|line| line == "Your solution is okay!"),
+            "{stdout}"
+        );
+        assert!(
+            stdout
+                .lines()
+                .any(|line| line.starts_with("REPORT ") && line.ends_with("/result.json")),
+            "{stdout}"
+        );
+        return;
+    }
+    let project = Project::new();
+    let source = project.template.join("Proofs/Solution.lean");
+    let original = fs::read(&source).unwrap();
+    let proof = "theorem goal : True := trivial\n";
+    let prompt = "Inspect the proof obligations for the editor.";
+    let note = "Two obligations still require proofs.";
+    for (workflow, calls, expected_status) in [
+        (
+            Workflow::Autoprove,
+            vec![
+                call(
+                    "write_file",
+                    "write",
+                    json!({"path":"Proofs/Solution.lean","content":proof}),
+                ),
+                call("submit", "done", json!({})),
+            ],
+            "verified",
+        ),
+        (
+            Workflow::Review,
+            vec![call("finish_report", "done", json!({"note":note}))],
+            "reported",
+        ),
+    ] {
+        let model = Model::new(vec![Reply::Items(calls)], false).await;
+        let mut cli = project.tapis_cli(&workflow.name());
+        cli.workflow = workflow;
+        cli.base_url = Some(model.client.config.base_url.clone());
+        cli.prompt = Some(prompt.to_owned());
+        cli.max_turns = 1;
+        let store = cli.store.clone();
+        assert_eq!(
+            tokio::time::timeout(Duration::from_secs(15), run(cli))
+                .await
+                .unwrap()
+                .unwrap(),
+            ExitCode::SUCCESS
+        );
+        let calls = model.finish().await;
+        assert_eq!(calls.len(), 1);
+        assert!(calls[0]["input"].to_string().contains(prompt));
+        let pool = pool_path(&store);
+        let workflow_record: serde_json::Value =
+            serde_json::from_slice(&fs::read(pool.join("workflow.json")).unwrap()).unwrap();
+        assert_eq!(
+            workflow_record,
+            json!({"workflow":workflow.name(), "task":prompt, "target":"Proofs/Solution.lean"})
+        );
+        let result: serde_json::Value = serde_json::from_slice(
+            &fs::read(pool.join("attempts/attempt-000001/result.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(result["status"], expected_status);
+        if workflow == Workflow::Autoprove {
+            assert_eq!(
+                fs::read_to_string(result["candidate"].as_str().unwrap()).unwrap(),
+                proof
+            );
+        } else {
+            assert_eq!(result["note"], note);
+        }
+        assert_eq!(fs::read(&source).unwrap(), original);
+    }
+}
+
+#[tokio::test]
+async fn termination_cancels_the_model_request_and_saves_the_tapis_attempt() {
+    if let Some(output) = with_tool_fixtures() {
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        assert!(
+            stderr.contains("stopping agents; saving candidates and joining children"),
+            "{stderr}"
+        );
+        return;
+    }
+    let project = Project::new();
+    let mut cli = project.tapis_cli("interrupted");
+    let source = "theorem interrupted : True := trivial\n";
+    let seed = project.dir.path().join("seed.lean");
+    fs::write(&seed, source).unwrap();
+    cli.seed = Some(seed);
+    let store = cli.store.clone();
+    let (request_started, wait_for_request) = tokio::sync::oneshot::channel();
+    let model = Model::new(vec![Reply::Wait(request_started)], false).await;
+    cli.base_url = Some(model.client.config.base_url.clone());
+    let send_signal = async {
+        wait_for_request.await.unwrap();
+        // This test runs in its own process. The provider request can only
+        // start once the CLI has installed its termination handler.
+        let status = Command::new("/bin/sh")
+            .args([
+                "-c",
+                "kill -TERM \"$1\"",
+                "kill",
+                &std::process::id().to_string(),
+            ])
+            .status()
+            .unwrap();
+        assert!(status.success());
+    };
+    let (status, ()) = tokio::time::timeout(Duration::from_secs(15), async {
+        tokio::join!(run(cli), send_signal)
+    })
+    .await
+    .unwrap();
+    assert_eq!(status.unwrap(), ExitCode::from(2));
+    assert_eq!(model.finish().await.len(), 1);
+    let attempt = pool_path(&store).join("attempts/attempt-000001");
+    let result: serde_json::Value =
+        serde_json::from_slice(&fs::read(attempt.join("result.json")).unwrap()).unwrap();
+    assert_eq!(result["termination"], "cancelled");
+    assert_eq!(
+        fs::read_to_string(result["candidate"].as_str().unwrap()).unwrap(),
+        source
+    );
+    assert!(attempt.join("tapis/deleted").is_file());
+}
+
+#[tokio::test]
+async fn informational_arguments_and_usage_errors_have_distinct_exit_codes() {
+    if let Some(output) = with_tool_fixtures() {
+        let stdout = String::from_utf8(output.stdout).unwrap();
+        assert!(stdout.contains("Usage:"));
+        assert!(stdout.contains(env!("CARGO_PKG_VERSION")));
+        assert!(!stdout.contains("unexpected argument"));
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        assert!(stderr.contains("unexpected argument '--bogus'"));
+        return;
+    }
+    for (argument, expected) in [
+        ("--help", ExitCode::SUCCESS),
+        ("--version", ExitCode::SUCCESS),
+        ("--bogus", ExitCode::FAILURE),
+    ] {
+        assert_eq!(
+            dispatch(Cli::try_parse_from(["harness", argument]))
+                .await
+                .unwrap(),
+            expected
+        );
+    }
 }

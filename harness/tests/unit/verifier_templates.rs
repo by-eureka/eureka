@@ -360,9 +360,9 @@ fn failed_or_empty_exports_can_be_retried_before_parallel_leads_share_one_refere
 #[test]
 fn frozen_sources_and_the_trusted_reference_reach_the_comparator_as_separate_inputs() {
     use worktrees::{Error, RelPath};
-    for multiple in [false, true] {
+    for (multiple, with_deps) in [(false, false), (true, false), (true, true)] {
         let p = Project::new();
-        let (v, pool) = process_fixture(&p, multiple, multiple);
+        let (v, pool) = process_fixture(&p, multiple, with_deps);
         let mode = p.dir.path().join("tool bin/mode");
         fs::write(&mode, "accept").unwrap();
         v.prepare(&pool).unwrap();
@@ -387,6 +387,20 @@ fn frozen_sources_and_the_trusted_reference_reach_the_comparator_as_separate_inp
             .collect();
         assert_eq!(checks.len(), 3);
         assert_eq!(log.len(), if multiple { 4 } else { 3 });
+        if multiple {
+            let export = &log[0];
+            assert_eq!(export["challenge"], "theorem goal : True := trivial\n");
+            let args = export["args"].as_array().unwrap();
+            assert_eq!(
+                args.windows(3).any(|a| {
+                    a[0] == "--ro-bind"
+                        && a[2]
+                            .as_str()
+                            .is_some_and(|p| p.ends_with("/.lake/packages"))
+                }),
+                with_deps
+            );
+        }
         for checked in checks {
             assert_eq!(
                 checked["candidate"],

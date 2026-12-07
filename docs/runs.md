@@ -51,6 +51,8 @@ Restart uses the primary proof path from the saved run. If an older run used a c
 
 The controller exits with status 0 for a verified proof or completed report. Invalid arguments and controller errors exit with status 1 and print a diagnostic to stderr. If a run starts and no lead completes the workflow, it exits with status 2. Each saved candidate stays in the run store. A disprove run also removes the temporary copy of the project it used to check the negated theorem.
 
+If startup fails, check `run.log` for the rejected input. The controller names the selected Docker image, Tapis backend, seed, Beam skill or MCP configuration and includes the underlying error. Correct the input and start again with a fresh output directory.
+
 ## Verify a saved candidate
 
 Find the attempt under `runs/first-proof/store/pool-*/attempts/`. Set `candidate` to the path to its `candidate.lean`, or its `candidate/` directory for a multi-file attempt. Use the original template and a fresh output directory:

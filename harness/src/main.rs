@@ -179,7 +179,11 @@ impl Cli {
 
 #[tokio::main]
 async fn main() -> Result<ExitCode> {
-    match Cli::try_parse() {
+    dispatch(Cli::try_parse()).await
+}
+
+async fn dispatch(arguments: Result<Cli, clap::Error>) -> Result<ExitCode> {
+    match arguments {
         Ok(cli) => run(cli).await,
         Err(error) => {
             // The editor reserves 2 for a run that started but had no completed lead.
@@ -263,7 +267,9 @@ async fn run(cli: Cli) -> Result<ExitCode> {
         .as_ref()
         .map(|backend| -> Result<_> {
             Ok(harness::tapis::TapisSpec {
-                backend: backend.canonicalize()?,
+                backend: backend
+                    .canonicalize()
+                    .with_context(|| format!("open Tapis backend {}", backend.display()))?,
                 artifacts: artifacts.clone(),
             })
         })
@@ -271,15 +277,20 @@ async fn run(cli: Cli) -> Result<ExitCode> {
     let image = if tapis.is_some() {
         cli.image.clone()
     } else {
-        runtime::validate_image(&cli.image, &template).await?
+        runtime::validate_image(&cli.image, &template)
+            .await
+            .with_context(|| format!("validate Docker image {}", cli.image))?
     };
     // A seed only sets the starting file; the conversation starts fresh.
     let seed = cli
         .seed
         .as_ref()
-        .map(|p| proof_files::load(&task, p))
+        .map(|p| proof_files::load(&task, p).with_context(|| format!("load seed {}", p.display())))
         .transpose()?;
-    let guides = Arc::new(Guides::load(&cli.beam_skill)?);
+    let guides = Arc::new(
+        Guides::load(&cli.beam_skill)
+            .with_context(|| format!("load Beam skill {}", cli.beam_skill.display()))?,
+    );
     let harness = Arc::new(Harness {
         task,
         client,
@@ -325,7 +336,10 @@ async fn run(cli: Cli) -> Result<ExitCode> {
         extra_servers: cli
             .mcp
             .iter()
-            .map(|path| harness::beam::ExtraServer::load(path))
+            .map(|path| {
+                harness::beam::ExtraServer::load(path)
+                    .with_context(|| format!("load MCP server {}", path.display()))
+            })
             .collect::<Result<_>>()?,
         usage: Default::default(),
     });
