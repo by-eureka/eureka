@@ -383,11 +383,18 @@ sys.exit(7)'"""
         help_result = self.run_harness('--help')
         self.assertEqual(help_result.returncode, codes['completed'])
         self.assertIn('--template', help_result.stdout)
-        invalid = self.run_harness('--unknown-workflow-option')
-        self.assertEqual(invalid.returncode, codes['failed'], invalid.stderr)
-        self.assertIn('--unknown-workflow-option', invalid.stderr)
-        self.assertEqual(invalid.stdout, '')
-        self.assertEqual(list(self.dir.iterdir()), [])
+        for options, diagnostic in [
+                (['--unknown-workflow-option'], '--unknown-workflow-option'),
+                (['--verify-shorter-at-limit'], '--verify-shorter-at-limit requires --workflow golf'),
+                (['--refute', 'arithmetic'], '--refute requires --workflow disprove'),
+                (['--tapis-backend', 'unused-backend', '--network', 'unrelated-network'],
+                 'custom Docker networks are local to the Docker backend')]:
+            with self.subTest(options=options):
+                invalid = self.run_harness(*options)
+                self.assertEqual(invalid.returncode, codes['failed'], invalid.stderr)
+                self.assertIn(diagnostic, invalid.stderr)
+                self.assertEqual(invalid.stdout, '')
+                self.assertEqual(list(self.dir.iterdir()), [])
 
         self.args[self.args.index('--max-turns') + 1] = '0'
         result = self.run_harness()

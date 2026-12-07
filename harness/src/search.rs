@@ -604,7 +604,7 @@ impl Harness {
         }
         let mut winner = None;
         let mut reports = Vec::new();
-        let mut error = None;
+        let mut errors = Vec::new();
         while let Some(joined) = running.join_next().await {
             match joined.map_err(anyhow::Error::from).and_then(|r| r) {
                 Ok(result) => {
@@ -627,14 +627,14 @@ impl Harness {
                         match self.publish(v).await {
                             Ok(p) => winner = Some(p),
                             Err(e) => {
-                                error = Some(e);
+                                errors.push(e);
                                 self.stop.cancel();
                             }
                         }
                     }
                 }
                 Err(e) => {
-                    error = Some(e);
+                    errors.push(e);
                     self.stop.cancel();
                 }
             }
@@ -652,6 +652,9 @@ impl Harness {
             "run_end",
             json!({"usage": self.usage.lock().unwrap().clone()}),
         );
+        let error = errors
+            .into_iter()
+            .reduce(|first, other| first.context(format!("another lead failed ({other:#})")));
         if let Err(prune_error) = pruned {
             return match error {
                 Some(error) => {
