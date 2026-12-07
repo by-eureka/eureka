@@ -35,6 +35,15 @@ fn source_lines(bytes: &[u8]) -> usize {
         + usize::from(!bytes.is_empty() && !bytes.ends_with(b"\n"))
 }
 
+fn append_attempt_error(error: &mut Option<String>, detail: String) {
+    if let Some(existing) = error {
+        existing.push('\n');
+        existing.push_str(&detail);
+    } else {
+        *error = Some(detail);
+    }
+}
+
 /// Everything the attempts of one run share. Per-attempt state is in tools::Ctx.
 pub struct Harness {
     pub task: Task,
@@ -406,7 +415,7 @@ impl Harness {
                 ),
             };
             if let Err(error) = children.lock().await.close().await {
-                outcome.error = Some(format!("child cleanup: {error:#}"));
+                append_attempt_error(&mut outcome.error, format!("child cleanup: {error:#}"));
             }
             self.usage.lock().unwrap().add(&outcome.usage);
             let mut result = AttemptResult {
@@ -486,7 +495,7 @@ impl Harness {
             }) {
                 Ok(frozen) => Some(frozen),
                 Err(error) => {
-                    outcome.error = Some(format!("capture: {error:#}"));
+                    append_attempt_error(&mut outcome.error, format!("capture: {error:#}"));
                     None
                 }
             };
