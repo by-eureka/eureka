@@ -127,7 +127,7 @@ use std::fmt;
 use std::fs::{self, DirBuilder, File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -152,9 +152,6 @@ impl RelPath {
             || s.contains(['\0', '\\'])
             || s.split('/')
                 .any(|c| c.is_empty() || c == "." || c == ".." || c.len() > 255)
-            || Path::new(s)
-                .components()
-                .any(|c| !matches!(c, Component::Normal(_)))
         {
             return Err(Error::InvalidPath(s.to_owned()));
         }
@@ -565,16 +562,9 @@ impl Pool {
         if matches!(self.0.snapshot.0.get(&target), Some(Entry::Directory)) {
             return Err(Error::InvalidConfiguration("target is a directory".into()));
         }
-        if let Some(parent) = target
-            .as_path()
-            .parent()
-            .filter(|p| !p.as_os_str().is_empty())
-        {
-            let parent = RelPath::new(
-                parent
-                    .to_str()
-                    .ok_or_else(|| Error::InvalidPath(target.0.clone()))?,
-            )?;
+        if let Some((parent, _)) = target.as_str().rsplit_once('/') {
+            // Every prefix of a validated RelPath is also a valid RelPath.
+            let parent = RelPath(parent.to_owned());
             if !matches!(self.0.snapshot.0.get(&parent), Some(Entry::Directory)) {
                 return Err(Error::InvalidConfiguration(
                     "target parent is absent from the template".into(),
@@ -610,32 +600,42 @@ impl Pool {
             if !entry.file_type()?.is_dir() {
                 continue;
             }
-            let lease = match OpenOptions::new()
+            let _lease = match OpenOptions::new()
                 .read(true)
                 .write(true)
                 .custom_flags(O_NOFOLLOW | O_NONBLOCK)
                 .open(entry.path().join("lease"))
             {
-                Ok(f) => f,
+                Ok(lease) => {
+                    let try_lock = || {
+                        #[cfg(test)]
+                        tests::filesystem_fault(tests::FsOperation::PruneLock)
+                            .map_err(fs::TryLockError::Error)?;
+                        lease.try_lock()
+                    };
+                    match try_lock() {
+                        Ok(()) => Some(lease),
+                        Err(fs::TryLockError::WouldBlock) => continue,
+                        Err(fs::TryLockError::Error(e)) => return Err(e.into()),
+                    }
+                }
                 Err(e) if e.kind() == io::ErrorKind::NotFound => {
                     // No allocator can be between mkdir and lease creation
                     // while we hold allocation-lock. This is a crash remnant.
-                    match fs::remove_dir_all(entry.path()) {
-                        Ok(()) => count += 1,
-                        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-                        Err(e) => return Err(e.into()),
-                    }
-                    continue;
+                    None
                 }
                 Err(e) => return Err(e.into()),
             };
-            match lease.try_lock() {
-                Ok(()) => {
-                    fs::remove_dir_all(entry.path())?;
-                    count += 1;
-                }
-                Err(fs::TryLockError::WouldBlock) => {}
-                Err(fs::TryLockError::Error(e)) => return Err(e.into()),
+            let remove = || {
+                #[cfg(test)]
+                tests::filesystem_fault(tests::FsOperation::PruneRemove)?;
+                fs::remove_dir_all(entry.path())
+            };
+            match remove() {
+                Ok(()) => count += 1,
+                // Dropping an attempt removes its directory before releasing its lease.
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                Err(e) => return Err(e.into()),
             }
         }
         Ok(count)
@@ -809,13 +809,11 @@ impl Task {
             #[cfg(test)]
             commit_fault(2)?;
             sync_dir(&self.pool.0.run.join("scratch"))?;
-            let mut current = Some(self.result_dir.as_path());
-            while let Some(path) = current {
+            for path in self.result_dir.ancestors() {
                 sync_dir(path)?;
                 if path == self.pool.0.run {
                     break;
                 }
-                current = path.parent();
             }
             Ok(())
         })();
@@ -1065,19 +1063,18 @@ fn child_dir(dir: &Dir, name: &str) -> io::Result<Dir> {
 
 fn parent_beneath(root: &Path, rel: &RelPath) -> Result<(Dir, String), Error> {
     let mut dir = Dir::from_std_file(open_dir(root)?);
-    let mut parts = rel.0.split('/').peekable();
-    while let Some(part) = parts.next() {
-        if parts.peek().is_none() {
-            return Ok((dir, part.to_owned()));
-        }
+    let (parents, name) = rel.as_str().rsplit_once('/').unwrap_or(("", rel.as_str()));
+    for part in parents.split_terminator('/') {
         dir = child_dir(&dir, part)?;
     }
-    Err(Error::InvalidPath(rel.0.clone()))
+    Ok((dir, name.to_owned()))
 }
 
 fn read_regular(dir: &Dir, name: &str, limit: u64) -> Result<Vec<u8>, Error> {
     // NONBLOCK prevents a malicious FIFO substitution from blocking open.
-    let file = dir.open_with(
+    #[cfg(test)]
+    tests::filesystem_fault(tests::FsOperation::ReadRegular)?;
+    let mut file = dir.open_with(
         name,
         CapOpenOptions::new()
             .read(true)
@@ -1090,8 +1087,14 @@ fn read_regular(dir: &Dir, name: &str, limit: u64) -> Result<Vec<u8>, Error> {
     if metadata.len() > limit {
         return Err(Error::LimitExceeded("file bytes"));
     }
+    read_bounded(&mut file, limit)
+}
+
+fn read_bounded(reader: &mut dyn Read, limit: u64) -> Result<Vec<u8>, Error> {
     let mut bytes = Vec::new();
-    file.take(limit.saturating_add(1)).read_to_end(&mut bytes)?;
+    reader
+        .take(limit.saturating_add(1))
+        .read_to_end(&mut bytes)?;
     if bytes.len() as u64 > limit {
         return Err(Error::LimitExceeded("file bytes"));
     }
@@ -1108,24 +1111,34 @@ pub fn read_beneath(root: &Path, rel: &RelPath, limit: u64) -> Result<Vec<u8>, E
 /// The parent directory must already exist.
 pub fn replace_beneath(root: &Path, rel: &RelPath, bytes: &[u8]) -> Result<(), Error> {
     let (parent, name) = parent_beneath(root, rel)?;
-    let mode = match parent.symlink_metadata(&name) {
+    let metadata = || {
+        #[cfg(test)]
+        tests::filesystem_fault(tests::FsOperation::ReplaceMetadata)?;
+        parent.symlink_metadata(&name)
+    };
+    let mode = match metadata() {
         Ok(m) if m.is_file() => 0o600 | (m.permissions().mode() & 0o111),
         Ok(_) => return Err(Error::UnsupportedEntry(rel.as_path().to_owned())),
         Err(e) if e.kind() == io::ErrorKind::NotFound => 0o600,
         Err(e) => return Err(e.into()),
     };
     let temporary = format!(".write-{}", next_id());
-    let mut file = parent
-        .open_with(
+    let open_stage = || {
+        #[cfg(test)]
+        tests::filesystem_fault(tests::FsOperation::ReplaceStage)?;
+        parent.open_with(
             &temporary,
             CapOpenOptions::new()
                 .write(true)
                 .create_new(true)
                 .mode(mode),
-        )?
-        .into_std();
+        )
+    };
+    let mut file = open_stage()?.into_std();
     let result = (|| -> io::Result<()> {
         file.set_permissions(fs::Permissions::from_mode(mode))?;
+        #[cfg(test)]
+        tests::filesystem_fault(tests::FsOperation::ReplaceWrite)?;
         file.write_all(bytes)?;
         parent.rename(&temporary, &parent, &name)
     })();
@@ -1136,6 +1149,10 @@ pub fn replace_beneath(root: &Path, rel: &RelPath, bytes: &[u8]) -> Result<(), E
 }
 
 fn write_new(path: &Path, bytes: &[u8], mode: u32, durable: bool) -> io::Result<()> {
+    #[cfg(test)]
+    if path.file_name().is_some_and(|name| name == "metadata") {
+        tests::filesystem_fault(tests::FsOperation::WriteMetadata)?;
+    }
     let mut file = OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -1225,14 +1242,20 @@ struct OwnedDir {
 
 impl OwnedDir {
     fn create(parent: &Path, prefix: &str) -> io::Result<Self> {
+        Self::allocate(parent, prefix, &mut next_id)
+    }
+
+    fn allocate(parent: &Path, prefix: &str, id: &mut dyn FnMut() -> String) -> io::Result<Self> {
         for _ in 0..100 {
-            let path = parent.join(format!("{prefix}-{}", next_id()));
+            let path = parent.join(format!("{prefix}-{}", id()));
             match private_dir(&path) {
                 Ok(()) => {}
                 Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
                 Err(e) => return Err(e),
             }
             let lease = (|| -> io::Result<File> {
+                #[cfg(test)]
+                tests::filesystem_fault(tests::FsOperation::CreateLease)?;
                 let file = OpenOptions::new()
                     .read(true)
                     .write(true)

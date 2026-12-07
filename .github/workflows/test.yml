@@ -135,7 +135,7 @@ jobs:
           ' harness-unit.json
           jq -e '
             [.data[].files[] | select(.filename | endswith("/worktrees/src/lib.rs")) | .summary] as $worktrees
-            | if ($worktrees | length == 1 and all(.[]; .lines.percent >= 95 and .functions.percent >= 95))
+            | if ($worktrees | length == 1 and all(.[]; [.lines, .functions] | all(.[]; .count > 0 and .covered == .count)))
               then $worktrees[] | {lines, functions} else error("Worktree unit coverage: \($worktrees)") end
           ' worktrees-unit.json
       - name: Check and summarize first-party branch coverage
@@ -160,7 +160,7 @@ jobs:
             | if ($files | length == 2 and all(.[]; .branches.count > 0 and .branches.covered == .branches.count))
               then $files[] else error("Incomplete guide or trace branch coverage: \($files)") end
           ' harness-unit.json
-          jq -e '.data[0].totals.branches.percent >= 90' worktrees-unit.json
+          jq -e '.data[0].totals.branches | .count > 0 and .covered == .count' worktrees-unit.json
       - name: Identify missing lines when the controller coverage check fails
         if: failure() && hashFiles('harness-unit.lcov') != ''
         run: |

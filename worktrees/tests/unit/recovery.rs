@@ -93,10 +93,14 @@ fn changing_the_configuration_is_distinct_from_a_missing_store() {
             max_depth,
             ..Options::default()
         };
-        assert!(matches!(
-            Pool::open(pool.store(), options, Arc::new(Accept)),
-            Err(Error::PolicyMismatch)
-        ));
+        let Err(error) = Pool::open(pool.store(), options, Arc::new(Accept)) else {
+            panic!("pool reopened with different options");
+        };
+        assert!(matches!(error, Error::PolicyMismatch));
+        assert_eq!(
+            error.to_string(),
+            "pool options or verifier policy do not match"
+        );
     }
     fs::remove_file(pool.store().join("metadata")).unwrap();
     assert!(
@@ -199,6 +203,13 @@ fn a_transient_verifier_failure_keeps_the_frozen_candidate_retryable() {
         panic!("first verification should time out")
     };
     assert!(matches!(&failure, Error::VerifierFailed(e) if e.kind() == io::ErrorKind::TimedOut));
+    assert_eq!(
+        failure.to_string(),
+        format!(
+            "verifier failed: {}",
+            io::Error::from(io::ErrorKind::TimedOut)
+        )
+    );
     assert!(failure.source().unwrap().is::<io::Error>());
     assert!(t.winner().unwrap().is_none());
     assert_eq!(
@@ -801,6 +812,13 @@ fn copying_a_project_identifies_unrepresentable_filenames_and_runtime_sockets() 
     assert!(matches!(error, Error::InvalidPath(reason) if reason == "non-UTF-8 filename"));
     assert!(!copy.exists());
     fs::remove_file(invalid_name).unwrap();
+
+    let invalid_path = f.source.join("proof\\name.lean");
+    fs::write(&invalid_path, b"proof").unwrap();
+    let error = copy_template(&f.source, &copy, &Options::default()).unwrap_err();
+    assert!(matches!(error, Error::InvalidPath(path) if path == "proof\\name.lean"));
+    assert!(!copy.exists());
+    fs::remove_file(invalid_path).unwrap();
 
     let socket = f.source.join("editor.sock");
     let listener = UnixListener::bind(&socket).unwrap();

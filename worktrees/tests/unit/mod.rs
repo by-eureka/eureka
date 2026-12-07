@@ -1,5 +1,32 @@
 use super::*;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum FsOperation {
+    CreateLease,
+    PruneLock,
+    PruneRemove,
+    ReadRegular,
+    ReplaceMetadata,
+    ReplaceStage,
+    ReplaceWrite,
+    WriteMetadata,
+}
+
+thread_local! {
+    static FILESYSTEM_FAULT: std::cell::Cell<Option<(FsOperation, io::ErrorKind)>> =
+        const { std::cell::Cell::new(None) };
+}
+
+pub(super) fn filesystem_fault(operation: FsOperation) -> io::Result<()> {
+    FILESYSTEM_FAULT.with(|fault| match fault.get() {
+        Some((pending, kind)) if operation == pending => {
+            fault.set(None);
+            Err(kind.into())
+        }
+        _ => Ok(()),
+    })
+}
+
 struct Accept;
 impl Verifier for Accept {
     fn policy_id(&self) -> &str {
@@ -63,8 +90,9 @@ fn path_limits_count_utf8_bytes_and_preserve_lean_names() {
     let at_limit = format!("{prefix}{}/x", "y".repeat(254));
     assert_eq!(at_limit.len(), 4096);
     assert!(RelPath::new(&at_limit).is_ok());
+    let too_long = at_limit + "x";
     assert!(matches!(
-        RelPath::new(at_limit + "x"),
+        RelPath::new(too_long.as_str()),
         Err(Error::InvalidPath(_))
     ));
 }
@@ -185,4 +213,5 @@ fn error_after_rename_reports_visible_commit_and_retry_keeps_winner() {
     assert_eq!(fs::read(second.published().file()).unwrap(), b"first proof");
 }
 
+mod filesystem;
 mod recovery;
