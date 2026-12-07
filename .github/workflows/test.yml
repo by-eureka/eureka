@@ -112,9 +112,9 @@ jobs:
         run: |
           jq '.data[].totals | {lines,functions,regions}' harness-unit.json worktrees-unit.json
           jq -e '
-            [.data[].files[] | select(.filename | test("/harness/src/(agent|compaction|lean_text|prompt|proof_files|runtime|tapis|tools)[.]rs$"))
+            [.data[].files[] | select(.filename | test("/harness/src/(agent|compaction|lean_text|prompt|proof_files|runtime|tapis|tools|trace|workflow)[.]rs$"))
               | {file: .filename, lines: .summary.lines, functions: .summary.functions}] as $files
-            | if ($files | length == 8 and all(.[]; [.lines, .functions] | all(.[]; .count > 0 and .covered == .count)))
+            | if ($files | length == 10 and all(.[]; [.lines, .functions] | all(.[]; .count > 0 and .covered == .count)))
               then $files[] else error("Incomplete controller coverage: \($files)") end
           ' harness-unit.json
           jq -e '
@@ -158,7 +158,7 @@ jobs:
       - name: Identify missing lines when the controller coverage check fails
         if: failure() && hashFiles('harness-unit.lcov') != ''
         run: |
-          awk '/^SF:/ {file=substr($0,4)} /^DA:[0-9]+,0$/ && file ~ /\/harness\/src\/(agent|compaction|lean_text|prompt|proof_files|responses|runtime|search|tapis|tools|verify)\.rs$/ {print file, $0}' harness-unit.lcov
+          awk '/^SF:/ {file=substr($0,4)} /^DA:[0-9]+,0$/ && file ~ /\/harness\/src\/(agent|compaction|lean_text|prompt|proof_files|responses|runtime|search|tapis|tools|trace|verify|workflow)\.rs$/ {print file, $0}' harness-unit.lcov
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: ${{ !cancelled() }}
         with:
