@@ -34,6 +34,10 @@ The native Lean 4.35 CI job saves the tool event from its oversized batch as the
 
 The multi-file patch example records a tool call, the proof sources before and after, and the summary shown by trace readers. Update headers carry the full relative path, including spaces. The line endings in the patch can differ from the ones in the proof files. Only a successful tool call changes the candidate. [Patch trace example](v1/patch-trace.json)
 
+## Group tool calls in a partial trace
+
+Each `tool_start` and `tool` record carries the model turn that issued the call. Match the records by `attempt` and `call_id`. Use the recorded `turn` even when the current page omits the model event. Older tool records can use the preceding model turn for that attempt when it is available. [Selected records from a two-turn run](v1/tool-turns.jsonl)
+
 ## Recover a model stream
 
 The controller uses server-sent events from `POST /responses`. The [terminal event examples](v1/model-stream.json) give the expected action for each wire shape. A token limit lets the agent continue with the items it received. A context limit sends the conversation through compaction. A transient failure retries the same request and discards the failed attempt’s items. The raw stream capture keeps each attempt under its own `try` number.

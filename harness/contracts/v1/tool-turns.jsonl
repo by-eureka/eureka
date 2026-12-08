@@ -1,0 +1,4 @@
+{"event":"tool_start","attempt":"lead","turn":1,"call_id":"read","name":"read_file"}
+{"event":"tool","attempt":"lead","turn":1,"call_id":"read","name":"read_file"}
+{"event":"tool_start","attempt":"lead","turn":2,"call_id":"done","name":"submit"}
+{"event":"tool","attempt":"lead","turn":2,"call_id":"done","name":"submit"}
