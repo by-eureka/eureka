@@ -227,7 +227,7 @@ async fn run_loop(
             let output = tokio::select! {
                 biased;
                 _ = ctx.stop.cancelled() => { outcome.termination = "cancelled".into(); break 'turns; }
-                output = invoke(tools, call_id, name, arguments, ctx) => output,
+                output = invoke(tools, call_id, name, arguments, outcome.turns, ctx) => output,
             };
             items.push(Item::output(call_id, output));
             if let Some(ending) = ctx.ending.lock().unwrap().as_ref() {
@@ -257,13 +257,14 @@ async fn invoke(
     call_id: &str,
     name: &str,
     arguments: &str,
+    turn: usize,
     ctx: &Ctx,
 ) -> String {
     let started = Instant::now();
     ctx.trace.event(
         &ctx.id,
         "tool_start",
-        json!({"call_id": call_id, "name": name, "arguments": arguments}),
+        json!({"turn": turn, "call_id": call_id, "name": name, "arguments": arguments}),
     );
     let output = match (
         tools.iter().find(|t| t.spec().name == name),
@@ -287,7 +288,7 @@ async fn invoke(
     ctx.trace.event(
         &ctx.id,
         "tool",
-        json!({"call_id": call_id, "name": name, "error": output.starts_with("ERROR:"), "arguments": arguments, "ms": started.elapsed().as_millis(), "output": output}),
+        json!({"turn": turn, "call_id": call_id, "name": name, "error": output.starts_with("ERROR:"), "arguments": arguments, "ms": started.elapsed().as_millis(), "output": output}),
     );
     output
 }

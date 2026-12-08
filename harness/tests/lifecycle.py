@@ -999,8 +999,11 @@ exec "$REAL_DOCKER" "$@"
         self.assertEqual(lead['status'], 'verified')
         self.assertEqual(child['status'], 'finished')
         trace = Path(self.args[self.args.index('--trace') + 1])
-        events = [e for e in map(json.loads, trace.read_text().splitlines())
-                  if e['event'] == 'tool' and e['name'] == 'apply_patch']
+        patch_events = [e for e in map(json.loads, trace.read_text().splitlines())
+                        if e['event'] in ('tool_start', 'tool') and e['name'] == 'apply_patch']
+        self.assertEqual([(e['event'], e['turn']) for e in patch_events],
+                         [('tool_start', 1), ('tool', 1), ('tool_start', 2), ('tool', 2)])
+        events = [e for e in patch_events if e['event'] == 'tool']
         self.assertEqual([e['error'] for e in events], [True, False])
         self.assertEqual(json.loads(events[1]['arguments']), fixture['arguments'])
         self.assertEqual(events[1]['output'], 'Updated ' + ', '.join(sorted(fixture['after'])))

@@ -93,15 +93,39 @@ async fn tool_calls_preserve_order_errors_usage_and_the_first_terminal_action() 
     }
     assert_eq!(outputs[4]["output"], format!("[end of file]\n{PROOF}"));
     let events = attempt.events();
-    let calls: Vec<_> = events
+    for kind in ["tool_start", "tool"] {
+        let calls: Vec<_> = events
+            .iter()
+            .filter(|e| e["event"] == kind)
+            .map(|e| (e["call_id"].as_str().unwrap(), e["turn"].as_u64()))
+            .collect();
+        assert_eq!(
+            calls,
+            [
+                ("unknown", Some(1)),
+                ("bad-json", Some(1)),
+                ("bad-path", Some(1)),
+                ("write", Some(1)),
+                ("read", Some(1)),
+                ("done", Some(2))
+            ],
+            "{kind}"
+        );
+    }
+    let partial_trace: Vec<Value> = events
         .iter()
-        .filter(|e| e["event"] == "tool")
-        .map(|e| e["call_id"].as_str().unwrap())
+        .filter(|e| matches!(e["event"].as_str(), Some("tool_start" | "tool")))
+        .filter(|e| matches!(e["call_id"].as_str(), Some("read" | "done")))
+        .map(|e| {
+            json!({"event":e["event"], "attempt":e["attempt"], "turn":e["turn"],
+                   "call_id":e["call_id"], "name":e["name"]})
+        })
         .collect();
-    assert_eq!(
-        calls,
-        ["unknown", "bad-json", "bad-path", "write", "read", "done"]
-    );
+    let expected: Vec<Value> = include_str!("../../contracts/v1/tool-turns.jsonl")
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(partial_trace, expected);
 }
 
 #[tokio::test]
