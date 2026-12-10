@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Build the native Beam/Lean image and extract its prepared packages.
-# IMAGE defaults to BEAM_IMAGE (eureka-lean:dev); PACKAGES must be a new directory.
+# IMAGE defaults to BEAM_IMAGE (eureka-lean:stable); PACKAGES must be a new directory.
 set -euo pipefail
 source "$(dirname "$0")/env.sh"
 cd "$ROOT"

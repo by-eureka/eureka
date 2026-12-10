@@ -5,7 +5,7 @@ The optional TACC test uses the operator's Pods allocation.
 Build the harness and native runtime image, then from the repository root:
     python3 -m pip install -r harness/tests/requirements.txt  # in a test venv
     export HARNESS_PACKAGES=/path/to/lean-packages
-    export HARNESS_IMAGE=eureka-lean:dev
+    export HARNESS_IMAGE=eureka-lean:stable
     python3 harness/tests/lifecycle.py -v
 
 Set HARNESS_CORE_ONLY=1 for a Lean-core image and an empty packages directory.
@@ -1321,7 +1321,7 @@ exec "$REAL_DOCKER" "$@"
             return [dict(type='message', role='assistant', content=[dict(type='output_text', text='search smoke complete')])]
         self.server.respond = respond
         self.args[self.args.index('--image') + 1] = os.environ['HARNESS_RETRIEVAL_IMAGE']
-        result = self.run_harness('--network', os.getenv('HARNESS_RETRIEVAL_NETWORK', 'eureka-dev-agents'),
+        result = self.run_harness('--network', os.getenv('HARNESS_RETRIEVAL_NETWORK', 'eureka-stable-agents'),
                                   '--mcp', str(ROOT/'tools/retrieval/mcp.json'), timeout=420)
         self.assertEqual(result.returncode, 2, result.stderr)
         self.assertEqual(len(observed), 4, result.stderr)

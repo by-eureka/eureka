@@ -1,4 +1,4 @@
-"""Exercise development launch and service isolation without Docker or a model."""
+"""Exercise stable launch and service isolation without Docker or a model."""
 import json
 import os
 from pathlib import Path
@@ -66,9 +66,9 @@ store = Path(sys.argv[sys.argv.index('--store') + 1])
     def calls(self):
         return [json.loads(line) for line in self.log.read_text().splitlines()]
 
-    def test_default_launches_use_dev_images_and_packages(self):
-        for retrieval, image, network in [('0', 'eureka-lean:dev', 'none'),
-                                          ('1', 'eureka-agent:dev', 'eureka-dev-agents')]:
+    def test_default_launches_use_stable_images_and_packages(self):
+        for retrieval, image, network in [('0', 'eureka-lean:stable', 'none'),
+                                          ('1', 'eureka-agent:stable', 'eureka-stable-agents')]:
             with self.subTest(retrieval=retrieval):
                 run = self.root / ('run-' + retrieval)
                 result = self.script('run.sh', self.root, run, RETRIEVAL=retrieval)
@@ -81,25 +81,25 @@ store = Path(sys.argv[sys.argv.index('--store') + 1])
                 argv = json.loads(saved.read_text())
                 self.assertEqual(argv[argv.index('--image') + 1], image)
                 self.assertEqual(argv[argv.index('--network') + 1], network)
-                self.assertEqual(argv[argv.index('--packages') + 1], str(self.root / 'lean-packages-dev'))
+                self.assertEqual(argv[argv.index('--packages') + 1], str(self.root / 'lean-packages-stable'))
                 self.assertEqual('--mcp' in argv, retrieval == '1')
 
-    def test_retrieval_setup_and_stop_use_the_dev_project(self):
+    def test_retrieval_setup_and_stop_use_the_stable_project(self):
         for script in ('setup-retrieval.sh', 'stop-services.sh'):
             result = self.script(script)
             self.assertEqual(result.returncode, 0, result.stderr)
         calls = self.calls()
-        self.assertIn(['network', 'create', '--internal', 'eureka-dev-agents'],
+        self.assertIn(['network', 'create', '--internal', 'eureka-stable-agents'],
                       [c['args'] for c in calls])
         build, = [c['args'] for c in calls if c['args'][0] == 'build']
-        self.assertEqual(build[build.index('-t') + 1], 'eureka-agent:dev')
-        self.assertIn('BEAM_IMAGE=eureka-lean:dev', build)
+        self.assertEqual(build[build.index('-t') + 1], 'eureka-agent:stable')
+        self.assertIn('BEAM_IMAGE=eureka-lean:stable', build)
         compose = [c for c in calls if c['args'][0] == 'compose']
         self.assertEqual(len(compose), 2)
         for call in compose:
-            self.assertEqual(call['args'][1:3], ['-p', 'eureka-retrieval-dev'])
-            self.assertEqual(call['image'], 'eureka-retrieval:dev')
-            self.assertEqual(call['network'], 'eureka-dev-agents')
+            self.assertEqual(call['args'][1:3], ['-p', 'eureka-retrieval-stable'])
+            self.assertEqual(call['image'], 'eureka-retrieval:stable')
+            self.assertEqual(call['network'], 'eureka-stable-agents')
         self.assertEqual(compose[-1]['args'][-1], 'down')
 
     def test_custom_runtime_settings_reach_both_setup_and_cleanup(self):

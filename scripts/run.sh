@@ -11,10 +11,10 @@
 #   MAX_TURNS              default 200
 #   MAX_OUTPUT_TOKENS      default 200000, reasoning included; input plus output
 #                          must fit the server's context window
-#   IMAGE                  sandbox image (default: BEAM_IMAGE, eureka-lean:dev)
+#   IMAGE                  sandbox image (default: BEAM_IMAGE, eureka-lean:stable)
 #   NETWORK                defaults to none; retrieval uses RETRIEVAL_NETWORK
 #   RETRIEVAL=1            add the tools from setup-retrieval.sh; defaults IMAGE to
-#                          AGENT_IMAGE, eureka-agent:dev (a custom IMAGE must include the retrieval client)
+#                          AGENT_IMAGE, eureka-agent:stable (a custom IMAGE must include the retrieval client)
 #   LOGPROBS=false         explicitly allow missing token probabilities (default: require them)
 # Requests, responses, reasoning and stream events are captured for every attempt.
 # Run `harness/target/debug/harness --help` for the other flags.

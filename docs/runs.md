@@ -2,7 +2,7 @@
 
 ## Start a proof run
 
-Start on a Linux host with the [dev runtime and prepared packages](../harness/deploy/README.md#setup). The [core project](../examples/core) already has two arithmetic goals with proof holes. A model run uses your provider account.
+Start on a Linux host with the [stable runtime and prepared packages](../harness/deploy/README.md#setup). The [core project](../examples/core) already has two arithmetic goals with proof holes. A model run uses your provider account.
 
 From the repository root, start a background run in a **new** output directory. This example uses the wrapper's default DeepSeek endpoint and explicitly allows replies without token log probabilities.
 

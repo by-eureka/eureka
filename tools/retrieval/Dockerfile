@@ -1,5 +1,5 @@
 # syntax=docker/dockerfile:1
-ARG BEAM_IMAGE=eureka-lean:dev
+ARG BEAM_IMAGE=eureka-lean:stable
 FROM ${BEAM_IMAGE} AS python
 USER root
 # Published Beam images keep the prepared project under /opt. Source builds use /project.

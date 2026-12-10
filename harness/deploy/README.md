@@ -2,12 +2,12 @@
 
 By default the harness starts a local Docker container for each attempt. For remote execution it can create a [TACC pod per attempt](#tacc-proof-pods). Each container runs its own Beam MCP server and has a private writable Lean project with read-only prepared dependencies. Model credentials stay on the controller. Local Docker containers use `--network none` by default.
 
-This runtime belongs to the `dev` channel. Keep it in a separate checkout from
-stable `main`; see [development and promotion](../../CONTRIBUTING.md).
+This runtime belongs to the stable `main` channel. Keep it in a separate checkout from
+`dev`; see [development and promotion](../../CONTRIBUTING.md).
 
 ## Setup
 
-Start from the root of a separate Linux dev checkout with Rust 1.91+, Python 3.10+, Docker, elan and Bubblewrap. Check that `docker info` and `systemd-run --user --wait --pipe --quiet true` succeed as the user who will run Eureka. The host verifier uses the template’s Lean toolchain.
+Start from the root of a separate Linux stable checkout with Rust 1.91+, Python 3.10+, Docker, elan and Bubblewrap. Check that `docker info` and `systemd-run --user --wait --pipe --quiet true` succeed as the user who will run Eureka. The host verifier uses the template’s Lean toolchain.
 
 ```bash
 elan toolchain install "$(cat examples/simple/lean-toolchain)"
@@ -16,7 +16,7 @@ scripts/build.sh
 scripts/setup-runtime.sh
 ```
 
-`setup-runtime.sh` builds `eureka-lean:dev` from the pinned Beam submodule revision, verifies the downloaded Lean release checksum, prepares the pinned Mathlib cache, and extracts packages into `lean-packages-dev/`. Set `IMAGE` and `PACKAGES` to use different names. Package extraction publishes the directory only after it completes; an existing destination is never overwritten.
+`setup-runtime.sh` builds `eureka-lean:stable` from the pinned Beam submodule revision, verifies the downloaded Lean release checksum, prepares the pinned Mathlib cache, and extracts packages into `lean-packages-stable/`. Set `IMAGE` and `PACKAGES` to use different names. Package extraction publishes the directory only after it completes; an existing destination is never overwritten.
 
 The default template, image and packages must be upgraded together. Before calling the model, the harness checks package git revisions and compares the image's compiler commit with the template's host compiler. It then uses the image's immutable ID for the run.
 
@@ -41,7 +41,7 @@ If LiteLLM also requires a bearer key, omit `NO_BEARER_AUTH` and supply the Lite
 
 ## Nix environment for CRAFT
 
-Use Nix 2.27+ with flakes enabled and a Git checkout with submodules. For a downstream flake, use `git+https://github.com/by-eureka/eureka?ref=dev&submodules=1` and commit the consumer's lock file.
+Use Nix 2.27+ with flakes enabled and a Git checkout with submodules. For a downstream flake, use `git+https://github.com/by-eureka/eureka?ref=main&submodules=1` and commit the consumer's lock file.
 
 ```bash
 nix build --no-link .#runtimeSource .#buildTools
@@ -77,10 +77,10 @@ cargo test --locked --manifest-path harness/Cargo.toml --lib --test responses
 python3 -m unittest discover -s harness/tests -p 'test_*.py'
 cargo test --locked --manifest-path worktrees/Cargo.toml
 cargo test --locked --manifest-path harness/Cargo.toml --test lake_verifier -- --ignored --nocapture
-HARNESS_IMAGE=eureka-lean:dev cargo test --locked --manifest-path harness/Cargo.toml --test sandbox -- --ignored --nocapture
+HARNESS_IMAGE=eureka-lean:stable cargo test --locked --manifest-path harness/Cargo.toml --test sandbox -- --ignored --nocapture
 python3 -m venv .venv
 .venv/bin/pip install -r harness/tests/requirements.txt
-HARNESS_PACKAGES="$PWD/lean-packages-dev" HARNESS_IMAGE=eureka-lean:dev .venv/bin/python harness/tests/lifecycle.py -v
+HARNESS_PACKAGES="$PWD/lean-packages-stable" HARNESS_IMAGE=eureka-lean:stable .venv/bin/python harness/tests/lifecycle.py -v
 ```
 
 ### Coverage
@@ -101,7 +101,7 @@ The lifecycle suite uses scripted HTTP responses with real Docker, Beam and veri
 For a bounded real-model check, set `DEEPSEEK_API_KEY` in the environment and run:
 
 ```bash
-python3 scripts/smoke-model.py --packages "$PWD/lean-packages-dev" --output runs/model-smoke
+python3 scripts/smoke-model.py --packages "$PWD/lean-packages-stable" --output runs/model-smoke
 ```
 
 This checks arithmetic and Mathlib proofs with `deepseek-flash`, at most 12 turns each. It explicitly disables logprobs because DeepSeek tool-only responses can omit them. Normal runs retain the strict logprob default. Results and proof artifacts are saved under the chosen output directory; credentials are not saved.

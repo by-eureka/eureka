@@ -4,7 +4,7 @@ The Rust controller and independent verifier run on the operator's machine. Each
 
 ## Build the worker image
 
-From the repository root, build a new x86 image using the dev checkout and its pinned submodule. Choose an unused release tag in the allowlisted Docker Hub repository.
+From the repository root, build a new x86 image using the stable checkout and its pinned submodule. Choose an unused release tag in the allowlisted Docker Hub repository.
 
 ```bash
 export BEAM_REV="$(git -C lean-beam rev-parse HEAD)"
@@ -13,7 +13,7 @@ docker buildx bake -f harness/deploy/tapis/bake.hcl pod --load
 docker push "$IMAGE"
 ```
 
-The build contexts admit only the dev template, the SDK Dockerfile and the pod entrypoint. The worker runs as an unprivileged user and its prepared Lean and Mathlib files are owned by root. Proof commands inherit a syscall filter that prevents opening internet sockets. The optional Docker retrieval network is available with the Docker backend.
+The build contexts admit only the checkout's template, the SDK Dockerfile and the pod entrypoint. The worker runs as an unprivileged user and its prepared Lean and Mathlib files are owned by root. Proof commands inherit a syscall filter that prevents opening internet sockets. The optional Docker retrieval network is available with the Docker backend.
 
 ## Start a remote attempt
 
@@ -48,7 +48,7 @@ To test multi-file edits and helper isolation on two real TACC pods, set `TAPIS_
 cargo build --locked --manifest-path harness/Cargo.toml
 python3 -m venv .venv
 .venv/bin/pip install -r harness/tests/requirements.txt
-HARNESS_PACKAGES="$PWD/lean-packages-dev" HARNESS_IMAGE="$IMAGE" \
+HARNESS_PACKAGES="$PWD/lean-packages-stable" HARNESS_IMAGE="$IMAGE" \
   HARNESS_TAPIS_TEST_BACKEND="$PWD/scripts/tapis-pod.py" \
   .venv/bin/python harness/tests/lifecycle.py Lifecycle.test_tapis_multi_file_patch_and_helper_handoff -v
 ```

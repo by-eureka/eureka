@@ -55,4 +55,4 @@ git clone https://github.com/Paul-Passeron/LeanExprEvaluator.git
 scripts/prepare-verisoftbench.py VeriSoftBench LeanExprEvaluator runs/expressions --tasks 266 270
 ~~~
 
-The preparer removes the selected proof bodies at their original locations and checks them against the pinned source. It supports root-layout TOML Lake libraries whose dependencies are available in the dev runtime. When comparing benchmark scores across toolchains, replay the candidate with the project's upstream verifier. Additional importers for PutnamBench, NTP4VC and Verina are in [scripts](../scripts). Run an importer's `--help` for its inputs.
+The preparer removes the selected proof bodies at their original locations and checks them against the pinned source. It supports root-layout TOML Lake libraries whose dependencies are available in the stable runtime. When comparing benchmark scores across toolchains, replay the candidate with the project's upstream verifier. Additional importers for PutnamBench, NTP4VC and Verina are in [scripts](../scripts). Run an importer's `--help` for its inputs.

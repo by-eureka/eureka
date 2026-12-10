@@ -1,7 +1,7 @@
 # Retrieval tools
 
 An optional MCP server that gives Eureka's agents Lean search tools.
-It needs the native Lean/Beam image from [runtime setup](../../harness/deploy/README.md). `scripts/setup-retrieval.sh` creates the internal `eureka-dev-agents` network.
+It needs the native Lean/Beam image from [runtime setup](../../harness/deploy/README.md). `scripts/setup-retrieval.sh` creates the internal `eureka-stable-agents` network.
 
 From the repository root, build the agent image and start the shared service:
 
@@ -15,7 +15,7 @@ Start a fresh run with the retrieval client and service network selected:
 RETRIEVAL=1 scripts/run.sh examples/core runs/with-search
 ```
 
-If you invoke the harness binary directly, pass `--image eureka-agent:dev --network eureka-dev-agents --mcp tools/retrieval/mcp.json`.
+If you invoke the harness binary directly, pass `--image eureka-agent:stable --network eureka-stable-agents --mcp tools/retrieval/mcp.json`.
 
 ## Tools
 
@@ -41,10 +41,10 @@ The first image build compiles Loogle and indexes Mathlib; later starts reuse th
 If you change Beam or Mathlib, rebuild both images and extract matching packages again as described in the [runtime setup](../../harness/deploy/README.md).
 Set `BEAM_IMAGE`, `AGENT_IMAGE`, `RETRIEVAL_IMAGE`, `RETRIEVAL_PROJECT`, and
 `RETRIEVAL_NETWORK` to use another isolated deployment. Use the same settings
-for setup, runs and shutdown. Defaults are `eureka-lean:dev`, `eureka-agent:dev`,
-`eureka-retrieval:dev`, `eureka-retrieval-dev`, and `eureka-dev-agents`.
+for setup, runs and shutdown. Defaults are `eureka-lean:stable`, `eureka-agent:stable`,
+`eureka-retrieval:stable`, `eureka-retrieval-stable`, and `eureka-stable-agents`.
 
-To stop just the development retrieval service, run `scripts/stop-services.sh`.
+To stop just the stable retrieval service, run `scripts/stop-services.sh`.
 This does not target the stable checkout's `eureka-retrieval` project.
 
 ## Tests
@@ -62,7 +62,7 @@ The offline suite drives the shipped MCP client over stdio and the HTTP service 
 To test against the prepared Mathlib index, run the full sandbox lifecycle. With the runtime image built and retrieval running, set `HARNESS_PACKAGES` and `HARNESS_IMAGE` and run:
 
 ```sh
-HARNESS_RETRIEVAL_IMAGE=eureka-agent:dev python3 harness/tests/lifecycle.py Lifecycle.test_retrieval_in_sandbox -v
+HARNESS_RETRIEVAL_IMAGE=eureka-agent:stable python3 harness/tests/lifecycle.py Lifecycle.test_retrieval_in_sandbox -v
 ```
 
 It uses scripted model responses and only the local searches, so it costs nothing.

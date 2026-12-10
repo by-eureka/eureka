@@ -4,9 +4,9 @@ Use `dev` for new work and `main` for the checked stable version. Feature PRs ta
 
 ## Separate checkouts
 
-Use a dedicated clone for each channel. The [quick start](README.md#quick-start) creates a dev checkout. For stable, clone `main` and follow its own setup instructions. Keep each run with its matching checkout, packages and image.
+Use a dedicated clone for each channel. The [quick start](README.md#quick-start) creates a stable checkout. For development, clone `dev` and follow its own setup instructions. Keep each run with its matching checkout, packages and image.
 
-[scripts/env.sh](scripts/env.sh) defines the development image names, package path, Compose project and retrieval network. The harness pins a run to an immutable image ID. Build new dependencies into a **new** `PACKAGES` directory so an active run keeps its original packages. Use `scripts/stop-services.sh` in the matching checkout to stop its retrieval project.
+[scripts/env.sh](scripts/env.sh) defines the stable image names, package path, Compose project and retrieval network. The harness pins a run to an immutable image ID. Build new dependencies into a **new** `PACKAGES` directory so an active run keeps its original packages. Use `scripts/stop-services.sh` in the matching checkout to stop its retrieval project.
 
 ## Everyday work
 

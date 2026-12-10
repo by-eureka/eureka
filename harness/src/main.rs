@@ -44,7 +44,7 @@ struct Cli {
     #[arg(long)]
     packages: PathBuf,
     /// Image containing the Lean SDK and native Beam runtime.
-    #[arg(long, default_value = "eureka-lean:dev")]
+    #[arg(long, default_value = "eureka-lean:stable")]
     image: String,
     /// Execute attempts in TACC Pods using the supplied trusted scripts/tapis-pod.py.
     #[arg(long)]

@@ -64,7 +64,7 @@ def prepare(bench, repo, ids, output):
     available = {pkg["name"] for pkg in manifest["packages"]}
     missing = {req["name"] for req in lake.get("require", [])} - available
     if missing:
-        raise ValueError(f"dev runtime lacks these project dependencies: {sorted(missing)}")
+        raise ValueError(f"stable runtime lacks these project dependencies: {sorted(missing)}")
 
     # Only the pinned libraries and their notices enter the attempt. No Git
     # history, benchmark JSON, original oleans, examples or model answers.
