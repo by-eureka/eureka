@@ -203,7 +203,7 @@ impl Harness {
             tools.push(Arc::new(ApplyPatch));
             tools.push(Arc::new(WriteFile));
         }
-        if self.shell && self.workflow.accepts_proof() {
+        if self.shell && (self.workflow.accepts_proof() || self.workflow.writes_up()) {
             tools.push(Arc::new(Shell {
                 timeout: self.shell_timeout,
             }));

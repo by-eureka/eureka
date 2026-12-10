@@ -604,3 +604,51 @@ async fn an_unreadable_or_oversized_patch_result_keeps_the_proof_unchanged() {
     assert!(error.to_string().contains("exceeds size limit"), "{error}");
     assert_eq!(fs::read_to_string(&file).unwrap(), text);
 }
+
+#[tokio::test]
+async fn research_reports_need_a_claimed_writeup_and_referee_reports_a_verdict() {
+    let a = Attempt::new().await;
+    let research = FinishReport(Workflow::Research);
+    let referee = FinishReport(Workflow::Referee);
+    let note = json!({"note":"induction on n"});
+    let error = a.call(&research, note.clone()).await.unwrap_err();
+    assert!(format!("{error:#}").contains("Writeup.tex"), "{error:#}");
+    let writeup = a.ctx.root.join("Writeup.tex");
+    for (text, expected) in [
+        (
+            "Proof by induction.\n",
+            "must be `% claim: <proved|partial|none>`",
+        ),
+        ("% claim: proved\n", "has no proof below the claim line"),
+    ] {
+        fs::write(&writeup, text).unwrap();
+        let error = a.call(&research, note.clone()).await.unwrap_err();
+        assert!(error.to_string().contains(expected), "{error:#}");
+        assert!(a.ctx.ending.lock().unwrap().is_none());
+    }
+    fs::write(&writeup, "% claim: partial\nThe case n odd is open.\n").unwrap();
+    assert_eq!(a.call(&research, note).await.unwrap(), "reported");
+    assert!(matches!(
+        a.ctx.ending.lock().unwrap().take(),
+        Some(Ending::Report(n)) if n == "induction on n"
+    ));
+    let error = a
+        .call(&referee, json!({"note":"The proof looks right."}))
+        .await
+        .unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("VERDICT: <accept|partial|reject>")
+    );
+    assert!(a.ctx.ending.lock().unwrap().is_none());
+    assert_eq!(
+        a.call(
+            &referee,
+            json!({"note":"VERDICT: reject\nStep 2 fails for n = 1."})
+        )
+        .await
+        .unwrap(),
+        "reported"
+    );
+}

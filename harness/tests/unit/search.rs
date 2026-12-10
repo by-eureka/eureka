@@ -73,10 +73,16 @@ impl Run {
             checked: Mutex::new(Vec::new()),
             contenders: OnceLock::new(),
         });
-        let options = Options {
+        let mut options = Options {
             additional_targets: [RelPath::new("Helper.lean").unwrap()].into(),
             ..Default::default()
         };
+        if workflow.writes_up() {
+            fs::write(source.join("Writeup.tex"), "").unwrap();
+            options
+                .additional_targets
+                .insert(RelPath::new("Writeup.tex").unwrap());
+        }
         let pool = Pool::create(&source, dir.path(), options, verifier.clone()).unwrap();
         let task = pool.task(RelPath::new("Main.lean").unwrap()).unwrap();
         let model = Model::new(replies, false).await;
@@ -369,6 +375,55 @@ async fn independent_reports_are_sorted_and_expose_only_the_review_tools() {
             "spawn_subagents",
         ] {
             assert!(!names.contains(&name), "{name}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn research_leads_save_their_writeup_and_referees_keep_the_project_read_only() {
+    let writeup = "% claim: none\n";
+    for workflow in [Workflow::Research, Workflow::Referee] {
+        let calls = if workflow == Workflow::Research {
+            vec![
+                write("Writeup.tex", writeup),
+                call("finish_report", "note", json!({"note":"no reliable idea"})),
+            ]
+        } else {
+            vec![call(
+                "finish_report",
+                "note",
+                json!({"note":"VERDICT: reject\nNo proof is given."}),
+            )]
+        };
+        let run = Run::new(workflow, vec![Reply::Items(calls)]).await;
+        let a = run.attempt("lead", Role::Lead, None).await;
+        let r = run.saved(&a.id);
+        assert_eq!(r["status"], "reported", "{r}");
+        if workflow == Workflow::Research {
+            let candidate = PathBuf::from(r["candidate"].as_str().unwrap());
+            assert_eq!(
+                fs::read_to_string(candidate.join("Writeup.tex")).unwrap(),
+                writeup
+            );
+        }
+        assert!(run.verifier.checked.lock().unwrap().is_empty());
+        let requests = run.model.finish().await;
+        let names: Vec<_> = requests[0]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|tool| tool["name"].as_str().unwrap())
+            .collect();
+        assert!(names.contains(&"finish_report"));
+        for name in ["submit", "spawn_subagents"] {
+            assert!(!names.contains(&name), "{name}");
+        }
+        for name in ["write_file", "shell"] {
+            assert_eq!(
+                names.contains(&name),
+                workflow == Workflow::Research,
+                "{name}"
+            );
         }
     }
 }

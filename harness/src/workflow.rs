@@ -19,6 +19,8 @@ pub enum Workflow {
     Golf,
     Learn,
     Diagnose,
+    Research,
+    Referee,
 }
 
 impl Workflow {
@@ -40,19 +42,34 @@ impl Workflow {
             Self::Golf => include_str!("../workflows/golf.md"),
             Self::Learn => include_str!("../workflows/learn.md"),
             Self::Diagnose => include_str!("../workflows/diagnose.md"),
+            Self::Research => include_str!("../workflows/research.md"),
+            Self::Referee => include_str!("../workflows/referee.md"),
         }
     }
 
     pub fn inspects_source(self) -> bool {
-        matches!(self, Self::Review | Self::Learn | Self::Diagnose)
+        matches!(
+            self,
+            Self::Review | Self::Learn | Self::Diagnose | Self::Referee
+        )
     }
 
     pub fn drafts_source(self) -> bool {
         matches!(self, Self::Draft | Self::Formalize | Self::Autoformalize)
     }
 
+    /// Writes a natural-language proof of the problem in `Problem.tex`.
+    pub fn writes_up(self) -> bool {
+        self == Self::Research
+    }
+
+    /// Takes its trusted statement from `Problem.tex` rather than the Lean challenge.
+    pub fn reads_problem(self) -> bool {
+        matches!(self, Self::Research | Self::Referee)
+    }
+
     pub fn accepts_proof(self) -> bool {
-        !self.inspects_source() && !self.drafts_source()
+        !self.inspects_source() && !self.drafts_source() && !self.writes_up()
     }
 
     pub fn accepts_report(self) -> bool {
@@ -141,6 +158,8 @@ mod tests {
                 "inspect"
             } else if workflow.drafts_source() {
                 "draft"
+            } else if workflow.writes_up() {
+                "writeup"
             } else {
                 "proof"
             };

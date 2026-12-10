@@ -12,6 +12,8 @@
     "refactor":      { "source": "proof",   "outcomes": ["verified"] },
     "golf":          { "source": "proof",   "outcomes": ["verified"] },
     "learn":         { "source": "inspect", "outcomes": ["reported"] },
-    "diagnose":      { "source": "inspect", "outcomes": ["reported"] }
+    "diagnose":      { "source": "inspect", "outcomes": ["reported"] },
+    "research":      { "source": "writeup", "outcomes": ["reported"] },
+    "referee":       { "source": "inspect", "outcomes": ["reported"] }
   }
 }

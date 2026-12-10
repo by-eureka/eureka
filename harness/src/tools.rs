@@ -569,6 +569,14 @@ impl Tool for FinishReport {
         Box::pin(async move {
             let note = str_arg(&args, "note")?;
             anyhow::ensure!(!note.trim().is_empty(), "the report must contain a finding");
+            if self.0 == crate::workflow::Workflow::Referee {
+                crate::writeup::verdict(note)?;
+            }
+            if self.0.writes_up() {
+                let path = RelPath::new(crate::writeup::WRITEUP)?;
+                let text = ctx.sandbox.read_file(&ctx.root, &path, MAX_READ).await?;
+                crate::writeup::claim(&String::from_utf8(text)?)?;
+            }
             if self.0.drafts_source() {
                 for file in &ctx.proof_files {
                     let sync = ctx

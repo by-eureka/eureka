@@ -819,3 +819,123 @@ fn controller_tools_require_a_pod_backend_server_image_and_network() {
         );
     }
 }
+
+#[tokio::test]
+async fn research_writes_up_the_problem_and_a_referee_reports_a_verdict() {
+    if let Some(output) = with_tool_fixtures() {
+        let stdout = String::from_utf8(output.stdout).unwrap();
+        let reports = stdout
+            .lines()
+            .filter(|line| line.starts_with("REPORT ") && line.ends_with("/result.json"))
+            .count();
+        assert_eq!(reports, 2, "{stdout}");
+        return;
+    }
+    let project = Project::new();
+    let problem = "Prove that every even square is divisible by 4.\n";
+    fs::write(project.template.join("Problem.tex"), problem).unwrap();
+    fs::write(project.template.join("Writeup.tex"), "").unwrap();
+    let writeup = "% claim: proved\nWrite $n = 2k$. Then $n^2 = 4k^2$.\n";
+    let verdict = "VERDICT: accept\nThe proof covers every even square.";
+    for (workflow, calls) in [
+        (
+            Workflow::Research,
+            vec![
+                call(
+                    "write_file",
+                    "write",
+                    json!({"path":"Writeup.tex","content":writeup}),
+                ),
+                call(
+                    "finish_report",
+                    "done",
+                    json!({"note":"direct computation"}),
+                ),
+            ],
+        ),
+        (
+            Workflow::Referee,
+            vec![call("finish_report", "done", json!({"note":verdict}))],
+        ),
+    ] {
+        let model = Model::new(vec![Reply::Items(calls)], false).await;
+        let mut cli = project.tapis_cli(&workflow.name());
+        cli.workflow = workflow;
+        cli.base_url = Some(model.client.config.base_url.clone());
+        cli.max_turns = 1;
+        let store = cli.store.clone();
+        assert_eq!(
+            tokio::time::timeout(Duration::from_secs(15), run(cli))
+                .await
+                .unwrap()
+                .unwrap(),
+            ExitCode::SUCCESS
+        );
+        let calls = model.finish().await;
+        assert_eq!(calls.len(), 1);
+        let request = calls[0].to_string();
+        assert!(
+            request.contains("Trusted challenge: Problem.tex"),
+            "{request}"
+        );
+        let tools: Vec<_> = calls[0]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|tool| tool["name"].as_str().unwrap().to_owned())
+            .collect();
+        assert!(!tools.contains(&"submit".to_owned()), "{tools:?}");
+        for name in ["write_file", "shell"] {
+            assert_eq!(
+                tools.contains(&name.to_owned()),
+                workflow == Workflow::Research,
+                "{name}"
+            );
+        }
+        let pool = pool_path(&store);
+        let result: serde_json::Value = serde_json::from_slice(
+            &fs::read(pool.join("attempts/attempt-000001/result.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(result["status"], "reported", "{result}");
+        let candidate = PathBuf::from(result["candidate"].as_str().unwrap());
+        if workflow == Workflow::Research {
+            assert!(request.contains("Declared files: Proofs/Solution.lean, Writeup.tex"));
+            assert_eq!(
+                fs::read_to_string(candidate.join("Writeup.tex")).unwrap(),
+                writeup
+            );
+        } else {
+            assert_eq!(result["note"], verdict);
+            assert!(candidate.is_file(), "{candidate:?}");
+        }
+        assert_eq!(
+            fs::read_to_string(project.template.join("Writeup.tex")).unwrap(),
+            ""
+        );
+    }
+}
+
+#[tokio::test]
+async fn informal_workflows_name_the_missing_problem_or_writeup() {
+    if with_tool_fixtures().is_some() {
+        return;
+    }
+    let project = Project::new();
+    for (workflow, diagnostic) in [
+        (
+            Workflow::Referee,
+            "the referee workflow needs Problem.tex in the template",
+        ),
+        (
+            Workflow::Research,
+            "expected a distinct template file: Writeup.tex",
+        ),
+    ] {
+        let mut cli = project.tapis_cli(&workflow.name());
+        cli.workflow = workflow;
+        let error = run(cli).await.unwrap_err();
+        assert!(format!("{error:#}").contains(diagnostic), "{error:#}");
+        fs::write(project.template.join("Problem.tex"), "A problem.\n").unwrap();
+    }
+}

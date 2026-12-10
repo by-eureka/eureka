@@ -16,6 +16,8 @@ pub fn instructions(
         "Inspect the given source and return the requested findings with finish_report. Preserve the source."
     } else if w.drafts_source() {
         "Develop the proposed declarations and proofs in the assigned files. Use finish_report to hand back the candidate and your interpretation of the informal source. Identify intended holes and unresolved claims."
+    } else if w.writes_up() {
+        "Write a natural-language proof of the problem in Problem.tex into Writeup.tex. The declared Lean files are scratch space for checking lemmas and are not verified. Use finish_report when the first line of Writeup.tex states your claim."
     } else {
         "Keep the supplied definitions and theorem statements fixed. Fill the requested proofs in their assigned modules. Leads submit complete candidates to the independent kernel checker. Extra axioms, sorry and changed claims fail verification. Helpers use finish to hand their part back to the lead."
     };

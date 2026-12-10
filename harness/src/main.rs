@@ -12,7 +12,7 @@ use harness::runtime;
 use harness::sandbox::SandboxSpec;
 use harness::search::Harness;
 use harness::workflow::{Guides, Workflow};
-use harness::{prompt, proof_files, trace, verify};
+use harness::{prompt, proof_files, trace, verify, writeup};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
@@ -229,15 +229,28 @@ async fn run(cli: Cli) -> Result<ExitCode> {
     runtime::validate_packages(&template, &packages)?;
     let mut verifier = verify::LeanVerifier::from_template(&template)?;
     verifier.deps = Some(packages.clone());
-    let (primary, additional) =
+    let (primary, mut additional) =
         proof_files::scope(&template, cli.target.as_deref(), &verifier.challenge_path())?;
+    if cli.workflow.writes_up() {
+        additional.insert(worktrees::RelPath::new(writeup::WRITEUP)?);
+    }
     let multi = !additional.is_empty();
     let instructions_files = std::iter::once(&primary)
         .chain(&additional)
         .map(|p| p.as_str())
         .collect::<Vec<_>>()
         .join(", ");
-    let challenge = verifier.challenge_path();
+    let challenge = if cli.workflow.reads_problem() {
+        anyhow::ensure!(
+            template.join(writeup::PROBLEM).is_file(),
+            "the {} workflow needs {} in the template",
+            cli.workflow.name(),
+            writeup::PROBLEM
+        );
+        writeup::PROBLEM.to_owned()
+    } else {
+        verifier.challenge_path()
+    };
     let mut options = Options {
         additional_targets: additional,
         ..Options::default()

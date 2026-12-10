@@ -34,6 +34,8 @@ A multi-file attempt saves `candidate/` with the original relative paths. Pass t
 | Understand the source | `review`, `diagnose`, `learn` | Source review, diagnostic report or explanation |
 | Improve a working proof | `refactor`, `golf` | Independently checked replacement. Pass `--seed` when starting from a separate solution. |
 | Record progress | `checkpoint` | Verified proof if complete, otherwise a partial candidate and report |
+| Write a natural-language proof | `research` | `Writeup.tex` whose first line is `% claim: proved`, `partial` or `none`. Lean checks are optional and nothing is verified. |
+| Referee a natural-language proof | `referee` | Report whose first line is `VERDICT: accept`, `partial` or `reject` |
 
 For a golf run, add `--verify-shorter-at-limit` to verify a shorter candidate saved on the lead’s last turn. Eureka compares total lines across all editable files with their initial contents, including any seed. The ordinary verifier still decides whether to publish. The attempt records `turn_limit` and `submitted: false`.
 
@@ -44,6 +46,12 @@ scripts/run.sh examples/core runs/review --workflow review --seed examples/solut
 ~~~
 
 A `REPORT` line points to `result.json`. Read `note` and `candidate` to see what the agent established. A `VERIFIED` line identifies an independently accepted proof. For `disprove`, use the saved negated template under the pool's `source/` when rechecking a refutation. Workflow instructions and their attribution live in the [workflow directory](../harness/workflows).
+
+## Write up a research problem
+
+The `research` and `referee` workflows work on a problem stated in LaTeX instead of a Lean theorem. Add the statement as `Problem.tex` and an empty `Writeup.tex` to a Mathlib template, such as one made by `scripts/new-problem.sh`. The Lean files stay available as scratch space for checking lemmas.
+
+A research lead writes the proof into `Writeup.tex` and states its claim on the first line. Run `referee` on a copy of the template that contains a candidate `Writeup.tex`, so the referee starts without the author's conversation. Nothing here is checked by Lean: treat the claim and the verdict as model judgments.
 
 ## Import a benchmark problem
 
