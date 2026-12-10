@@ -83,6 +83,10 @@ python3 -m venv .venv
 HARNESS_PACKAGES="$PWD/lean-packages-dev" HARNESS_IMAGE=eureka-lean:dev .venv/bin/python harness/tests/lifecycle.py -v
 ```
 
+### Coverage
+
+CI fails when a gated module drops below its threshold. Most controller modules, the verifier, the worktrees library, the Python helpers and retrieval require full line coverage. The CLI, model client and search have slightly lower floors, set in the [workflow](../../.github/workflows/test.yml). The README badge records the combined first-party line coverage of the Rust, Python helper and retrieval reports at commit `dd533f6`: 6,032 of 6,046 lines (99.7%). Update it from the same CI artifacts when the figure changes.
+
 The `rust-unit-coverage` CI job reports lines, functions and regions per source file for the harness library, CLI and worktrees library. It includes in-source test code compiled into those targets. The [workflow](../../.github/workflows/test.yml) pins the coverage tool and records two LLVM JSON reports. To reproduce the reports on Linux with the same `cargo-llvm-cov` and `llvm-tools-preview` installed, run these from the repository root:
 
 ```bash
