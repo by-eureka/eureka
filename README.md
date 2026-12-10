@@ -41,6 +41,7 @@ To have a model **find** a proof, [prepare the Docker runtime](harness/deploy/RE
 | <a name="running"></a><a name="watching-a-run"></a>Watch an agent, resume a run or inspect a candidate | [Run a proof and read the results](docs/runs.md) |
 | <a name="setup"></a>Set up a remote worker or a model gateway | [Runtime and deployment](harness/deploy/README.md) |
 | Give agents lemma search | [Retrieval tools](tools/retrieval/README.md) |
+| Answer research problems in natural language | [First Proof](docs/first-proof.md) |
 | Test a change or suggest a correction | [Contribute to Eureka](CONTRIBUTING.md) |
 
 If a step fails or uses an unfamiliar term, include the heading, checkout commit and what you saw in a [documentation issue](https://github.com/by-eureka/eureka/issues/new).

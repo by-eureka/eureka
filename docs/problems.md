@@ -51,7 +51,7 @@ A `REPORT` line points to `result.json`. Read `note` and `candidate` to see what
 
 The `research` and `referee` workflows work on a problem stated in LaTeX instead of a Lean theorem. Add the statement as `Problem.tex` and an empty `Writeup.tex` to a Mathlib template, such as one made by `scripts/new-problem.sh`. The Lean files stay available as scratch space for checking lemmas.
 
-A research lead writes the proof into `Writeup.tex` and states its claim on the first line. Run `referee` on a copy of the template that contains a candidate `Writeup.tex`, so the referee starts without the author's conversation. Nothing here is checked by Lean: treat the claim and the verdict as model judgments.
+A research lead writes the proof into `Writeup.tex` and states its claim on the first line. Run `referee` on a copy of the template that contains a candidate `Writeup.tex`, so the referee starts without the author's conversation. Nothing here is checked by Lean: treat the claim and the verdict as model judgments. To answer a batch of problems with referees deciding what to submit, see [First Proof](first-proof.md).
 
 ## Import a benchmark problem
 
