@@ -12,6 +12,7 @@
 use anyhow::{Context, Result, anyhow, bail};
 use eventsource_stream::Eventsource;
 use futures::StreamExt;
+use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::time::Duration;
@@ -124,6 +125,80 @@ pub struct Completion {
 }
 
 impl Completion {
+    fn from_stream(items: Vec<Item>, response: Option<Value>, status: &str) -> Result<Attempt> {
+        let usage = response
+            .as_ref()
+            .and_then(|r| r.get("usage"))
+            .map(parse_usage)
+            .unwrap_or_default();
+        Self {
+            items,
+            usage,
+            response,
+            incomplete: None,
+        }
+        .resolve(status)
+    }
+
+    fn resolve(mut self, event_status: &str) -> Result<Attempt> {
+        let response = self.response.as_ref().unwrap_or(&Value::Null);
+        let status = if event_status == "completed" {
+            response["status"].as_str().unwrap_or(event_status)
+        } else {
+            event_status
+        };
+        match status {
+            "completed" => {}
+            "incomplete" => {
+                let reason = response
+                    .pointer("/incomplete_details/reason")
+                    .and_then(Value::as_str)
+                    .or(self.incomplete.as_deref())
+                    .unwrap_or("unknown");
+                if reason == "content_filter" {
+                    bail!("incomplete response: {reason}");
+                }
+                self.incomplete = Some(reason.to_owned());
+            }
+            "failed" => {
+                let error = &response["error"];
+                if context_length_exceeded(error) {
+                    return Err(ContextLengthExceeded(error.to_string()).into());
+                }
+                return Ok(Attempt::Retry(
+                    error["message"]
+                        .as_str()
+                        .unwrap_or("response.failed")
+                        .to_owned(),
+                ));
+            }
+            other => {
+                return Ok(Attempt::Retry(format!(
+                    "unexpected terminal response status: {other}"
+                )));
+            }
+        }
+        // Compatible gateways may omit the item status. An explicitly unfinished call
+        // can contain valid JSON arguments and still be unsafe to execute or replay.
+        self.items.retain(|item| match item {
+            Item::FunctionCall { rest, .. } => rest.get("status").is_none_or(|s| s == "completed"),
+            _ => true,
+        });
+        Ok(Attempt::Done(self))
+    }
+
+    pub(crate) fn for_replay(self) -> Option<Self> {
+        let status = if self.incomplete.is_some() {
+            "incomplete"
+        } else {
+            "completed"
+        };
+        match self.resolve(status).ok()? {
+            Attempt::Done(completion) => Some(completion),
+            Attempt::Retry(_) => None,
+        }
+    }
+
     /// Check after saving the response, before executing any tools. The Responses
     /// API exposes output-text logprobs; reasoning/tool-token coverage is not implied.
     pub fn require_logprobs(&self) -> Result<()> {
@@ -198,15 +273,28 @@ pub struct ModelConfig {
 pub struct Client {
     http: reqwest::Client,
     pub config: ModelConfig,
+    bearer_auth: bool,
+    extra_headers: HeaderMap,
 }
 
 #[derive(Deserialize)]
-struct StreamEvent {
-    #[serde(rename = "type")]
-    kind: String,
-    item: Option<Value>,
-    response: Option<Value>,
-    error: Option<Value>,
+#[serde(tag = "type")]
+enum StreamEvent {
+    #[serde(rename = "response.output_item.done")]
+    Item { item: Option<Value> },
+    #[serde(rename = "response.completed")]
+    Completed { response: Option<Value> },
+    #[serde(rename = "response.incomplete")]
+    Incomplete { response: Option<Value> },
+    #[serde(rename = "response.failed")]
+    Failed { response: Option<Value> },
+    #[serde(rename = "error")]
+    Error {
+        #[serde(flatten)]
+        fields: Value,
+    },
+    #[serde(other)]
+    Other,
 }
 
 enum Attempt {
@@ -236,13 +324,47 @@ fn context_length_exceeded(error: &Value) -> bool {
 
 impl Client {
     pub fn new(config: ModelConfig) -> Result<Self> {
-        let http = reqwest::Client::builder()
+        Self::new_with_headers(config, true, HeaderMap::new())
+    }
+
+    pub fn new_with_headers(
+        config: ModelConfig,
+        bearer_auth: bool,
+        extra_headers: HeaderMap,
+    ) -> Result<Self> {
+        anyhow::ensure!(
+            !bearer_auth || !extra_headers.contains_key(reqwest::header::AUTHORIZATION),
+            "pass --no-bearer-auth to supply an explicit Authorization header"
+        );
+        // reqwest strips standard credentials on cross-origin redirects, but custom
+        // gateway headers can have arbitrary names. Send them only to the configured URL.
+        let mut builder = reqwest::Client::builder();
+        if !extra_headers.is_empty() {
+            builder = builder.redirect(reqwest::redirect::Policy::none());
+        }
+        let http = builder
             .connect_timeout(Duration::from_secs(30))
             // Also bound silent waits for headers and HTTP error bodies. Each
             // successful read resets this timer; it is not a total deadline.
             .read_timeout(config.idle_timeout)
             .build()?;
-        Ok(Self { http, config })
+        Ok(Self {
+            http,
+            config,
+            bearer_auth,
+            extra_headers,
+        })
+    }
+
+    fn request(&self, url: &str, body: &Value) -> reqwest::RequestBuilder {
+        let mut request = self.http.post(url).json(body);
+        if self.bearer_auth {
+            request = request.bearer_auth(&self.config.api_key);
+        }
+        for (name, value) in &self.extra_headers {
+            request = request.header(name.clone(), value.clone());
+        }
+        request
     }
 
     /// Build the request body for `input` with the given tools. Public so the
@@ -340,14 +462,7 @@ impl Client {
         attempt: u32,
     ) -> Result<Attempt> {
         let url = format!("{}/responses", self.config.base_url.trim_end_matches('/'));
-        let response = match self
-            .http
-            .post(&url)
-            .bearer_auth(&self.config.api_key)
-            .json(body)
-            .send()
-            .await
-        {
+        let response = match self.request(&url, body).send().await {
             Ok(r) => r,
             Err(e) => return Ok(Attempt::Retry(format!("transport: {e}"))),
         };
@@ -401,93 +516,82 @@ impl Client {
                 Ok(e) => e,
                 Err(_) => continue,
             };
-            match event.kind.as_str() {
-                "response.output_item.done" => {
-                    // Unknown item kinds are skipped rather than failing the turn.
-                    if let Some(item) = event
-                        .item
-                        .and_then(|v| serde_json::from_value::<Item>(v).ok())
-                    {
+            match event {
+                StreamEvent::Item { item } => {
+                    if let Some(item) = item.and_then(|v| serde_json::from_value::<Item>(v).ok()) {
                         items.push(item);
                     }
                 }
-                "response.completed" => {
-                    // response.status isn't checked. A server that sends
-                    // `completed` for a truncated response won't trigger the
-                    // continuation in agent.rs.
-                    let usage = event
-                        .response
-                        .as_ref()
-                        .and_then(|r| r.get("usage"))
-                        .map(parse_usage)
-                        .unwrap_or_default();
-                    return Ok(Attempt::Done(Completion {
-                        items,
-                        usage,
-                        incomplete: None,
-                        response: event.response,
-                    }));
+                StreamEvent::Completed { response } => {
+                    return Completion::from_stream(items, response, "completed");
                 }
-                "response.incomplete" => {
-                    // Keep what arrived; agent.rs will ask the model to continue.
-                    let reason = event
-                        .response
-                        .as_ref()
-                        .and_then(|r| r.pointer("/incomplete_details/reason"))
-                        .and_then(Value::as_str)
-                        .unwrap_or("unknown")
-                        .to_owned();
-                    if reason == "content_filter" {
-                        bail!("incomplete response: {reason}");
-                    }
-                    let usage = event
-                        .response
-                        .as_ref()
-                        .and_then(|r| r.get("usage"))
-                        .map(parse_usage)
-                        .unwrap_or_default();
-                    return Ok(Attempt::Done(Completion {
-                        items,
-                        usage,
-                        incomplete: Some(reason),
-                        response: event.response,
-                    }));
+                StreamEvent::Incomplete { response } => {
+                    return Completion::from_stream(items, response, "incomplete");
                 }
-                "response.failed" => {
-                    if let Some(error) = event.response.as_ref().and_then(|r| r.get("error"))
-                        && context_length_exceeded(error)
-                    {
+                StreamEvent::Failed { response } => {
+                    return Completion::from_stream(items, response, "failed");
+                }
+                StreamEvent::Error { fields } => {
+                    let error = fields
+                        .get("error")
+                        .filter(|e| e.is_object())
+                        .unwrap_or(&fields);
+                    if context_length_exceeded(error) {
                         return Err(ContextLengthExceeded(error.to_string()).into());
                     }
-                    let message = event
-                        .response
-                        .as_ref()
-                        .and_then(|r| r.pointer("/error/message"))
-                        .and_then(Value::as_str)
-                        .unwrap_or("response.failed");
-                    return Ok(Attempt::Retry(message.to_owned()));
-                }
-                "error" => {
-                    if let Some(error) = &event.error
-                        && context_length_exceeded(error)
-                    {
-                        return Err(ContextLengthExceeded(error.to_string()).into());
-                    }
-                    // Remember the message in case the stream closes next.
                     failure = Some(
-                        event
-                            .error
-                            .as_ref()
-                            .and_then(|e| e.get("message"))
-                            .and_then(Value::as_str)
+                        error["message"]
+                            .as_str()
                             .unwrap_or("error event")
                             .to_owned(),
                     );
                 }
-                _ => {}
+                StreamEvent::Other => {}
             }
         }
     }
+}
+
+/// Resolve repeatable `HEADER=ENV_VAR` specifications into sensitive HTTP headers.
+/// The environment-variable name may appear in argv/configuration; the secret value does not.
+pub fn headers_from_env(specs: &[String]) -> Result<HeaderMap> {
+    headers_from_env_with(specs, |name| std::env::var(name).ok())
+}
+
+fn headers_from_env_with<F>(specs: &[String], mut lookup: F) -> Result<HeaderMap>
+where
+    F: FnMut(&str) -> Option<String>,
+{
+    let mut headers = HeaderMap::new();
+    for spec in specs {
+        let (raw_name, env_name) = spec
+            .split_once('=')
+            .context("expected --header-env HEADER=ENV_VAR")?;
+        let name = HeaderName::from_bytes(raw_name.trim().as_bytes())
+            .context("invalid HTTP header name in --header-env")?;
+        let env_name = env_name.trim();
+        anyhow::ensure!(
+            !env_name.is_empty()
+                && env_name.bytes().enumerate().all(|(i, c)| {
+                    c == b'_' || c.is_ascii_alphabetic() || (i > 0 && c.is_ascii_digit())
+                }),
+            "expected an environment variable name for header `{name}`"
+        );
+        let secret = lookup(env_name)
+            .filter(|value| !value.is_empty())
+            .with_context(|| {
+                format!("environment variable `{env_name}` for header `{name}` is missing or empty")
+            })?;
+        let mut value = HeaderValue::from_bytes(secret.as_bytes()).with_context(|| {
+            format!("invalid HTTP header value in `{env_name}` for header `{name}`")
+        })?;
+        value.set_sensitive(true);
+        anyhow::ensure!(
+            headers.insert(name.clone(), value).is_none(),
+            "duplicate provider header `{name}` in --header-env"
+        );
+    }
+    Ok(headers)
 }
 
 fn capture_event(
@@ -574,7 +678,22 @@ mod tests {
         });
         let item: Item = serde_json::from_value(call.clone()).unwrap();
         assert_eq!(serde_json::to_value(&item).unwrap(), call);
-        assert!(matches!(item, Item::FunctionCall { ref name, .. } if name == "lean_goals"));
+        assert_eq!(item.assistant_text(), None);
+    }
+
+    #[test]
+    fn assistant_text_joins_chunks_and_excludes_user_messages() {
+        assert_eq!(Item::user("Check the theorem.").assistant_text(), None);
+        let item: Item = serde_json::from_value(serde_json::json!({
+            "type": "message",
+            "role": "assistant",
+            "content": [
+                {"type":"output_text","text":"Proof"},
+                {"type":"output_text","text":" complete."}
+            ]
+        }))
+        .unwrap();
+        assert_eq!(item.assistant_text().as_deref(), Some("Proof complete."));
     }
 
     #[test]
@@ -606,10 +725,121 @@ mod tests {
             );
             assert!(c.require_logprobs().is_err());
         }
-        c.response = Some(
-            serde_json::json!({"output":[{"content":[{"type":"output_text","text":"hello","logprobs":[{"token":"hello","logprob":-0.2}]}]}]}),
-        );
+        c.response = Some(serde_json::json!({"output":[{"content":[
+            {"type":"output_text","text":""},
+            {"type":"output_text","text":"hello","logprobs":[{"token":"hello","logprob":-0.2}]}
+        ]}]}));
         assert!(c.require_logprobs().is_ok());
+    }
+
+    #[test]
+    fn gateway_header_config_uses_the_current_process_environment() {
+        let value = std::env::var("PATH").unwrap();
+        let headers = headers_from_env(&["X-Test-Path=PATH".into()]).unwrap();
+        assert_eq!(headers["x-test-path"].as_bytes(), value.as_bytes());
+        assert!(headers["x-test-path"].is_sensitive());
+    }
+
+    #[test]
+    fn header_env_resolves_without_exposing_secret_in_spec() {
+        let specs = vec![" X-Tapis-Token = TAPIS_TOKEN_2 ".to_owned()];
+        let headers = headers_from_env_with(&specs, |name| {
+            assert_eq!(name, "TAPIS_TOKEN_2");
+            Some("secret-token".to_owned())
+        })
+        .unwrap();
+        assert_eq!(headers.get("X-Tapis-Token").unwrap(), "secret-token");
+        assert!(headers.get("X-Tapis-Token").unwrap().is_sensitive());
+    }
+
+    #[test]
+    fn header_env_rejects_bad_specs_missing_env_and_duplicates() {
+        assert!(headers_from_env_with(&["X-Test=MISSING".to_owned()], |_| None).is_err());
+        assert!(
+            headers_from_env_with(&["X-Test=A".to_owned(), "X-Test=B".to_owned()], |_| Some(
+                "x".to_owned()
+            ))
+            .is_err()
+        );
+        let mut names = Vec::new();
+        let mut lookup = |name: &str| {
+            names.push(name.to_owned());
+            Some("fixture".into())
+        };
+        assert!(headers_from_env_with(&["bad".into()], &mut lookup).is_err());
+        for value in ["", "1TOKEN", "PRIVATE-KEY"] {
+            let error =
+                headers_from_env_with(&[format!("X-Test={value}")], &mut lookup).unwrap_err();
+            assert!(
+                error.to_string().contains("environment variable name"),
+                "{error:#}"
+            );
+        }
+        headers_from_env_with(&["X-Test=VALID_KEY".into()], lookup).unwrap();
+        assert_eq!(names, ["VALID_KEY"]);
+        let error = headers_from_env_with(&["X-Test=TEST_TOKEN".to_owned()], |_| {
+            Some("private\0placeholder".into())
+        })
+        .unwrap_err();
+        let detail = format!("{error:#}");
+        assert!(
+            detail.contains("`TEST_TOKEN` for header `x-test`"),
+            "{detail}"
+        );
+        assert!(!detail.contains("placeholder"), "{detail}");
+    }
+
+    #[test]
+    fn client_combines_gateway_and_optional_bearer_auth() {
+        let mut headers = HeaderMap::new();
+        let mut value = HeaderValue::from_static("secret-token");
+        value.set_sensitive(true);
+        headers.insert(HeaderName::from_static("x-tapis-token"), value);
+        let config = ModelConfig {
+            base_url: "http://example.invalid/v1".into(),
+            api_key: "unused".into(),
+            model: "test".into(),
+            effort: "low".into(),
+            max_output_tokens: 32,
+            logprobs: false,
+            idle_timeout: Duration::from_secs(1),
+            max_attempts: 1,
+        };
+        for bearer in [false, true] {
+            let client = Client::new_with_headers(config.clone(), bearer, headers.clone()).unwrap();
+            let request = client
+                .request(
+                    "http://example.invalid/v1/responses",
+                    &serde_json::json!({}),
+                )
+                .build()
+                .unwrap();
+            assert_eq!(
+                request
+                    .headers()
+                    .get("authorization")
+                    .map(|v| v.to_str().unwrap()),
+                bearer.then_some("Bearer unused")
+            );
+            assert_eq!(
+                request.headers().get("x-tapis-token").unwrap(),
+                "secret-token"
+            );
+        }
+        headers.insert(
+            reqwest::header::AUTHORIZATION,
+            HeaderValue::from_static("Token fixture"),
+        );
+        let error = Client::new_with_headers(config.clone(), true, headers.clone())
+            .err()
+            .expect("explicit authorization must not be combined with bearer auth");
+        assert!(error.to_string().contains("--no-bearer-auth"), "{error:#}");
+        let explicit = Client::new_with_headers(config, false, headers).unwrap();
+        let request = explicit
+            .request("http://example.invalid/v1/responses", &Value::Null)
+            .build()
+            .unwrap();
+        assert_eq!(request.headers()["authorization"], "Token fixture");
     }
 
     #[test]
@@ -619,3 +849,7 @@ mod tests {
         assert!(parse_arguments("{\"a\":1}").is_ok());
     }
 }
+
+#[cfg(test)]
+#[path = "../tests/unit/model_stream.rs"]
+mod stream_tests;

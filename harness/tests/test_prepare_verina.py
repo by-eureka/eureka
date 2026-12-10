@@ -29,6 +29,7 @@ class ProofInput(unittest.TestCase):
                  '-- !benchmark @start proof\nsorry\n-- !benchmark @end proof\n')
         for source in [valid + 'def hidden : Nat := sorry\n',
                        valid.replace('@end proof_aux', '@end code'),
+                       valid.replace('@end proof_aux', '@start proof'),
                        valid.replace('-- !benchmark @end proof\n', ''), valid + valid]:
             with self.subTest(source=source), self.assertRaises(ValueError):
                 prepare.proof_input(source)
@@ -43,6 +44,20 @@ class ProofInput(unittest.TestCase):
                          'verina_basic_1'), ('theorem target : True := by sorry\n', []))
         current = 'def s : Std.HashSet Nat := Std.HashSet.emptyWithCapacity\n'
         self.assertEqual(prepare.compatible_input(current, 'verina_basic_22'), (current, []))
+
+    def test_task_specific_library_ports_record_only_the_matching_input(self):
+        for key, original, replacement in (
+            ('verina_basic_61', 'String.Iterator', 'String.Legacy.Iterator'),
+            ('verina_advanced_68', 'fun c => ¬c.isDigit', 'fun (c : Char) => ¬c.isDigit'),
+            ('verina_basic_86', '  else b\n-- !benchmark @end code_aux',
+             '  else b\ntermination_by len - i\n-- !benchmark @end code_aux'),
+        ):
+            with self.subTest(key=key):
+                source = original + '\ntheorem target : True := by sorry\n'
+                text, edits = prepare.compatible_input(source, key)
+                self.assertEqual(text, source.replace(original, replacement))
+                self.assertEqual(edits, [{'old': original, 'new': replacement, 'count': 1}])
+                self.assertEqual(prepare.compatible_input(source, 'verina_basic_1'), (source, []))
 
 
 if __name__ == '__main__':

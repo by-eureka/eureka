@@ -12,7 +12,6 @@ use anyhow::{Context, Result, anyhow, bail};
 use futures::future::BoxFuture;
 use serde_json::{Value, json};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use worktrees::RelPath;
@@ -20,7 +19,7 @@ use worktrees::RelPath;
 // Replies to the model are cut to MAX_OUTPUT. Files up to MAX_READ can still be
 // read and written.
 const MAX_OUTPUT: usize = 64 * 1024;
-const MAX_READ: u64 = 4 * 1024 * 1024;
+use crate::proof_files::MAX_FILE as MAX_READ;
 
 /// Who runs an attempt: the lead verifies and publishes; a subagent only
 /// returns its text to the lead.
@@ -30,19 +29,35 @@ pub enum Role {
     Subagent,
 }
 
+/// Terminal actions carry the note and outcome together so a report can
+/// never be mistaken for a verification request.
+pub enum Ending {
+    Submit(Option<String>),
+    Handoff(String),
+    Report(String),
+}
+
+impl Ending {
+    pub fn note(self) -> Option<String> {
+        match self {
+            Self::Submit(note) => note,
+            Self::Handoff(note) | Self::Report(note) => Some(note),
+        }
+    }
+}
+
 /// Per-attempt context shared by all tools.
-/// `root` is the host directory mounted at `/work`.
+/// `root` is the controller-side attempt. File tools use the active sandbox workspace.
 pub struct Ctx {
     pub id: String,
     pub role: Role,
     pub root: PathBuf,
     pub target: RelPath,
+    pub proof_files: Vec<RelPath>,
     pub beam: Arc<Beam>,
     pub sandbox: Arc<Sandbox>,
     pub trace: Arc<Trace>,
-    /// Set by `submit` or `finish`; the loop ends after the current call.
-    pub submitted: AtomicBool,
-    pub note: Mutex<Option<String>>,
+    pub ending: Mutex<Option<Ending>>,
     pub artifacts: PathBuf,
     pub stop: tokio_util::sync::CancellationToken,
 }
@@ -82,7 +97,8 @@ fn str_arg<'a>(args: &'a Value, key: &str) -> Result<&'a str> {
 fn truncate(mut text: String) -> String {
     // Keep the head and tail, cut on char boundaries (Lean output is full of Unicode).
     if text.len() > MAX_OUTPUT {
-        let keep = MAX_OUTPUT / 2;
+        // Reserve room for the omission marker, including the byte count.
+        let keep = (MAX_OUTPUT - 48) / 2;
         let head = text.floor_char_boundary(keep);
         let tail = text.ceil_char_boundary(text.len() - keep);
         text = format!(
@@ -138,14 +154,52 @@ fn normalize_probe(name: &str, mut args: Value, ctx: &Ctx) -> Value {
 
 // --- Files ------------------------------------------------------------------
 
+pub struct ReadGuide(pub Arc<crate::workflow::Guides>);
+
+impl Tool for ReadGuide {
+    fn spec(&self) -> ToolSpec {
+        spec(
+            "read_guide",
+            "Read a Lean workflow or a reference from this run's Beam skill.",
+            json!({"type":"object","properties":{"name":{"type":"string","enum":self.0.names().collect::<Vec<_>>()}},"required":["name"],"additionalProperties":false}),
+            true,
+        )
+    }
+    fn call<'a>(&'a self, args: Value, _ctx: &'a Ctx) -> BoxFuture<'a, Result<String>> {
+        Box::pin(async move { Ok(self.0.read(str_arg(&args, "name")?)?.to_owned()) })
+    }
+}
+
 pub struct ReadFile;
+
+fn file_page(text: &str, offset: &Value) -> Result<String> {
+    let start = offset
+        .as_u64()
+        .and_then(|n| usize::try_from(n).ok())
+        .context("start_byte must be a nonnegative integer")?;
+    anyhow::ensure!(
+        text.is_char_boundary(start),
+        "start_byte must be a UTF-8 boundary within the file"
+    );
+    // Leave room for the continuation marker, including when a line spans multiple pages.
+    let end = text.floor_char_boundary(start.saturating_add(MAX_OUTPUT - 128).min(text.len()));
+    let page = &text[start..end];
+    if end == text.len() {
+        Ok(format!("[end of file]\n{page}"))
+    } else {
+        Ok(format!("[next start_byte={end}]\n{page}"))
+    }
+}
 
 impl Tool for ReadFile {
     fn spec(&self) -> ToolSpec {
         spec(
             "read_file",
-            "Read a file in the project. Lines are numbered from 0 to match Lean/LSP positions.",
-            json!({"type": "object", "properties": {"path": {"type": "string", "description": "Path relative to the project root."}}, "required": ["path"], "additionalProperties": false}),
+            "Read a project file with 0-based line numbers. For a long source, set start_byte to 0, then follow each next start_byte to read consecutive pages of raw text.",
+            json!({"type": "object", "properties": {
+                "path": {"type": "string", "description": "Path relative to the project root."},
+                "start_byte": {"type": "integer", "minimum": 0, "description": "Byte offset for a plain-text page, starting at 0."}
+            }, "required": ["path"], "additionalProperties": false}),
             true,
         )
     }
@@ -153,7 +207,10 @@ impl Tool for ReadFile {
         Box::pin(async move {
             let rel = RelPath::new(str_arg(&args, "path")?)?;
             // read_beneath won't follow symlinks out of the root.
-            let text = String::from_utf8(worktrees::read_beneath(&ctx.root, &rel, MAX_READ)?)?;
+            let text = String::from_utf8(ctx.sandbox.read_file(&ctx.root, &rel, MAX_READ).await?)?;
+            if let Some(offset) = args.get("start_byte") {
+                return file_page(&text, offset);
+            }
             Ok(truncate(
                 text.lines()
                     .enumerate()
@@ -165,15 +222,97 @@ impl Tool for ReadFile {
     }
 }
 
-/// Writes the target file only. The shell can still change other files in
-/// /work, but those never reach the verifier.
+fn editable<'a>(ctx: &'a Ctx, name: &str) -> Result<&'a RelPath> {
+    ctx.proof_files
+        .iter()
+        .find(|p| p.as_str() == name)
+        .ok_or_else(|| anyhow!("path is outside the declared proof files: {name}"))
+}
+
+pub struct ApplyPatch;
+impl Tool for ApplyPatch {
+    fn spec(&self) -> ToolSpec {
+        spec(
+            "apply_patch",
+            "Edit one or several declared proof files using Codex patch syntax. Use *** Begin Patch, one or more *** Update File: relative/path.lean sections, @@ then lines prefixed by space (context), - (remove), + (add), and *** End Patch. Call lean_update on changed paths.",
+            json!({"type":"object","properties":{"patch":{"type":"string"}},"required":["patch"],"additionalProperties":false}),
+            false,
+        )
+    }
+    fn call<'a>(&'a self, args: Value, ctx: &'a Ctx) -> BoxFuture<'a, Result<String>> {
+        Box::pin(async move {
+            let patch = str_arg(&args, "patch")?;
+            anyhow::ensure!(patch.len() <= MAX_READ as usize, "patch exceeds size limit");
+            let mut edits = std::collections::BTreeMap::new();
+            // Resolve and match every hunk before the first write; repeated sections
+            // for one file see the result of the preceding section.
+            for update in crate::codex_patch::parse(patch)? {
+                let path = editable(ctx, &update.path)?;
+                let (original, current) = match edits.remove(path) {
+                    Some(pair) => pair,
+                    None => {
+                        let text = String::from_utf8(
+                            ctx.sandbox.read_file(&ctx.root, path, MAX_READ).await?,
+                        )?;
+                        (text.clone(), text)
+                    }
+                };
+                let changed = update.apply(&current)?;
+                anyhow::ensure!(
+                    changed.len() <= MAX_READ as usize,
+                    "{path} exceeds size limit"
+                );
+                edits.insert(path, (original, changed));
+            }
+            for (path, (_, content)) in &edits {
+                if let Err(error) = ctx
+                    .sandbox
+                    .write_file(&ctx.root, path, content.as_bytes())
+                    .await
+                {
+                    // A remote write may succeed before its acknowledgement is lost.
+                    // Include the failing path when restoring the pre-patch contents.
+                    let mut failures = Vec::new();
+                    for (written, (original, _)) in edits.range::<&RelPath, _>(..=*path).rev() {
+                        if let Err(rollback) = ctx
+                            .sandbox
+                            .write_file(&ctx.root, written, original.as_bytes())
+                            .await
+                        {
+                            failures.push(format!("cannot restore {written}: {rollback}"));
+                        }
+                    }
+                    if !failures.is_empty() {
+                        ctx.stop.cancel();
+                        bail!(
+                            "write failed at {path}: {error}; {}; attempt stopped",
+                            failures.join("; ")
+                        );
+                    }
+                    return Err(
+                        error.context(format!("patch reverted after write failed at {path}"))
+                    );
+                }
+            }
+            Ok(format!(
+                "Updated {}",
+                edits
+                    .keys()
+                    .map(|p| p.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ))
+        })
+    }
+}
+
 pub struct WriteFile;
 
 impl Tool for WriteFile {
     fn spec(&self) -> ToolSpec {
         spec(
             "write_file",
-            "Replace the full contents of the target file. After writing, call lean_update before probing it again. Only the target file may be written; use lean_check for experiments.",
+            "Replace the full contents of a declared proof file. After writing, call lean_update before probing it again; use lean_check for experiments.",
             json!({"type": "object", "properties": {"path": {"type": "string"}, "content": {"type": "string"}}, "required": ["path", "content"], "additionalProperties": false}),
             false,
         )
@@ -182,16 +321,13 @@ impl Tool for WriteFile {
         Box::pin(async move {
             let rel = str_arg(&args, "path")?;
             let content = str_arg(&args, "content")?;
-            if rel != ctx.target.as_str() {
-                bail!(
-                    "only the target file `{}` may be written; use lean_check instead of scratch files",
-                    ctx.target
-                );
-            }
+            let path = editable(ctx, rel)?;
             if content.len() > MAX_READ as usize {
                 bail!("target exceeds {MAX_READ} bytes");
             }
-            worktrees::replace_beneath(&ctx.root, &ctx.target, content.as_bytes())?;
+            ctx.sandbox
+                .write_file(&ctx.root, path, content.as_bytes())
+                .await?;
             Ok(format!("wrote {} bytes to {rel}", content.len()))
         })
     }
@@ -215,11 +351,14 @@ impl Tool for Shell {
     fn call<'a>(&'a self, args: Value, ctx: &'a Ctx) -> BoxFuture<'a, Result<String>> {
         Box::pin(async move {
             let command = str_arg(&args, "command")?;
-            let timeout = args
-                .get("timeout_seconds")
-                .and_then(Value::as_u64)
-                .map(Duration::from_secs)
-                .unwrap_or(self.timeout);
+            let timeout = match args.get("timeout_seconds") {
+                Some(value) => Duration::from_secs(
+                    value
+                        .as_u64()
+                        .context("timeout_seconds must be an integer in 1..1800")?,
+                ),
+                None => self.timeout,
+            };
             if !(1..=1800).contains(&timeout.as_secs()) {
                 bail!("timeout_seconds must be 1..1800");
             }
@@ -244,9 +383,10 @@ impl Tool for LeanCheck {
     fn spec(&self) -> ToolSpec {
         spec(
             "lean_check",
-            "Run Lean commands speculatively in the real context of the target file (same imports and definitions) and return Lean's messages, in milliseconds. Use it to check lemma statements (`#check @Nat.gcd_comm`), search (`exact?` inside an `example`), evaluate (`#eval`), or test a whole `example : ... := by ...`. Each command must be a single top-level command (one `#check` checks one term); pass several in `commands` and they run concurrently. The command runs just before the last declaration of the file, so every earlier definition and lemma is in scope. Nothing is written to disk. Never create scratch files or run `lake env lean` for this.",
+            "Run Lean commands speculatively in the real context of the target file (same imports and definitions) and return Lean's messages, in milliseconds. Use it to check lemma statements (`#check @Nat.gcd_comm`), search (`exact?` inside an `example`), evaluate (`#eval`), or test a whole `example : ... := by ...`. Each command must be a single top-level command (one `#check` checks one term); pass several in `commands` and they run concurrently. Results follow input order. Oversized results have truncated: true and may carry a diagnostic preview. The command runs just before the last declaration of the file, so every earlier definition and lemma is in scope. Nothing is written to disk. Never create scratch files or run `lake env lean` for this.",
             json!({"type": "object", "properties": {
                 "text": {"type": "string", "description": "One top-level Lean command."},
+                "path": {"type": "string", "description": "Declared proof file; defaults to the primary target."},
                 "commands": {"type": "array", "items": {"type": "string"}, "maxItems": 32, "description": "Several independent top-level commands, run concurrently."}
             }, "additionalProperties": false}),
             true,
@@ -254,18 +394,17 @@ impl Tool for LeanCheck {
     }
     fn call<'a>(&'a self, args: Value, ctx: &'a Ctx) -> BoxFuture<'a, Result<String>> {
         Box::pin(async move {
-            let mut commands: Vec<String> = args
-                .get("commands")
-                .and_then(Value::as_array)
-                .map(|a| {
-                    a.iter()
-                        .filter_map(Value::as_str)
-                        .map(str::to_owned)
-                        .collect()
-                })
-                .unwrap_or_default();
-            if let Some(text) = args.get("text").and_then(Value::as_str) {
-                commands.insert(0, text.to_owned());
+            let mut commands = Vec::new();
+            if args.get("text").is_some() {
+                commands.push(str_arg(&args, "text")?);
+            }
+            if let Some(batch) = args.get("commands") {
+                let batch = batch
+                    .as_array()
+                    .context("commands must be an array of strings")?;
+                for command in batch {
+                    commands.push(command.as_str().context("each command must be a string")?);
+                }
             }
             if commands.is_empty() {
                 bail!("pass `text` or `commands`");
@@ -273,9 +412,13 @@ impl Tool for LeanCheck {
             if commands.len() > 32 {
                 bail!("at most 32 commands per lean_check");
             }
-            let path = ctx.target.as_str();
+            let file = match args.get("path") {
+                Some(_) => editable(ctx, str_arg(&args, "path")?)?,
+                None => &ctx.target,
+            };
+            let path = file.as_str();
             let source =
-                String::from_utf8(worktrees::read_beneath(&ctx.root, &ctx.target, MAX_READ)?)?;
+                String::from_utf8(ctx.sandbox.read_file(&ctx.root, file, MAX_READ).await?)?;
             // Command-mode probes need a command start. The start of the last
             // top-level declaration sees everything declared before it.
             let line = command_line(&source);
@@ -294,10 +437,10 @@ impl Tool for LeanCheck {
                     .with_context(|| format!("lean_check command {text:?}"))?;
                 // Keep only what the model needs: the command, success flag and messages.
                 Ok::<_, anyhow::Error>(match serde_json::from_str::<Value>(&out) {
-                    Ok(v) if v.get("messages").is_some() => {
+                    Ok(v) if v["success"].is_boolean() && v.get("messages").is_some() => {
                         json!({"command": text, "success": v["success"], "messages": v["messages"]})
                     }
-                    _ => json!({"command": text, "raw": truncate(out)}),
+                    _ => json!({"command": text, "raw": out}),
                 })
             });
             // Drain every probe before returning an infrastructure error. Ordinary
@@ -306,9 +449,57 @@ impl Tool for LeanCheck {
                 .await
                 .into_iter()
                 .collect::<Result<_>>()?;
-            Ok(truncate(serde_json::to_string(&results)?))
+            Ok(probe_results(results))
         })
     }
+}
+
+// Keep the batch parseable, including a verdict for each probe, when Lean emits
+// a very long diagnostic or the echoed command itself exceeds the reply budget.
+fn probe_results(mut results: Vec<Value>) -> String {
+    let full = serde_json::to_string(&results).expect("serializing probe results");
+    if full.len() <= MAX_OUTPUT {
+        return full;
+    }
+    let per_result = (MAX_OUTPUT - 2) / results.len() - 1; // array brackets and separators
+    for row in &mut results {
+        if row.to_string().len() <= per_result {
+            continue;
+        }
+        let command = json_prefix(row["command"].as_str().unwrap(), per_result / 2);
+        row["command"] = json!(command);
+        row["truncated"] = json!(true);
+        if row.to_string().len() > per_result {
+            let detail = row
+                .get("raw")
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+                .unwrap_or_else(|| row["messages"].to_string());
+            let mut summary = json!({"command": row["command"], "truncated": true, "preview": ""});
+            if let Some(success) = row["success"].as_bool() {
+                summary["success"] = json!(success);
+            }
+            let available = per_result - summary.to_string().len();
+            summary["preview"] = json!(json_prefix(&detail, available));
+            *row = summary;
+        }
+    }
+    Value::Array(results).to_string()
+}
+
+// JSON escaping can expand control characters to six bytes. Measure the encoded
+// prefix so the limit also holds for diagnostics containing quotes and newlines.
+fn json_prefix(text: &str, budget: usize) -> &str {
+    let mut end = text.floor_char_boundary(text.len().min(budget));
+    while serde_json::to_string(&text[..end])
+        .expect("serializing a string")
+        .len()
+        - 2
+        > budget
+    {
+        end = text.floor_char_boundary(end / 2);
+    }
+    &text[..end]
 }
 
 // --- Submit -----------------------------------------------------------------
@@ -321,15 +512,16 @@ impl Tool for Submit {
     fn spec(&self) -> ToolSpec {
         spec(
             "submit",
-            "Submit the current target file for verification and end the session. Call only after lean_sync reports no errors and lean_todo reports no sorries in the target.",
+            "Submit all declared proof files for verification and end the session. Call only after lean_sync reports no errors and lean_todo reports no remaining proof obligations.",
             json!({"type": "object", "properties": {"note": {"type": "string", "description": "Short summary of the approach."}}, "additionalProperties": false}),
             false,
         )
     }
     fn call<'a>(&'a self, args: Value, ctx: &'a Ctx) -> BoxFuture<'a, Result<String>> {
         Box::pin(async move {
-            *ctx.note.lock().unwrap() = args.get("note").and_then(Value::as_str).map(str::to_owned);
-            ctx.submitted.store(true, Ordering::SeqCst);
+            *ctx.ending.lock().unwrap() = Some(Ending::Submit(
+                args.get("note").and_then(Value::as_str).map(str::to_owned),
+            ));
             ctx.trace
                 .event(&ctx.id, "submit", json!({"note": args.get("note")}));
             Ok("submitted".into())
@@ -347,18 +539,53 @@ impl Tool for Finish {
     fn spec(&self) -> ToolSpec {
         spec(
             "finish",
-            "End your session and return the current target file to the lead agent. Call when your assigned part is proven (lean_sync shows no errors in it) or when you cannot make further progress; say which in the note. Nothing is verified or published at this level.",
+            "End your session and return the declared proof files to the lead agent. Call when your assigned part is proven (lean_sync shows no errors in it) or when you cannot make further progress; say which in the note. Nothing is verified or published at this level.",
             json!({"type": "object", "properties": {"note": {"type": "string", "description": "What was proven, what remains, and anything the lead should know."}}, "required": ["note"], "additionalProperties": false}),
             false,
         )
     }
     fn call<'a>(&'a self, args: Value, ctx: &'a Ctx) -> BoxFuture<'a, Result<String>> {
         Box::pin(async move {
-            *ctx.note.lock().unwrap() = Some(str_arg(&args, "note")?.to_owned());
-            ctx.submitted.store(true, Ordering::SeqCst);
+            *ctx.ending.lock().unwrap() = Some(Ending::Handoff(str_arg(&args, "note")?.to_owned()));
             ctx.trace
                 .event(&ctx.id, "finish", json!({"note": args.get("note")}));
             Ok("finished".into())
+        })
+    }
+}
+
+/// A report ends the lead's workflow without submitting a proof.
+pub struct FinishReport(pub crate::workflow::Workflow);
+impl Tool for FinishReport {
+    fn spec(&self) -> ToolSpec {
+        spec(
+            "finish_report",
+            "Finish with a written report and the saved candidate. Include the finding, checked evidence and any remaining obligation or decision.",
+            json!({"type":"object","properties":{"note":{"type":"string","minLength":1}},"required":["note"],"additionalProperties":false}),
+            false,
+        )
+    }
+    fn call<'a>(&'a self, args: Value, ctx: &'a Ctx) -> BoxFuture<'a, Result<String>> {
+        Box::pin(async move {
+            let note = str_arg(&args, "note")?;
+            anyhow::ensure!(!note.trim().is_empty(), "the report must contain a finding");
+            if self.0.drafts_source() {
+                for file in &ctx.proof_files {
+                    let sync = ctx
+                        .beam
+                        .call("lean_sync", &json!({"path":file.as_str()}))
+                        .await?;
+                    let state: Value = serde_json::from_str(&sync)?;
+                    anyhow::ensure!(
+                        state.pointer("/readiness/save_ready") == Some(&json!(true)),
+                        "repair the draft in {file} before reporting: {sync}"
+                    );
+                }
+            }
+            *ctx.ending.lock().unwrap() = Some(Ending::Report(note.to_owned()));
+            ctx.trace
+                .event(&ctx.id, "finish_report", json!({"note":note}));
+            Ok("reported".into())
         })
     }
 }
@@ -383,3 +610,7 @@ impl Tool for ExtraTool {
         })
     }
 }
+
+#[cfg(test)]
+#[path = "../tests/unit/tools.rs"]
+mod tests;

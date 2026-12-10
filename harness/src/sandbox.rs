@@ -1,12 +1,8 @@
 //! One hardened Docker container per attempt.
 //!
-//! The container runs Beam's pool image so the local Lean server and the
-//! pool workers share one prepared environment. It sits on an internal Docker
-//! network: no internet, but it can reach the pool gateway and anything else on
-//! that network, such as the retrieval service. The store and other attempts are
-//! not mounted. Inside, the attempt root is `/work`, writable as the harness
-//! user's uid; the prepared packages are bind-mounted read-only at
-//! `/work/.lake/packages` (Beam's attachment rejects symlinks leaving the root).
+//! Each container has a native Beam/Lean runtime. Networking is disabled by
+//! default; an internal Docker network can connect optional retrieval services.
+//! Only the attempt root is writable. Prepared dependencies are mounted read-only.
 //!
 //! Nothing is cleaned up on drop. Callers must `close` the sandbox before
 //! freezing the workspace, and `prune` removes whatever a run left behind.
@@ -15,10 +11,11 @@ use anyhow::{Context, Result, bail};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncReadExt};
 use tokio::process::Command;
+use tokio::sync::OnceCell;
 
 /// Path of the attempt root as seen from inside the container.
 pub const WORK: &str = "/work";
@@ -27,9 +24,10 @@ static NEXT: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Clone, Debug)]
 pub struct SandboxSpec {
-    /// Beam's pool image; used for workers and sandboxes alike.
+    /// Image containing the pinned Lean SDK and native Beam runtime.
     pub image: String,
-    /// Internal Docker network shared with the pool gateway.
+    pub tapis: Option<crate::tapis::TapisSpec>,
+    /// Docker network name, or `none` for disconnected execution.
     pub network: String,
     /// Host directory holding the image's prepared `.lake/packages`.
     pub packages: PathBuf,
@@ -38,19 +36,39 @@ pub struct SandboxSpec {
     pub memory_mib: u64,
     pub cpus: f32,
     pub pids: u32,
-    /// Environment passed to every command (pool endpoint, token, Beam paths).
+    /// Explicit runtime environment passed to every command; no host credentials.
     pub env: Vec<(String, String)>,
 }
 
 pub struct Sandbox {
     name: String,
+    pod: Option<crate::tapis::TapisPod>,
     env: Vec<(String, String)>,
-    closed: AtomicBool,
+    closed: OnceCell<()>,
+}
+
+/// Docker could still hold the workspace mount after both operations failed.
+#[derive(Debug, thiserror::Error)]
+#[error("{startup:#}. Docker startup cleanup also failed ({cleanup:#})")]
+pub(crate) struct StartupCleanupFailed {
+    startup: anyhow::Error,
+    cleanup: anyhow::Error,
 }
 
 impl Sandbox {
     /// Start a container for the attempt at `root`. Returns once it is running.
     pub async fn create(spec: &SandboxSpec, attempt: &str, root: &Path) -> Result<Self> {
+        if let Some(tapis) = &spec.tapis {
+            let (name, pod) = tapis
+                .create(attempt, root, &spec.image, spec.memory_mib, spec.cpus)
+                .await?;
+            return Ok(Self {
+                name,
+                pod: Some(pod),
+                env: vec![],
+                closed: OnceCell::new(),
+            });
+        }
         let root = std::fs::canonicalize(root)?;
         let packages = std::fs::canonicalize(&spec.packages)?;
         // Docker would create a missing mount point as root; keep it ours.
@@ -82,20 +100,24 @@ impl Sandbox {
                 &format!("{}:{WORK}/.lake/packages:ro", packages.display()),
             ])
             .args(["-w", WORK, "--entrypoint", "sleep", &spec.image, "infinity"]);
-        let started = run(cmd).await.context("docker run");
         let sandbox = Self {
             name,
+            pod: None,
             env: spec.env.clone(),
-            closed: AtomicBool::new(false),
+            closed: OnceCell::new(),
         };
-        if let Err(error) = started {
-            let _ = sandbox.close().await;
-            return Err(error);
-        }
         // HOME must exist for Lean and Beam; /tmp is the only scratch space.
-        if let Err(error) = run(sandbox.command("mkdir", &["-p", HOME])).await {
-            sandbox.close().await?;
-            return Err(error);
+        let startup = match run(cmd).await.context("docker run") {
+            Ok(_) => run(sandbox.command("mkdir", &["-p", HOME]))
+                .await
+                .context("prepare Docker sandbox home"),
+            Err(error) => Err(error),
+        };
+        if let Err(startup) = startup {
+            return match sandbox.close().await {
+                Ok(()) => Err(startup),
+                Err(cleanup) => Err(StartupCleanupFailed { startup, cleanup }.into()),
+            };
         }
         Ok(sandbox)
     }
@@ -106,6 +128,9 @@ impl Sandbox {
 
     /// A command executed inside the container, in `/work`, with stdio piped.
     pub fn command(&self, program: &str, args: &[&str]) -> Command {
+        if let Some(pod) = &self.pod {
+            return pod.command(program, args);
+        }
         // Only `env` is passed in, never the host environment.
         let mut cmd = Command::new("docker");
         cmd.args(["exec", "-i", "-w", WORK]);
@@ -123,19 +148,16 @@ impl Sandbox {
     /// The in-container timer kills the process group, including descendants.
     /// The host watchdog also covers a wedged Docker exec and inherited pipes.
     pub async fn shell(&self, script: &str, timeout: Duration) -> Result<String> {
+        self.timed_command(&["bash", "-c", script], timeout).await
+    }
+
+    /// Run argv directly, with the same limits and process cleanup as the shell tool.
+    pub async fn timed_command(&self, argv: &[&str], timeout: Duration) -> Result<String> {
         let seconds = timeout.as_secs_f64().to_string();
+        let mut args = vec!["--signal=KILL", "--kill-after=2s", &seconds];
+        args.extend_from_slice(argv);
         let mut child = self
-            .command(
-                "timeout",
-                &[
-                    "--signal=KILL",
-                    "--kill-after=2s",
-                    &seconds,
-                    "bash",
-                    "-c",
-                    script,
-                ],
-            )
+            .command("timeout", &args)
             .stdin(Stdio::null())
             .spawn()
             .context("spawn sandbox shell")?;
@@ -165,16 +187,55 @@ impl Sandbox {
         }
     }
 
-    /// Stop and delete the container. Files in the attempt root remain.
-    pub async fn close(&self) -> Result<()> {
-        if self.closed.load(Ordering::SeqCst) {
+    pub async fn read_file(
+        &self,
+        root: &Path,
+        path: &worktrees::RelPath,
+        limit: u64,
+    ) -> Result<Vec<u8>> {
+        if let Some(pod) = &self.pod {
+            return pod.file(path.as_str(), limit, None).await;
+        }
+        Ok(worktrees::read_beneath(root, path, limit)?)
+    }
+
+    pub async fn write_file(
+        &self,
+        root: &Path,
+        path: &worktrees::RelPath,
+        bytes: &[u8],
+    ) -> Result<()> {
+        if let Some(pod) = &self.pod {
+            pod.file(path.as_str(), 0, Some(bytes)).await?;
             return Ok(());
         }
-        let mut cmd = Command::new("docker");
-        cmd.args(["rm", "-f", &self.name]);
-        run(cmd).await.context("docker rm")?;
-        self.closed.store(true, Ordering::SeqCst);
+        Ok(worktrees::replace_beneath(root, path, bytes)?)
+    }
+
+    /// A pod has no host bind mount. Capture only the candidate, into the private
+    /// verifier-side attempt. A failed capture must never publish its old seed.
+    pub async fn collect_target(&self, root: &Path, path: &worktrees::RelPath) -> Result<()> {
+        if let Some(pod) = &self.pod {
+            let bytes = pod.file(path.as_str(), 4 * 1024 * 1024, None).await?;
+            worktrees::replace_beneath(root, path, &bytes)?;
+        }
         Ok(())
+    }
+
+    /// Stop and delete this attempt's sandbox.
+    pub async fn close(&self) -> Result<()> {
+        self.closed
+            .get_or_try_init(|| async {
+                if let Some(pod) = &self.pod {
+                    return pod.close().await;
+                }
+                let mut cmd = Command::new("docker");
+                cmd.args(["rm", "-f", &self.name]);
+                run(cmd).await.context("docker rm")?;
+                Ok(())
+            })
+            .await
+            .copied()
     }
 }
 
@@ -243,11 +304,65 @@ async fn bounded_read(mut reader: impl AsyncRead + Unpin) -> std::io::Result<Str
             tail.push_back(*byte);
         }
     }
-    let mut out = String::from_utf8_lossy(&head).into_owned();
     let omitted = total - head.len() - tail.len();
     if omitted > 0 {
-        out.push_str(&format!("\n...[{omitted} bytes omitted]...\n"));
+        head.extend_from_slice(format!("\n...[{omitted} bytes omitted]...\n").as_bytes());
     }
-    out.push_str(&String::from_utf8_lossy(tail.make_contiguous()));
-    Ok(out)
+    head.extend(tail);
+    Ok(String::from_utf8_lossy(&head).into_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn bounded_output_keeps_complete_utf8_and_counts_only_discarded_bytes() {
+        const HALF: usize = 16 * 1024;
+        // The first byte of the Lean turnstile is the last byte of the head.
+        let diagnostic = format!("{}⊢{}", "x".repeat(HALF - 1), "y".repeat(HALF - 2));
+        assert_eq!(diagnostic.len(), 2 * HALF);
+        assert_eq!(
+            bounded_read(diagnostic.as_bytes()).await.unwrap(),
+            diagnostic
+        );
+
+        let head = "α".repeat(HALF / 2);
+        let tail = "β".repeat(HALF / 2);
+        let long = format!("{head}∀{tail}");
+        assert_eq!(
+            bounded_read(long.as_bytes()).await.unwrap(),
+            format!("{head}\n...[3 bytes omitted]...\n{tail}")
+        );
+    }
+
+    #[test]
+    fn beam_server_starts_in_the_attempt_workspace_with_the_image_environment() {
+        let sandbox = Sandbox {
+            name: "proof-attempt".into(),
+            pod: None,
+            env: crate::runtime::env(),
+            closed: OnceCell::new(),
+        };
+        let cmd = crate::runtime::mcp(&sandbox);
+        let cmd = cmd.as_std();
+        assert_eq!(cmd.get_program(), "docker");
+        assert_eq!(
+            cmd.get_args().collect::<Vec<_>>(),
+            [
+                "exec",
+                "-i",
+                "-w",
+                "/work",
+                "-e",
+                "PATH=/opt/lean/bin:/usr/local/bin:/usr/bin:/bin",
+                "-e",
+                "BEAM_SESSION_ROOT=/work/.beam",
+                "-e",
+                "ELAN_HOME=/opt/elan",
+                "proof-attempt",
+                "/opt/lean/bin/lean-beam-mcp",
+            ]
+        );
+    }
 }

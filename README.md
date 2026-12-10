@@ -1,131 +1,46 @@
 # Eureka
 
-In development.
+[![Tests](https://github.com/by-eureka/eureka/actions/workflows/test.yml/badge.svg?branch=main)](https://github.com/by-eureka/eureka/actions/workflows/test.yml?query=branch%3Amain)
+[![Line coverage: 99.7%](https://img.shields.io/badge/line%20coverage-99.7%25-brightgreen)](harness/deploy/README.md#coverage)
+
+Eureka runs Lean proof workflows from the command line. Give it a Lake project and the declarations you need proved. An agent works on a copy, and Lean independently checks the candidate against the original challenge. Prefer working in the editor? Use [Eureka for VS Code](https://github.com/by-eureka/eureka-vscode).
+
+This guide follows `main`, the checked stable version. For the development channel, use the [instructions on dev](https://github.com/by-eureka/eureka/tree/dev#readme). For an older run, open the documentation at the commit that produced it.
 
 ## Quick start
 
-The `scripts/` directory wraps the steps below. From the repository root:
+**Verify a known proof on Linux.** You need Git, Rust 1.91 or newer, Python 3.10 or newer, elan, Bubblewrap (`bwrap`) and a working systemd user session. This example uses only Lean's core library. It runs without Docker or a model account.
 
-```bash
-scripts/build.sh                    # Comparator and the harness
-scripts/setup-pool.sh               # Beam image, packages, token, pool (WORKERS=4)
-scripts/setup-retrieval.sh          # optional: Loogle and lemma search
-scripts/new-problem.sh /path/to/Problem.lean runs/problem MyProblem.main_theorem
-scripts/run.sh runs/problem runs/mine    # BASE_URL, MODEL, RETRIEVAL=1 as needed
-scripts/watch.sh runs/mine
-scripts/stop.sh runs/mine                # optional: stop early
-scripts/restart.sh runs/mine runs/next   # continue a stopped run from its saved proof
-scripts/reverify.sh runs/problem path/to/candidate.lean runs/recheck
-scripts/stop-services.sh            # shut down the pool and retrieval
-```
+1. Clone the stable branch into its own directory and build the controller.
 
-To use the Beam pool on Tapis instead of a local one, put its token in `.secrets/tapis-pool.token` and replace `setup-pool.sh` and `run.sh` with `connect-tapis.sh` and `run-tapis.sh`. Those use the model served on Vista; set `BASE_URL` to its current endpoint. See [Using the pool on Tapis](harness/deploy/README.md#using-the-pool-on-tapis).
+   ~~~bash
+   git clone --branch main --recurse-submodules https://github.com/by-eureka/eureka.git eureka-stable
+   cd eureka-stable
+   elan toolchain install "$(cat examples/core/lean-toolchain)"
+   scripts/build.sh
+   ~~~
 
-The packages and pool token default to `pool-packages/` and `pool.token` in the repository root; set `PACKAGES` and `POOL_TOKEN_FILE` to use other paths.
-Each script explains its arguments at the top. The rest of this README covers the same steps by hand.
+2. Compare the [completed arithmetic proofs](examples/solutions/core.lean) with the two [original theorem statements](examples/core/Proofs/Challenge.lean). Run the independent verifier from the repository root.
 
-Every run saves model requests, responses and stream events, including reasoning returned by the provider.
-Output-text token logprobs are required by default. Missing or unsupported scores stop the run with an error.
-Use `LOGPROBS=false` only to explicitly allow a run without them.
-The files live under `store/pool-*/attempts/<id>/`. API authorization headers are never saved.
+   ~~~bash
+   check_dir=$(mktemp -d)
+   mkdir "$check_dir/packages"
+   PACKAGES="$check_dir/packages" scripts/reverify.sh examples/core examples/solutions/core.lean "$check_dir/result"
+   ~~~
 
-To rescore saved text with vLLM, use the full rendered prompt and answer:
+3. Look for `VERIFIED` followed by the path to the accepted file. The check covers `add_comm_nat` and `two_mul_eq`, the declarations named in the [example configuration](examples/core/config.json). The empty packages directory works for this dependency-free example.
 
-```bash
-BASE_URL=http://vista.tacc.utexas.edu:<port>/v1 MODEL=DeepSeek-V4.1-Flash \
-  API_KEY_FILE=.secrets/vista.key \
-  python3 scripts/score-logprobs.py rendered.txt --output scores.json
-```
+To have a model **find** a proof, [prepare the Docker runtime](harness/deploy/README.md#setup) and [start a proof run](docs/runs.md#start-a-proof-run). The same independent check decides whether a candidate can be published.
 
-These are new scores, not recovered historical logprobs. Missing context or reasoning cannot be restored.
-Use `--continuation answer.txt` to append an answer, or `--token-ids` to read a JSON array of exact token IDs.
-No chat template is added. The first token normally has no score. Missing scores after it cause an error.
+## Find a guide
 
-`restart.sh` keeps the saved proof, handoff notes and verifier feedback. The conversation starts fresh.
-Use the same model and pool environment settings as before. It enables `--dont-give-up` through `run.sh`.
-It defaults to `attempt-000001`; pass another attempt ID as the third argument to resume that one.
+| I want to… | Start here |
+| --- | --- |
+| <a name="setting-up-a-problem"></a><a name="problems-with-several-proof-files"></a>Prove a theorem from my own project | [Prepare a problem and choose the verification targets](docs/problems.md) |
+| <a name="lean-workflows"></a>Explain, refactor or refute a theorem | [Choose a workflow and interpret its result](docs/problems.md#choose-a-workflow) |
+| <a name="running"></a><a name="watching-a-run"></a>Watch an agent, resume a run or inspect a candidate | [Run a proof and read the results](docs/runs.md) |
+| <a name="setup"></a>Set up a remote worker or a model gateway | [Runtime and deployment](harness/deploy/README.md) |
+| Give agents lemma search | [Retrieval tools](tools/retrieval/README.md) |
+| Test a change or suggest a correction | [Contribute to Eureka](CONTRIBUTING.md) |
 
-Full contexts compact automatically. The prover writes a handoff and continues with the same files and tools.
-Each compaction saves its history, proof snapshot and summary under the attempt directory. Original instructions and verification stay fixed.
-`--dont-give-up` continues text-only replies. Use `MAX_TURNS=10000 scripts/run.sh ...` for longer runs. Compactions do not reset that limit or have a count limit.
-
-## Setup
-
-You need Linux, Docker, Rust 1.91+, Python 3.10+, and Lean (installed with elan).
-Clone with `--recurse-submodules`, then set up the [Beam pool](harness/deploy/README.md) and [Comparator](comparator/README.md).
-Comparator also needs `landrun` and a working systemd user session.
-
-Build Comparator and the harness from the repository root:
-
-```bash
-(cd comparator && lake build lean4export comparator)
-cargo build --locked --manifest-path harness/Cargo.toml
-```
-
-## Setting up a problem
-
-Start from the example template and keep its build files, so the Lean and Mathlib versions match the pool.
-Your Lean file should have the imports, definitions and theorem statements, with `sorry` for every proof.
-It goes in as both the challenge and the starting solution:
-
-```bash
-mkdir -p runs
-cp -r examples/simple runs/problem
-cp /path/to/Problem.lean runs/problem/Proofs/Challenge.lean
-cp runs/problem/Proofs/Challenge.lean runs/problem/Proofs/Solution.lean
-```
-
-Set `theorem_names` in `runs/problem/config.json` to the fully qualified names, e.g. `MyProblem.main_theorem`.
-Then read through `Challenge.lean` carefully. Those statements are exactly what the verifier checks.
-
-## Running
-
-Set the endpoint and model. On Vista, use the current deployment's URL and key; the port
-changes whenever the deployment restarts, so the scripts have no default for it.
-The API key is read from the terminal so it stays out of your shell history:
-
-```bash
-BASE_URL=http://vista.tacc.utexas.edu:<port>/v1
-MODEL=DeepSeek-V4.1-Flash
-read -rsp 'API key: ' DEEPSEEK_API_KEY
-echo
-export DEEPSEEK_API_KEY
-```
-
-Other providers work if they support the `/responses` API. For DeepSeek's own API, use `https://api.deepseek.com` and `deepseek-flash`.
-
-Start the run, replacing the package and token paths with the ones from your pool setup.
-Use a new `RUN` directory each time. The harness runs under `nohup`, so closing the terminal won't stop it:
-
-```bash
-RUN=runs/mine
-mkdir -p "$RUN/store"
-nohup harness/target/debug/harness \
-  --template runs/problem --store "$RUN/store" \
-  --packages /path/to/pool-packages --pool-token-file /path/to/pool.token \
-  --base-url "$BASE_URL" --model "$MODEL" \
-  --max-turns 200 --max-output-tokens 200000 --dont-give-up \
-  --trace "$RUN/trace.jsonl" > "$RUN/run.log" 2>&1 &
-echo $! > "$RUN/pid"
-```
-
-`--max-output-tokens` includes reasoning, and input plus output has to fit in the server's context window.
-To give the agents Loogle and lemma search, set up the [retrieval tools](tools/retrieval/README.md) and add `--image eureka-agent:local --mcp tools/retrieval/mcp.json`.
-
-To stop a run early, use `scripts/stop.sh "$RUN"`. The agents save their work before the harness exits.
-
-## Watching a run
-
-In another terminal, with `RUN` set to the same directory:
-
-```bash
-RUN=runs/mine
-scripts/watch.sh "$RUN"
-```
-
-This shows each agent's status, turns, token usage and tool errors.
-The live dashboard needs Rich: `python3 -m pip install -r harness/requirements.txt`.
-Pass several run directories to `scripts/watch.sh` to see them together. Ctrl-C closes only the monitor.
-For a snapshot or JSON, use `python3 harness/trace_report.py "$RUN/trace.jsonl"` with optional `--json`.
-A long model response can leave the trace quiet for a while until it finishes.
-In the status column, `verified` means Comparator accepted the proof, `finished` means a helper handed its work back to the lead, and `not_submitted` means the agent stopped without submitting anything.
+If a step fails or uses an unfamiliar term, include the heading, checkout commit and what you saw in a [documentation issue](https://github.com/by-eureka/eureka/issues/new).

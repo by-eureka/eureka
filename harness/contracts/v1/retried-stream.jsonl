@@ -1,0 +1,6 @@
+{"attempt":"lead","event":"request","try":1,"body":{}}
+{"attempt":"lead","event":"sse","try":1,"data":"{\"delta\":\"Try induction.\",\"type\":\"response.reasoning_summary_text.delta\"}"}
+{"attempt":"lead","event":"request","try":2,"body":{}}
+{"attempt":"lead","event":"sse","try":2,"data":"{\"delta\":\"Use \",\"type\":\"response.output_text.delta\"}"}
+{"attempt":"lead","event":"sse","try":2,"data":"{\"delta\":\"λ.\",\"type\":\"response.output_text.delta\"}"}
+{"attempt":"lead","event":"sse","try":2,"data":"{\"type\":\"response.completed\"}"}

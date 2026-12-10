@@ -1,7 +1,9 @@
 # syntax=docker/dockerfile:1
-ARG BEAM_IMAGE=beam-pool:local
+ARG BEAM_IMAGE=eureka-lean:stable
 FROM ${BEAM_IMAGE} AS python
 USER root
+# Published Beam images keep the prepared project under /opt. Source builds use /project.
+RUN if [ ! -e /project ] && [ -f /opt/beam-project/lean-toolchain ]; then ln -s /opt/beam-project /project; fi
 RUN apt-get update && apt-get install -y --no-install-recommends python3-venv ripgrep \
     && rm -rf /var/lib/apt/lists/*
 COPY requirements.txt /opt/retrieval/requirements.txt

@@ -1,20 +1,21 @@
 # Retrieval tools
 
 An optional MCP server that gives Eureka's agents Lean search tools.
-It needs the Beam pool image and the `harness-agents` network from the [pool setup](../../harness/deploy/README.md).
+It needs the native Lean/Beam image from [runtime setup](../../harness/deploy/README.md). `scripts/setup-retrieval.sh` creates the internal `eureka-stable-agents` network.
 
 From the repository root, build the agent image and start the shared service:
 
 ```sh
-docker build --target client -t eureka-agent:local tools/retrieval
-docker compose -f tools/retrieval/compose.yaml up -d --build --wait
+scripts/setup-retrieval.sh
 ```
 
-Then add these to the usual harness command:
+Start a fresh run with the retrieval client and service network selected:
 
 ```sh
---image eureka-agent:local --mcp tools/retrieval/mcp.json
+RETRIEVAL=1 scripts/run.sh examples/core runs/with-search
 ```
+
+If you invoke the harness binary directly, pass `--image eureka-agent:stable --network eureka-stable-agents --mcp tools/retrieval/mcp.json`.
 
 ## Tools
 
@@ -37,10 +38,14 @@ Keep it on a trusted internal Docker network.
 
 The service runs one Loogle process, so give it about 12 GB of RAM.
 The first image build compiles Loogle and indexes Mathlib; later starts reuse that index.
-If you change Beam or Mathlib, rebuild both images and extract matching packages again as described in the [pool setup](../../harness/deploy/README.md).
-To use a different Beam image, pass `--build-arg BEAM_IMAGE=...` when building the client and set `BEAM_POOL_IMAGE=...` for Compose.
+If you change Beam or Mathlib, rebuild both images and extract matching packages again as described in the [runtime setup](../../harness/deploy/README.md).
+Set `BEAM_IMAGE`, `AGENT_IMAGE`, `RETRIEVAL_IMAGE`, `RETRIEVAL_PROJECT`, and
+`RETRIEVAL_NETWORK` to use another isolated deployment. Use the same settings
+for setup, runs and shutdown. Defaults are `eureka-lean:stable`, `eureka-agent:stable`,
+`eureka-retrieval:stable`, `eureka-retrieval-stable`, and `eureka-stable-agents`.
 
-To stop just the retrieval service, run `docker compose -f tools/retrieval/compose.yaml down`.
+To stop just the stable retrieval service, run `scripts/stop-services.sh`.
+This does not target the stable checkout's `eureka-retrieval` project.
 
 ## Tests
 
@@ -52,12 +57,16 @@ tools/retrieval/.venv/bin/pip install -r tools/retrieval/requirements.txt
 tools/retrieval/.venv/bin/python -m unittest discover -s tools/retrieval/tests -v
 ```
 
-There is also an end-to-end test. With the pool and retrieval running, set the usual `HARNESS_PACKAGES` and `HARNESS_POOL_TOKEN_FILE` variables and run:
+The offline suite drives the shipped MCP client over stdio and the HTTP service on loopback. A scripted Loogle process supplies the index responses. CI measures statements and branches across the four retrieval Python modules.
+
+To test against the prepared Mathlib index, run the full sandbox lifecycle. With the runtime image built and retrieval running, set `HARNESS_PACKAGES` and `HARNESS_IMAGE` and run:
 
 ```sh
-HARNESS_RETRIEVAL_IMAGE=eureka-agent:local python3 harness/tests/lifecycle.py Lifecycle.test_retrieval_in_sandbox -v
+HARNESS_RETRIEVAL_IMAGE=eureka-agent:stable python3 harness/tests/lifecycle.py Lifecycle.test_retrieval_in_sandbox -v
 ```
 
 It uses scripted model responses and only the local searches, so it costs nothing.
 
 Upstream code and provider attribution are in [NOTICE](NOTICE).
+
+[Prepared Mathlib CI](../../.github/workflows/retrieval-lifecycle.yml) runs the same case on changes to the harness or retrieval service. It checks the published image's Mathlib revision, builds the index, and runs both searches from the sandbox.

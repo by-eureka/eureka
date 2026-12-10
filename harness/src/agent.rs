@@ -9,13 +9,12 @@
 //! bodies. Compaction summaries are captured with their own artifacts.
 
 use crate::responses::{Client, Completion, ContextLengthExceeded, Item, Usage, parse_arguments};
-use crate::tools::{Ctx, Tool, definition};
+use crate::tools::{Ctx, Ending, Tool, definition};
 use anyhow::{Context, Result};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::Ordering;
 use std::time::Instant;
 
 #[derive(Clone, Debug)]
@@ -85,12 +84,13 @@ async fn run_loop(
     outcome: &mut Outcome,
 ) -> Result<()> {
     let specs: Vec<Value> = tools.iter().map(|t| definition(&t.spec())).collect();
+    let accepts_report = specs.iter().any(|tool| tool["name"] == "finish_report");
     let mut items = vec![Item::user(prompt)];
     let mut requests = 0;
     let mut compactions = 0;
     let mut compacted_since_response = false;
 
-    while outcome.turns < config.max_turns {
+    'turns: while outcome.turns < config.max_turns {
         if ctx.stop.is_cancelled() {
             outcome.termination = "cancelled".into();
             break;
@@ -103,20 +103,19 @@ async fn run_loop(
         let request_file = ctx.artifacts.join(format!("request-{requests:04}.json"));
         if config.capture_requests {
             // The API key is sent as a header, so the body is safe to save.
-            crate::trace::artifact(&request_file, &serde_json::to_vec(&body)?)?;
+            crate::trace::json_artifact(&request_file, &body)?;
         }
         ctx.trace.event(&ctx.id, "model_start", json!({"turn": outcome.turns, "request_number": requests, "request": config.capture_requests.then_some(&request_file)}));
-        let (completion, cached) = match cached_completion(config, &body, client.endpoint()) {
+        // Older controllers could cache a response before checking its required scores.
+        let previous = cached_completion(config, &body, client.endpoint())
+            .filter(|c| !client.config.logprobs || c.require_logprobs().is_ok());
+        let (completion, cached) = match previous {
             Some(c) => (c, true),
             None => {
-                let capture = config
-                    .capture_requests
-                    .then(|| {
-                        crate::trace::Trace::open(
-                            &ctx.artifacts.join(format!("stream-{requests:04}.jsonl")),
-                        )
-                    })
-                    .transpose()?;
+                let capture = crate::trace::Trace::open_capture(
+                    config.capture_requests,
+                    &ctx.artifacts.join(format!("stream-{requests:04}.jsonl")),
+                )?;
                 let c = tokio::select! {
                     biased;
                     // Check cancellation first so a stopped attempt doesn't take another turn.
@@ -147,7 +146,6 @@ async fn run_loop(
                     }
                     Err(error) => return Err(error),
                 };
-                store_completion(config, &body, &c, client.endpoint());
                 (c, false)
             }
         };
@@ -155,7 +153,7 @@ async fn run_loop(
         outcome.usage.add(&completion.usage);
         let response_file = ctx.artifacts.join(format!("response-{requests:04}.json"));
         if config.capture_requests {
-            crate::trace::artifact(&response_file, &serde_json::to_vec(&completion)?)?;
+            crate::trace::json_artifact(&response_file, &completion)?;
         }
         ctx.trace.event(
             &ctx.id,
@@ -168,8 +166,11 @@ async fn run_loop(
                 "text": completion.items.iter().filter_map(Item::assistant_text).collect::<Vec<_>>().join("\n"),
             }),
         );
-        if client.config.logprobs {
-            completion.require_logprobs()?;
+        if !cached {
+            if client.config.logprobs {
+                completion.require_logprobs()?;
+            }
+            store_completion(config, &body, &completion, client.endpoint());
         }
         if let Some(text) = completion
             .items
@@ -204,11 +205,14 @@ async fn run_loop(
                 )));
                 continue;
             }
+            if accepts_report {
+                items.push(Item::user("Record your written findings with finish_report(note), or submit a complete proof if your workflow offers submit. Include the result itself in the note."));
+                continue;
+            }
             if config.dont_give_up {
                 items.push(Item::user(
-                    "Continue the assigned proof work with tools. A narrative reply does not finish \
-                     the task. Use submit when the whole proof is ready, or finish to return your \
-                     assigned helper work. Do not give up or claim success without verification.",
+                    "Continue the assigned workflow. Use the available completion tool for your role \
+                     when its requested proof, report or handoff is ready.",
                 ));
                 continue;
             }
@@ -222,19 +226,24 @@ async fn run_loop(
         for (call_id, name, arguments) in &calls {
             let output = tokio::select! {
                 biased;
-                _ = ctx.stop.cancelled() => { outcome.termination = "cancelled".into(); break; }
-                output = invoke(tools, call_id, name, arguments, ctx) => output,
+                _ = ctx.stop.cancelled() => { outcome.termination = "cancelled".into(); break 'turns; }
+                output = invoke(tools, call_id, name, arguments, outcome.turns, ctx) => output,
             };
             items.push(Item::output(call_id, output));
-            if ctx.submitted.load(Ordering::SeqCst) {
-                // Skip anything the model queued after submit/finish.
-                break;
+            if let Some(ending) = ctx.ending.lock().unwrap().as_ref() {
+                outcome.submitted = !matches!(ending, Ending::Report(_));
+                outcome.termination = if outcome.submitted {
+                    "submitted"
+                } else {
+                    "reported"
+                }
+                .into();
+                break 'turns;
             }
-        }
-        if ctx.submitted.load(Ordering::SeqCst) {
-            outcome.submitted = true;
-            outcome.termination = "submitted".into();
-            break;
+            if ctx.stop.is_cancelled() {
+                outcome.termination = "cancelled".into();
+                break 'turns;
+            }
         }
     }
     Ok(())
@@ -248,13 +257,14 @@ async fn invoke(
     call_id: &str,
     name: &str,
     arguments: &str,
+    turn: usize,
     ctx: &Ctx,
 ) -> String {
     let started = Instant::now();
     ctx.trace.event(
         &ctx.id,
         "tool_start",
-        json!({"call_id": call_id, "name": name, "arguments": arguments}),
+        json!({"turn": turn, "call_id": call_id, "name": name, "arguments": arguments}),
     );
     let output = match (
         tools.iter().find(|t| t.spec().name == name),
@@ -278,7 +288,7 @@ async fn invoke(
     ctx.trace.event(
         &ctx.id,
         "tool",
-        json!({"call_id": call_id, "name": name, "error": output.starts_with("ERROR:"), "arguments": arguments, "ms": started.elapsed().as_millis(), "output": output}),
+        json!({"turn": turn, "call_id": call_id, "name": name, "error": output.starts_with("ERROR:"), "arguments": arguments, "ms": started.elapsed().as_millis(), "output": output}),
     );
     output
 }
@@ -297,13 +307,24 @@ fn cache_path(config: &AgentConfig, body: &Value, endpoint: &str) -> Option<Path
 fn cached_completion(config: &AgentConfig, body: &Value, endpoint: &str) -> Option<Completion> {
     // An unreadable entry is a miss.
     let text = std::fs::read(cache_path(config, body, endpoint)?).ok()?;
-    serde_json::from_slice(&text).ok()
+    serde_json::from_slice::<Completion>(&text)
+        .ok()?
+        .for_replay()
 }
 
 fn store_completion(config: &AgentConfig, body: &Value, completion: &Completion, endpoint: &str) {
     // Best effort: a failed cache write shouldn't fail the turn.
     if let Some(path) = cache_path(config, body, endpoint) {
-        let _ = std::fs::create_dir_all(path.parent().unwrap());
-        let _ = std::fs::write(path, serde_json::to_vec(completion).unwrap_or_default());
+        let dir = path.parent().unwrap();
+        if std::fs::create_dir_all(dir).is_ok()
+            && let Ok(mut temp) = tempfile::NamedTempFile::new_in(dir)
+            && serde_json::to_writer(temp.as_file_mut(), completion).is_ok()
+        {
+            let _ = temp.persist(path);
+        }
     }
 }
+
+#[cfg(test)]
+#[path = "../tests/unit/agent.rs"]
+mod tests;

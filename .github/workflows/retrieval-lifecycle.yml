@@ -1,0 +1,82 @@
+name: Prepared Mathlib retrieval
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/retrieval-lifecycle.yml'
+      - 'tools/retrieval/**'
+      - 'scripts/setup-retrieval.sh'
+      - 'scripts/env.sh'
+      - 'scripts/smoke-model.py'
+      - 'scripts/prepare-putnambench.py'
+      - 'scripts/prepare-verina.py'
+      - 'scripts/prepare-verisoftbench.py'
+      - 'harness/**'
+      - 'lean-beam'
+      - 'examples/simple/**'
+  workflow_dispatch:
+
+concurrency:
+  group: retrieval-lifecycle-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  sandbox:
+    name: Search the prepared Mathlib index from the sandbox
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      BEAM_IMAGE: debganguly/lean-beam@sha256:6ee47f108562f2d919ba669ad6eb24ad065c5a3d05a1b164a5832798be7d65a8
+      AGENT_IMAGE: eureka-agent:retrieval-ci
+      RETRIEVAL_IMAGE: eureka-retrieval:ci
+      RETRIEVAL_PROJECT: retrieval-ci
+      RETRIEVAL_NETWORK: retrieval-ci-agents
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          submodules: true
+          persist-credentials: false
+      - name: Prepare the Linux runner for Lean and Mathlib
+        run: |
+          sudo rm -rf /usr/local/lib/android/sdk /usr/share/dotnet /opt/ghc
+          sudo apt-get update -qq
+          sudo apt-get install -y bubblewrap elan libgmp-dev
+          if test -x /usr/sbin/apparmor_parser && test -d /sys/kernel/security/apparmor; then
+            cat > "$RUNNER_TEMP/verifier.apparmor" <<'PROFILE'
+          abi <abi/4.0>,
+          include <tunables/global>
+          profile eureka-ci-bwrap /usr/bin/bwrap flags=(unconfined) {
+            userns,
+          }
+          PROFILE
+            sudo /usr/sbin/apparmor_parser -r "$RUNNER_TEMP/verifier.apparmor"
+          fi
+          systemd-run --user --wait --pipe --quiet true
+          elan toolchain install "$(cat examples/simple/lean-toolchain)"
+          cargo build --locked --manifest-path harness/Cargo.toml
+          python3 -m venv "$RUNNER_TEMP/lifecycle"
+          "$RUNNER_TEMP/lifecycle/bin/python" -m pip install -r harness/tests/requirements.txt
+      - name: Check the package revision and start the indexed retrieval service
+        run: |
+          docker pull "$BEAM_IMAGE"
+          revision=$(jq -er '.packages[] | select(.name == "mathlib") | .rev' examples/simple/lake-manifest.json)
+          test "$(docker image inspect --format '{{index .Config.Labels "dev.lean.mathlib.revision"}}' "$BEAM_IMAGE")" = "$revision"
+          bash scripts/setup-retrieval.sh
+      - name: Query Loogle and the project through the sandbox MCP client
+        run: |
+          export HARNESS_IMAGE="$BEAM_IMAGE" HARNESS_RETRIEVAL_IMAGE="$AGENT_IMAGE"
+          export HARNESS_RETRIEVAL_NETWORK="$RETRIEVAL_NETWORK" HARNESS_PACKAGES="$RUNNER_TEMP/packages"
+          mkdir "$HARNESS_PACKAGES"
+          container=$(docker create "$BEAM_IMAGE")
+          trap 'docker rm "$container" >/dev/null' EXIT
+          docker cp "$container:/opt/beam-project/.lake/packages/." "$HARNESS_PACKAGES/"
+          "$RUNNER_TEMP/lifecycle/bin/python" harness/tests/lifecycle.py -v Lifecycle.test_retrieval_in_sandbox Lifecycle.test_model_smoke_cli_verifies_both_examples
+          "$RUNNER_TEMP/lifecycle/bin/python" harness/tests/benchmark_proofs.py -v
+      - name: Show retrieval service logs on failure
+        if: failure()
+        run: docker compose -p "$RETRIEVAL_PROJECT" -f tools/retrieval/compose.yaml logs --no-color --tail 80
+      - name: Stop the test service
+        if: always()
+        run: docker compose -p "$RETRIEVAL_PROJECT" -f tools/retrieval/compose.yaml down

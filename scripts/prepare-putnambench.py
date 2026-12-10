@@ -4,7 +4,7 @@
     python3 scripts/prepare-putnambench.py runs/putnambench-upstream runs/putnambench
 
 Use a pinned upstream checkout. Answer placeholders are filled from the official
-answer comments. The theorem and its proof hole stay unchanged. Comparator treats
+answer comments. The theorem and its proof hole stay unchanged. The bundled Lean verifier treats
 these answers as fixed definitions, so a candidate cannot redefine the question.
 Only generated templates enter agent sandboxes; the reference checkout stays out.
 """
@@ -15,6 +15,7 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
+import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 ANSWER = re.compile(r'^(?:noncomputable )?abbrev (\w+)\s*:.*:=\s*sorry\s*$')
@@ -52,15 +53,25 @@ def proof_input(source, name):
 def prepare(reference, output):
     if output.exists():
         raise ValueError(f'{output} already exists; use a new directory')
+    output.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=output.parent) as tmp:
+        batch = Path(tmp) / 'batch'
+        records = write_batch(reference, batch, output)
+        batch.rename(output)
+    return records
+
+
+def write_batch(reference, output, destination):
     revision = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=reference,
                                        text=True).strip()
     inputs = []
     for path in sorted((reference / 'lean4/src').glob('putnam_*.lean')):
-        raw = path.read_text()
-        text, answers = proof_input(raw, path.stem)
+        raw = path.read_bytes()
+        source = raw.decode('utf-8').replace('\r\n', '\n').replace('\r', '\n')
+        text, answers = proof_input(source, path.stem)
         if not text.startswith('import Mathlib\n'):
             raise ValueError(f'{path.stem}: unexpected import header')
-        # Keep the prepared pool's Lake configuration identical. This local
+        # Keep the prepared runtime's Lake configuration identical. This local
         # option supplies upstream's package setting without changing the snapshot.
         text = text.replace('import Mathlib\n',
                             'import Mathlib\n\nset_option autoImplicit false\n', 1)
@@ -80,7 +91,7 @@ def prepare(reference, output):
             (template / 'Proofs' / filename).write_text(text)
         config = {'challenge_module': 'Proofs.Challenge', 'solution_module': 'Proofs.Solution',
                   'theorem_names': [key], 'permitted_axioms': [
-                      'propext', 'Quot.sound', 'Classical.choice'], 'enable_nanoda': False}
+                      'propext', 'Quot.sound', 'Classical.choice']}
         (template / 'config.json').write_text(json.dumps(config, indent=2) + '\n')
         prompt = ('Prove the theorem in Proofs/Solution.lean. This is PutnamBench with '
                   'the official answers supplied. Preserve the statement and supplied '
@@ -95,10 +106,10 @@ def prepare(reference, output):
         records.append({'key': key, 'question_id': number, 'theorem_name': key,
             'variant': 'with_answer', 'source_revision': revision,
             'source_path': str(path.relative_to(reference)),
-            'source_sha256': hashlib.sha256(raw.encode()).hexdigest(),
+            'source_sha256': hashlib.sha256(raw).hexdigest(),
             'input_sha256': hashlib.sha256(text.encode()).hexdigest(),
-            'official_answers': answers, 'template': str(template),
-            'prompt_file': str(prompt_file), 'run': str(output / 'problems' / key)})
+            'official_answers': answers, 'template': str(destination / 'templates' / key),
+            'prompt_file': str(destination / 'prompts' / prompt_file.name), 'run': str(destination / 'problems' / key)})
     (output / 'problems.json').write_text(json.dumps(records, indent=2) + '\n')
     shutil.copy2(reference / 'lean4/LICENSE', output / 'LICENSE')
     return records

@@ -21,7 +21,7 @@ import time
 
 STATUS_STYLES = {
     'verified': 'bold green', 'failed': 'bold red', 'cleanup_failed': 'bold red',
-    'rejected': 'red', 'not_submitted': 'yellow', 'finished': 'blue',
+    'rejected': 'red', 'not_submitted': 'yellow', 'finished': 'blue', 'reported': 'blue',
     'unfinished': 'cyan', 'verifying': 'cyan',
 }
 
@@ -121,7 +121,7 @@ class TraceReader:
             self.retries[event.get('reason', '?')[:160]] += 1
         elif kind == 'verification_start':
             row['status'] = 'verifying'
-            row['active'] = 'Comparator'
+            row['active'] = 'Lean verifier'
         elif kind == 'attempt_end':
             row['status'] = event.get('status', event.get('verdict', 'finished'))
             row['active'] = None

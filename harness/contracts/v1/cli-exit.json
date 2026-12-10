@@ -1,0 +1,8 @@
+{
+  "version": 1,
+  "runExitCodes": {
+    "completed": 0,
+    "failed": 1,
+    "unfinished": 2
+  }
+}

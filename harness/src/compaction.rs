@@ -7,7 +7,7 @@
 
 use crate::responses::{Client, ContextLengthExceeded, Item, Usage};
 use crate::tools::Ctx;
-use crate::trace::{Trace, artifact};
+use crate::trace::{Trace, artifact, json_artifact};
 use anyhow::{Context, Result};
 use serde_json::{Value, json};
 
@@ -28,28 +28,37 @@ pub(crate) async fn compact(
     capture: bool,
     usage: &mut Usage,
 ) -> Result<Vec<Item>> {
+    let mut body = request.clone();
+    let input = body["input"]
+        .as_array_mut()
+        .context("missing conversation")?;
+    let first = input.first().context("missing initial task")?;
+    let task: Item = serde_json::from_value(first.clone()).context("decode initial task")?;
+    let instruction = Item::user("Write the continuation handoff now.");
+    input.push(serde_json::to_value(instruction)?);
+    body["instructions"] = SUMMARY_INSTRUCTIONS.into();
     let dir = ctx.artifacts.join(format!("compaction-{number:04}"));
     std::fs::create_dir(&dir)?;
-    let target = worktrees::read_beneath(&ctx.root, &ctx.target, 4 * 1024 * 1024)?;
-    artifact(&dir.join("candidate.lean"), &target)?;
+    for path in &ctx.proof_files {
+        let bytes = ctx
+            .sandbox
+            .read_file(&ctx.root, path, crate::proof_files::MAX_FILE)
+            .await?;
+        let dest = if ctx.proof_files.len() == 1 {
+            dir.join("candidate.lean")
+        } else {
+            dir.join("candidate").join(path.as_path())
+        };
+        std::fs::create_dir_all(dest.parent().unwrap())?;
+        artifact(&dest, &bytes)?;
+    }
     if capture {
-        artifact(
-            &dir.join("history.json"),
-            &serde_json::to_vec(&request["input"])?,
-        )?;
+        json_artifact(&dir.join("history.json"), &request["input"])?;
     }
     ctx.trace.event(&ctx.id, "compaction_start", json!({
         "number": number, "items_before": request["input"].as_array().map(Vec::len), "artifacts": dir,
     }));
 
-    let mut body = request.clone();
-    body["instructions"] = SUMMARY_INSTRUCTIONS.into();
-    body["input"]
-        .as_array_mut()
-        .context("missing conversation")?
-        .push(serde_json::to_value(Item::user(
-            "Write the continuation handoff now.",
-        ))?);
     // Reserving a short answer usually fits where the normal 300k output reserve
     // does not. Keep tool definitions for historical calls, but forbid new calls.
     body["max_output_tokens"] = client.config.max_output_tokens.min(8192).into();
@@ -58,14 +67,9 @@ pub(crate) async fn compact(
     for pass in 0..2 {
         let stem = format!("summary-{}", pass + 1);
         if capture {
-            artifact(
-                &dir.join(format!("{stem}-request.json")),
-                &serde_json::to_vec(&body)?,
-            )?;
+            json_artifact(&dir.join(format!("{stem}-request.json")), &body)?;
         }
-        let stream = capture
-            .then(|| Trace::open(&dir.join(format!("{stem}-stream.jsonl"))))
-            .transpose()?;
+        let stream = Trace::open_capture(capture, &dir.join(format!("{stem}-stream.jsonl")))?;
         match client
             .complete(&body, &ctx.trace, &ctx.id, stream.as_ref())
             .await
@@ -73,10 +77,7 @@ pub(crate) async fn compact(
             Ok(completion) => {
                 usage.add(&completion.usage);
                 if capture {
-                    artifact(
-                        &dir.join(format!("{stem}-response.json")),
-                        &serde_json::to_vec(&completion)?,
-                    )?;
+                    json_artifact(&dir.join(format!("{stem}-response.json")), &completion)?;
                 }
                 ctx.trace.event(
                     &ctx.id,
@@ -120,7 +121,11 @@ pub(crate) async fn compact(
          The sandbox, files and existing helpers are unchanged. Read {} and check current Lean \
          diagnostics before editing; the file is authoritative and this handoff may contain \
          unverified claims. Collect existing helpers rather than duplicating their tasks.\n\n{summary}",
-        ctx.target,
+        ctx.proof_files
+            .iter()
+            .map(|p| p.as_str())
+            .collect::<Vec<_>>()
+            .join(", "),
     );
     artifact(&dir.join("handoff.txt"), handoff.as_bytes())?;
     ctx.trace.event(
@@ -131,10 +136,7 @@ pub(crate) async fn compact(
         }),
     );
     ctx.trace.check()?;
-    Ok(vec![
-        serde_json::from_value(request["input"][0].clone())?,
-        Item::user(handoff),
-    ])
+    Ok(vec![task, Item::user(handoff)])
 }
 
 fn excerpt(items: &Value) -> Result<String> {

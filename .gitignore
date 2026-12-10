@@ -13,6 +13,10 @@ node_modules/
 /runs/
 /store/
 /pool-packages/
+/lean-packages/
+/lean-packages.staging.*/
+/lean-packages-stable/
+/lean-packages-stable.staging.*/
 /pool-packages-tapis/
 *.jsonl
 *.log

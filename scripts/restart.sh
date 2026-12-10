@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Continue a stopped run from its saved proof. The conversation starts fresh.
 #
-#   scripts/restart.sh runs/old runs/new [attempt-000001]
+#   scripts/restart.sh runs/old runs/new [attempt-000001] [extra harness flags...]
 #
 # Use the same environment settings as run.sh. Stop a live run with stop.sh first.
 # The default is the first lead. Select another attempt explicitly if needed.
@@ -9,14 +9,22 @@ set -euo pipefail
 source "$(dirname "$0")/env.sh"
 need_harness
 
-if [ $# -lt 2 ] || [ $# -gt 3 ]; then
+if [ $# -lt 2 ]; then
     sed -n '4p' "$0" | sed 's/^#  *//' >&2
     exit 1
 fi
 
+old_run=$1
+new_run=$2
+shift 2
+attempt=attempt-000001
+if [[ $# -gt 0 && $1 != --* ]]; then
+    attempt=$1
+    shift
+fi
 scratch=$(mktemp -d)
 trap 'rm -rf -- "$scratch"' EXIT
-python3 - "$1" "$2" "${3:-attempt-000001}" "$scratch" <<'PY'
+python3 - "$old_run" "$new_run" "$attempt" "$scratch" <<'PY'
 import hashlib
 import json
 from pathlib import Path
@@ -52,15 +60,18 @@ if len(pools) != 1:
     sys.exit(f"expected one pool in {old}/store; found {len(pools)}")
 template = pools[0] / "source"
 artifacts = pools[0] / "attempts" / attempt
-candidate = artifacts / "candidate.lean"
-if not candidate.is_file() or not (artifacts / "result.json").is_file():
+manifest = template / "proof-files.json"
+paths = json.loads(manifest.read_text()) if manifest.is_file() else []
+multi = len(paths) > 1
+candidate = artifacts / ("candidate" if multi else "candidate.lean")
+if not candidate.exists() or not (artifacts / "result.json").is_file():
     sys.exit(f"no completed attempt with a saved candidate at {artifacts}")
 result = json.loads((artifacts / "result.json").read_text())
 report = artifacts / "verification.txt"
 feedback = report.read_text() if report.exists() else result.get("detail") or ""
 handoff = result.get("note") or result.get("last_message") or ""
 prompt = (
-    "Continue the saved proof in Proofs/Solution.lean. Read it and Proofs/Challenge.lean, "
+    "Continue the saved proof files. Read them and the trusted challenge, "
     "then check the current Lean diagnostics. Preserve the trusted definitions and theorem "
     "statements, except intentional answer holes listed in config.json's definition_names. "
     "Finish all remaining obligations. Do not give up or end with a partial summary. "
@@ -70,6 +81,18 @@ prompt = (
     "must give explicit answers, not restate the question. This is a fresh conversation. "
     "The previous agent's handoff may contain unverified claims.\n"
 )
+settings = pools[0] / "workflow.json"
+workflow = "autoprove"
+target = ""
+if settings.is_file():
+    saved = json.loads(settings.read_text())
+    workflow = saved["workflow"]
+    target = saved.get("target", "")
+    # The pool already contains the negated challenge, ready for proving.
+    if workflow == "disprove":
+        workflow = "prove"
+    prompt = ("Continue the saved candidate using the selected workflow. Check its current Lean state. "
+              "The previous handoff is unverified. Original task follows.\n" + saved["task"][:12000])
 # Keep long reports below Linux's per-argument limit when passed through --prompt.
 prompt += "\nPrevious handoff (last 12000 characters):\n" + handoff[-12000:]
 prompt += "\n\nVerifier feedback (last 12000 characters):\n" + feedback[-12000:]
@@ -80,22 +103,38 @@ if summaries:
     prompt += ("\n\nLast compaction handoff (last 4000 characters; unverified):\n"
                + latest.read_text()[-4000:]
                + "\nHelpers from the previous run have stopped; their old IDs are no longer active.\n")
-# candidate.lean is frozen after all tools stop, including edits made through shell.
+# Candidates are frozen after all tools stop, including edits made through shell.
 # The last write_file event alone may be older than that final state.
 metadata = {
     "previous_run": str(old), "attempt": attempt,
     "previous_status": result.get("status"), "template": str(template),
-    "seed": str(candidate), "seed_sha256": hashlib.sha256(candidate.read_bytes()).hexdigest(),
+    "seed": str(candidate),
     "prompt": prompt,
 }
+if multi:
+    metadata["seed_files_sha256"] = {name: hashlib.sha256((candidate / name).read_bytes()).hexdigest()
+                                     for name in paths}
+else:
+    metadata["seed_sha256"] = hashlib.sha256(candidate.read_bytes()).hexdigest()
 for name, value in {"template": str(template), "seed": str(candidate),
-                    "run": str(new), "prompt": prompt}.items():
+                    "run": str(new), "prompt": prompt, "workflow": workflow}.items():
     (scratch / name).write_text(value)
+(scratch / "target").write_text(target + "\0")
 (scratch / "restart.json").write_text(json.dumps(metadata, indent=2) + "\n")
 PY
 
-# run.sh supplies --dont-give-up and the usual model, pool and retrieval settings.
+# run.sh supplies --dont-give-up and the usual model, runtime and retrieval settings.
 run=$(cat "$scratch/run")
+selection=(--workflow "$(cat "$scratch/workflow")")
+target=()
+IFS= read -r -d '' saved_target < "$scratch/target"
+if [[ -n "$saved_target" ]]; then
+    target=(--target="$saved_target")
+fi
+for arg in "$@"; do
+    if [[ $arg == --workflow || $arg == --workflow=* ]]; then selection=(); fi
+    if [[ $arg == --target || $arg == --target=* ]]; then target=(); fi
+done
 "$ROOT/scripts/run.sh" "$(cat "$scratch/template")" "$run" \
-    --seed "$(cat "$scratch/seed")" --prompt "$(cat "$scratch/prompt")"
+    "${selection[@]}" "${target[@]}" --seed "$(cat "$scratch/seed")" --prompt "$(cat "$scratch/prompt")" "$@"
 cp "$scratch/restart.json" "$run/restart.json"

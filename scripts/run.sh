@@ -7,15 +7,14 @@
 #   BASE_URL, MODEL        endpoint and model (default: DeepSeek's API, deepseek-flash)
 #   DEEPSEEK_API_KEY       prompted for if neither it nor OPENAI_API_KEY is set
 #   API_KEY_FILE           read the API key from this file instead
+#   NO_BEARER_AUTH=true    skip the provider bearer key (also accepts --no-bearer-auth)
 #   MAX_TURNS              default 200
 #   MAX_OUTPUT_TOKENS      default 200000, reasoning included; input plus output
 #                          must fit the server's context window
-#   IMAGE                  sandbox image (default: beam-pool:local)
-#   POOL_ENDPOINT          pool gateway as the sandboxes see it (default: gateway:9000;
-#                          tapis-gateway:9000 for Tapis, see run-tapis.sh)
-#   ATTACH_TIMEOUT         seconds to attach each sandbox to the pool (default: 300)
+#   IMAGE                  sandbox image (default: BEAM_IMAGE, eureka-lean:stable)
+#   NETWORK                defaults to none; retrieval uses RETRIEVAL_NETWORK
 #   RETRIEVAL=1            add the tools from setup-retrieval.sh; defaults IMAGE to
-#                          eureka-agent:local (a custom IMAGE must include the retrieval client)
+#                          AGENT_IMAGE, eureka-agent:stable (a custom IMAGE must include the retrieval client)
 #   LOGPROBS=false         explicitly allow missing token probabilities (default: require them)
 # Requests, responses, reasoning and stream events are captured for every attempt.
 # Run `harness/target/debug/harness --help` for the other flags.
@@ -35,30 +34,39 @@ if [ -e "$run" ]; then
     exit 1
 fi
 
-if [ -n "${API_KEY_FILE:-}" ]; then
-    DEEPSEEK_API_KEY=$(cat "$API_KEY_FILE")
-    export DEEPSEEK_API_KEY
-elif [ -z "${DEEPSEEK_API_KEY:-}" ] && [ -z "${OPENAI_API_KEY:-}" ]; then
-    read -rsp 'API key: ' DEEPSEEK_API_KEY
-    echo
-    export DEEPSEEK_API_KEY
-fi
-
 args=(
     --template "$problem" --store "$run/store"
-    --packages "$PACKAGES" --pool-token-file "$POOL_TOKEN_FILE"
-    --pool-endpoint "${POOL_ENDPOINT:-gateway:9000}"
-    --pool-attach-timeout-secs "${ATTACH_TIMEOUT:-300}"
-    --base-url "${BASE_URL:-https://api.deepseek.com}" --model "${MODEL:-deepseek-flash}"
+    --packages "$PACKAGES"
+    --model "${MODEL:-deepseek-flash}"
     --max-turns "${MAX_TURNS:-200}" --max-output-tokens "${MAX_OUTPUT_TOKENS:-200000}"
     --dont-give-up --trace "$run/trace.jsonl" --capture-requests
     "--logprobs=${LOGPROBS:-true}"
-    --comparator "$ROOT/comparator" --beam-skill "$ROOT/lean-beam/skills/lean-beam"
+    --beam-skill "$ROOT/lean-beam/skills/lean-beam"
 )
+if [ -n "${BASE_URL:-}" ]; then
+    args+=(--base-url "$BASE_URL")
+fi
+
+configure_auth() {
+    for arg in "$@"; do
+        [[ "$arg" != --no-bearer-auth ]] || return 0
+    done
+    if [ "${NO_BEARER_AUTH:-false}" = true ]; then
+        args+=(--no-bearer-auth)
+    elif [ -n "${API_KEY_FILE:-}" ]; then
+        DEEPSEEK_API_KEY=$(cat "$API_KEY_FILE")
+        export DEEPSEEK_API_KEY
+    elif [ -z "${DEEPSEEK_API_KEY:-}" ] && [ -z "${OPENAI_API_KEY:-}" ]; then
+        read -rsp 'API key: ' DEEPSEEK_API_KEY
+        echo
+        export DEEPSEEK_API_KEY
+    fi
+}
+configure_auth "$@"
 if [ "${RETRIEVAL:-0}" = 1 ]; then
-    args+=(--image "${IMAGE:-eureka-agent:local}" --mcp "$ROOT/tools/retrieval/mcp.json")
+    args+=(--image "${IMAGE:-$AGENT_IMAGE}" --network "${NETWORK:-$RETRIEVAL_NETWORK}" --mcp "$ROOT/tools/retrieval/mcp.json")
 else
-    args+=(--image "${IMAGE:-beam-pool:local}")
+    args+=(--image "${IMAGE:-$BEAM_IMAGE}" --network "${NETWORK:-none}")
 fi
 
 mkdir -p "$run/store"
