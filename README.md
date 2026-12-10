@@ -44,3 +44,7 @@ To have a model **find** a proof, [prepare the Docker runtime](harness/deploy/RE
 | Test a change or suggest a correction | [Contribute to Eureka](CONTRIBUTING.md) |
 
 If a step fails or uses an unfamiliar term, include the heading, checkout commit and what you saw in a [documentation issue](https://github.com/by-eureka/eureka/issues/new).
+
+## License
+
+Eureka is licensed under the [Apache License 2.0](LICENSE). Bundled third-party code keeps its own license: the [Codex apply-patch adapter](third_party/codex) is Apache-2.0, the [workflow guides](harness/workflows/LICENSE) adapted from lean4-skills are MIT, and the [Lean Beam](https://github.com/leanprover/lean-beam) submodule is Apache-2.0.
