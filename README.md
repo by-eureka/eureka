@@ -1,5 +1,8 @@
 # Eureka
 
+[![Tests](https://github.com/by-eureka/eureka/actions/workflows/test.yml/badge.svg?branch=dev)](https://github.com/by-eureka/eureka/actions/workflows/test.yml?query=branch%3Adev)
+[![Line coverage: 99.7%](https://img.shields.io/badge/line%20coverage-99.7%25-brightgreen)](harness/deploy/README.md#coverage)
+
 Eureka runs Lean proof workflows from the command line. Give it a Lake project and the declarations you need proved. An agent works on a copy, and Lean independently checks the candidate against the original challenge. Prefer working in the editor? Use [Eureka for VS Code](https://github.com/by-eureka/eureka-vscode).
 
 This guide follows `dev`. For a stable installation, use the [instructions on main](https://github.com/by-eureka/eureka/tree/main#readme). For an older run, open the documentation at the commit that produced it.
