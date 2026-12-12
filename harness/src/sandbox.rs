@@ -410,10 +410,13 @@ mod tests {
             .map(|a| a.to_string_lossy().into_owned())
             .collect();
         let has = |a: &str, b: &str| args.windows(2).any(|w| w[0] == a && w[1] == b);
-        assert!(
-            has("--network", "agents") && has("--entrypoint", "python") && has("--cap-drop", "ALL")
-        );
-        assert!(args.iter().any(|a| a == "--read-only") && args.iter().any(|a| a == "--rm"));
+        assert!(has("--network", "agents"));
+        assert!(has("--entrypoint", "python"));
+        assert!(has("--cap-drop", "ALL"));
+        assert!(has("--security-opt", "no-new-privileges"));
+        assert!(args.iter().any(|a| a == "--read-only"));
+        assert!(args.iter().any(|a| a == "--rm"));
+        assert!(args.iter().any(|a| a == "--pull=never"));
         // The template and the packages are read-only, and the mount point exists beforehand.
         assert!(args.iter().any(|a| a.ends_with(",dst=/work,readonly")));
         assert!(
