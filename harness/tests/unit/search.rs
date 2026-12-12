@@ -92,6 +92,7 @@ impl Run {
                 memory_mib: 64,
                 cpus: 1.0,
                 pids: 12,
+                tools: None,
                 env: vec![],
                 tapis: Some(TapisSpec {
                     backend: Path::new(env!("CARGO_MANIFEST_DIR"))
