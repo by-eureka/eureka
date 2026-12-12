@@ -42,6 +42,7 @@ pub async fn context(dir: &Path) -> Ctx {
             memory_mib: 64,
             cpus: 1.0,
             pids: 16,
+            tools: None,
             env: vec![],
         },
         "lead",

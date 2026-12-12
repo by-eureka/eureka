@@ -112,6 +112,7 @@ async fn concurrent_sandbox_cleanup_shares_success_and_retries_failure() {
             memory_mib: 128,
             cpus: 1.0,
             pids: 16,
+            tools: None,
             env: vec![],
         },
         "lead",

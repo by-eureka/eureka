@@ -273,3 +273,48 @@ async fn an_unavailable_cli_or_malformed_inspection_result_stops_the_probe() {
     assert!(tools.validate().await.is_err());
     assert!(!tools.0.path().join("elan.run.args").exists());
 }
+
+#[tokio::test]
+async fn controller_tools_pin_the_client_and_reject_external_or_missing_networks() {
+    let tools = ImageTools::new();
+    let root = tools.0.path();
+    let docker = root.join("docker");
+    let inspect = || controller_tools("client", "agents", &docker);
+    fs::write(root.join("docker.network.out"), "internal-id\n").unwrap();
+    let (image, network) = inspect().await.unwrap();
+    assert_eq!(image, format!("sha256:{}", "9".repeat(64)));
+    assert_eq!(network, "internal-id");
+    let args = fs::read_to_string(root.join("docker.network.args")).unwrap();
+    assert_eq!(
+        args.lines().collect::<Vec<_>>(),
+        [
+            "network",
+            "inspect",
+            "--format={{if .Internal}}{{.Id}}{{end}}",
+            "--",
+            "agents"
+        ]
+    );
+    for value in ["\n", ""] {
+        fs::write(root.join("docker.network.out"), value).unwrap();
+        assert!(
+            inspect()
+                .await
+                .unwrap_err()
+                .to_string()
+                .contains("internal Docker network")
+        );
+    }
+    fs::write(root.join("docker.network.fail"), "").unwrap();
+    assert!(inspect().await.is_err());
+    for name in ["docker.image.out", "docker.image.fail"] {
+        fs::write(root.join(name), "").unwrap();
+        assert!(
+            inspect()
+                .await
+                .unwrap_err()
+                .to_string()
+                .contains("tools image")
+        );
+    }
+}
