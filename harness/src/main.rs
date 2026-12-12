@@ -23,7 +23,7 @@ use worktrees::{Options, Pool, Published, Task};
 
 /// Prove the theorems of a Lean project template with parallel LLM agents.
 ///
-/// Every attempt runs in its own Docker sandbox with its own Beam runtime.
+/// Each attempt runs Beam in a separate Docker sandbox or TACC pod.
 #[derive(Parser, Debug)]
 #[command(version)]
 struct Cli {
@@ -99,9 +99,16 @@ struct Cli {
     #[arg(long, default_value_t = true, action = clap::ArgAction::Set,
           num_args = 0..=1, default_missing_value = "true", require_equals = true)]
     logprobs: bool,
-    /// Extra stdio MCP server JSON config (name, command, args); runs in each sandbox.
+    /// Extra stdio MCP server JSON config (name, command, args).
+    /// Runs in the attempt sandbox unless --tools-image selects the controller.
     #[arg(long)]
     mcp: Vec<PathBuf>,
+    /// Run extra MCP servers on the controller for network-isolated TACC pods.
+    #[arg(long, requires_all = ["tapis_backend", "tools_network", "mcp"])]
+    tools_image: Option<String>,
+    /// Internal Docker network connecting the tools image to retrieval.
+    #[arg(long, requires = "tools_image")]
+    tools_network: Option<String>,
     /// Seed each lead with a saved target file or multi-file candidate directory, keeping the trusted template unchanged.
     #[arg(long)]
     seed: Option<PathBuf>,
@@ -304,6 +311,12 @@ async fn run(cli: Cli) -> Result<ExitCode> {
             cpus: cli.cpus,
             pids: 512,
             env: runtime::env(),
+            tools: match cli.tools_image.as_deref().zip(cli.tools_network.as_deref()) {
+                Some((image, network)) => {
+                    Some(runtime::controller_tools(image, network, Path::new("docker")).await?)
+                }
+                None => None,
+            },
         },
         trace: Arc::new(trace::Trace::open(&cli.trace)?),
         agent: AgentConfig {

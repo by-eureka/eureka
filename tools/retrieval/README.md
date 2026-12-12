@@ -15,7 +15,9 @@ Start a fresh run with the retrieval client and service network selected:
 RETRIEVAL=1 scripts/run.sh examples/core runs/with-search
 ```
 
-If you invoke the harness binary directly, pass `--image eureka-agent:stable --network eureka-stable-agents --mcp tools/retrieval/mcp.json`.
+For local Docker attempts with the harness binary, pass `--image eureka-agent:stable --network eureka-stable-agents --mcp tools/retrieval/mcp.json`.
+
+For [TACC pod attempts](../../harness/deploy/tapis/README.md#search-from-a-pod), keep `--image` set to the versioned pod image and `--network none`. Add `--mcp tools/retrieval/mcp.json --tools-image "$AGENT_IMAGE" --tools-network "$RETRIEVAL_NETWORK"` after sourcing `scripts/env.sh`. These options run all extra MCP servers on the controller. The harness checks that the client image exists locally and that the network is internal before provisioning a pod. Without these options, extra MCP servers still run in the attempt sandbox.
 
 ## Tools
 

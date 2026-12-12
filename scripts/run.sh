@@ -15,6 +15,8 @@
 #   NETWORK                defaults to none; retrieval uses RETRIEVAL_NETWORK
 #   RETRIEVAL=1            add the tools from setup-retrieval.sh; defaults IMAGE to
 #                          AGENT_IMAGE, eureka-agent:stable (a custom IMAGE must include the retrieval client)
+#                          With --tapis-backend, keep IMAGE set to the pod image.
+#                          The controller runs the client in AGENT_IMAGE.
 #   LOGPROBS=false         explicitly allow missing token probabilities (default: require them)
 # Requests, responses, reasoning and stream events are captured for every attempt.
 # Run `harness/target/debug/harness --help` for the other flags.
@@ -63,7 +65,14 @@ configure_auth() {
     fi
 }
 configure_auth "$@"
-if [ "${RETRIEVAL:-0}" = 1 ]; then
+pods=false
+for arg in "$@"; do
+    [[ "$arg" != --tapis-backend && "$arg" != --tapis-backend=* ]] || pods=true
+done
+if [ "${RETRIEVAL:-0}" = 1 ] && $pods; then
+    args+=(--image "${IMAGE:?set IMAGE to the versioned TACC pod image}" --network none
+           --mcp "$ROOT/tools/retrieval/mcp.json" --tools-image "$AGENT_IMAGE" --tools-network "$RETRIEVAL_NETWORK")
+elif [ "${RETRIEVAL:-0}" = 1 ]; then
     args+=(--image "${IMAGE:-$AGENT_IMAGE}" --network "${NETWORK:-$RETRIEVAL_NETWORK}" --mcp "$ROOT/tools/retrieval/mcp.json")
 else
     args+=(--image "${IMAGE:-$BEAM_IMAGE}" --network "${NETWORK:-none}")

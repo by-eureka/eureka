@@ -364,7 +364,17 @@ impl Harness {
                     let server = Arc::new(
                         tokio::time::timeout(
                             Duration::from_secs(30),
-                            Beam::connect(s.command(&config.command, &args), None),
+                            Beam::connect(
+                                Sandbox::controller_tool(
+                                    &self.sandbox,
+                                    &id,
+                                    &root,
+                                    &config.command,
+                                    &args,
+                                )?
+                                .unwrap_or_else(|| s.command(&config.command, &args)),
+                                None,
+                            ),
                         )
                         .await
                         .context("extra MCP startup timeout")??,
