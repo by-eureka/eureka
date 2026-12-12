@@ -38,6 +38,8 @@ pub struct SandboxSpec {
     pub pids: u32,
     /// Explicit runtime environment passed to every command; no host credentials.
     pub env: Vec<(String, String)>,
+    /// Resolved controller image and internal network for optional TACC tools.
+    pub tools: Option<(String, String)>,
 }
 
 pub struct Sandbox {
@@ -120,6 +122,54 @@ impl Sandbox {
             };
         }
         Ok(sandbox)
+    }
+
+    /// Run a pod's extra MCP server on the controller with read-only inputs.
+    /// Only the provider's tool arguments reach it. Proof code stays in the pod.
+    pub fn controller_tool(
+        spec: &SandboxSpec,
+        attempt: &str,
+        root: &Path,
+        program: &str,
+        args: &[&str],
+    ) -> Result<Option<Command>> {
+        let (Some(_), Some((image, network))) = (&spec.tapis, &spec.tools) else {
+            return Ok(None);
+        };
+        let root = std::fs::canonicalize(root)?;
+        let packages = std::fs::canonicalize(&spec.packages)?;
+        // The project is mounted read-only, so the mount point for the packages must
+        // exist already (as it does for a Docker sandbox). Staging to the pod skips .lake.
+        std::fs::create_dir_all(root.join(".lake/packages"))?;
+        let meta = std::fs::metadata(&root)?;
+        let mut cmd = Command::new("docker");
+        cmd.args(["run", "--rm", "--pull=never", "-i", "--init"])
+            .args(["--label", &format!("harness.run={}", spec.run_id)])
+            .args(["--label", &format!("harness.attempt={attempt}")])
+            .args(["--network", network])
+            .args(["--read-only", "--tmpfs", "/tmp:rw,size=256m"])
+            .args(["--cap-drop", "ALL", "--security-opt", "no-new-privileges"])
+            .args(["--pids-limit", "128", "--memory", "1g", "--cpus", "1"])
+            .args(["--user", &format!("{}:{}", meta.uid(), meta.gid())])
+            .args(["-e", &format!("HOME={HOME}")])
+            .args([
+                "--mount",
+                &format!("type=bind,src={},dst={WORK},readonly", root.display()),
+            ])
+            .args([
+                "--mount",
+                &format!(
+                    "type=bind,src={},dst={WORK}/.lake/packages,readonly",
+                    packages.display()
+                ),
+            ])
+            .args(["-w", WORK, "--entrypoint", program, image])
+            .args(args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true);
+        Ok(Some(cmd))
     }
 
     pub fn name(&self) -> &str {
@@ -315,6 +365,64 @@ async fn bounded_read(mut reader: impl AsyncRead + Unpin) -> std::io::Result<Str
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn spec(dir: &Path, pod: bool, tools: bool) -> SandboxSpec {
+        SandboxSpec {
+            image: "pod-image".into(),
+            tapis: pod.then(|| crate::tapis::TapisSpec {
+                backend: dir.join("backend"),
+                artifacts: dir.join("attempts"),
+            }),
+            network: "none".into(),
+            packages: dir.join("packages"),
+            run_id: "run".into(),
+            memory_mib: 512,
+            cpus: 1.0,
+            pids: 64,
+            env: Vec::new(),
+            tools: tools.then(|| ("tools-image".into(), "agents".into())),
+        }
+    }
+
+    #[test]
+    fn extra_servers_run_on_the_controller_only_for_pods_with_a_tools_host() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("project");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::create_dir_all(dir.path().join("packages")).unwrap();
+        let tool = |pod, tools| {
+            Sandbox::controller_tool(
+                &spec(dir.path(), pod, tools),
+                "attempt-1",
+                &root,
+                "python",
+                &["server.py"],
+            )
+            .unwrap()
+        };
+        // A Docker sandbox runs its own servers, and a pod without a tools host has none.
+        assert!(tool(false, true).is_none());
+        assert!(tool(true, false).is_none());
+        let command = tool(true, true).unwrap();
+        let args: Vec<String> = command
+            .as_std()
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        let has = |a: &str, b: &str| args.windows(2).any(|w| w[0] == a && w[1] == b);
+        assert!(
+            has("--network", "agents") && has("--entrypoint", "python") && has("--cap-drop", "ALL")
+        );
+        assert!(args.iter().any(|a| a == "--read-only") && args.iter().any(|a| a == "--rm"));
+        // The template and the packages are read-only, and the mount point exists beforehand.
+        assert!(args.iter().any(|a| a.ends_with(",dst=/work,readonly")));
+        assert!(
+            args.iter()
+                .any(|a| a.ends_with(",dst=/work/.lake/packages,readonly"))
+        );
+        assert!(root.join(".lake/packages").is_dir());
+        assert_eq!(&args[args.len() - 2..], ["tools-image", "server.py"]);
+    }
 
     #[tokio::test]
     async fn bounded_output_keeps_complete_utf8_and_counts_only_discarded_bytes() {

@@ -1301,6 +1301,32 @@ exec "$REAL_DOCKER" "$@"
 
     @unittest.skipUnless(os.getenv('HARNESS_RETRIEVAL_IMAGE'), 'set HARNESS_RETRIEVAL_IMAGE and start retrieval')
     def test_retrieval_in_sandbox(self):
+        self.args[self.args.index('--image') + 1] = os.environ['HARNESS_RETRIEVAL_IMAGE']
+        self.check_retrieval('--network', os.getenv('HARNESS_RETRIEVAL_NETWORK', 'eureka-dev-agents'))
+
+    @unittest.skipUnless(os.getenv('HARNESS_TAPIS_TEST_BACKEND') and os.getenv('HARNESS_RETRIEVAL_IMAGE'),
+                         'requires a TACC pod image, backend and local retrieval service')
+    def test_retrieval_for_tapis_pod(self):
+        backend = os.environ['HARNESS_TAPIS_TEST_BACKEND']
+        (ROOT / 'runs').mkdir(exist_ok=True)
+        store = Path(tempfile.mkdtemp(dir=ROOT / 'runs', prefix='tapis-search-'))
+        print(f'Tapis retrieval test artifacts: {store}', flush=True)
+        self.args[self.args.index('--store') + 1] = str(store)
+        self.args[self.args.index('--trace') + 1] = str(store / 'trace.jsonl')
+        try:
+            self.check_retrieval('--tapis-backend', backend, '--cpus', '1', '--memory-mib', '8192',
+                                 '--tools-image', os.environ['HARNESS_RETRIEVAL_IMAGE'],
+                                 '--tools-network', os.getenv('HARNESS_RETRIEVAL_NETWORK', 'eureka-dev-agents'),
+                                 store=store, timeout=int(os.getenv('TAPIS_START_TIMEOUT', '900')) + 600)
+        finally:
+            for pod in store.glob('pool-*/attempts/*/tapis/pod.json'):
+                if not pod.with_name('deleted').is_file():
+                    self.addCleanup(subprocess.run, [backend, 'delete', str(pod.parent)], check=True, timeout=400)
+        pod, = store.glob('pool-*/attempts/*/tapis/pod.json')
+        self.assertTrue(pod.with_name('deleted').is_file())
+        self.assertFalse(pod.with_name('identity').exists())
+
+    def check_retrieval(self, *args, store=None, timeout=420):
         # Local search and Loogle, including a bad query followed by a good one.
         # The hosted tools are only checked for presence.
         turns = 0
@@ -1320,9 +1346,7 @@ exec "$REAL_DOCKER" "$@"
             observed[:] = [i['output'] for i in body['input'] if i.get('type') == 'function_call_output']
             return [dict(type='message', role='assistant', content=[dict(type='output_text', text='search smoke complete')])]
         self.server.respond = respond
-        self.args[self.args.index('--image') + 1] = os.environ['HARNESS_RETRIEVAL_IMAGE']
-        result = self.run_harness('--network', os.getenv('HARNESS_RETRIEVAL_NETWORK', 'eureka-dev-agents'),
-                                  '--mcp', str(ROOT/'tools/retrieval/mcp.json'), timeout=420)
+        result = self.run_harness(*args, '--mcp', str(ROOT/'tools/retrieval/mcp.json'), timeout=timeout)
         self.assertEqual(result.returncode, 2, result.stderr)
         self.assertEqual(len(observed), 4, result.stderr)
         self.assertIn('Nat.add_comm', observed[0])
@@ -1330,7 +1354,7 @@ exec "$REAL_DOCKER" "$@"
         self.assertIn('add_comm_nat', observed[1])
         self.assertTrue(observed[2].startswith('ERROR:'), observed[2])
         self.assertIn('Nat.mul_comm', observed[3])
-        record, = self.records()
+        record, = self.records(store)
         self.assertEqual(Path(record['candidate']).read_bytes(), (self.template/'Proofs/Solution.lean').read_bytes())
 
     def test_extra_mcp_preserves_its_schema_and_arguments(self):

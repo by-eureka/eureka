@@ -784,3 +784,38 @@ async fn informational_arguments_and_usage_errors_have_distinct_exit_codes() {
         );
     }
 }
+
+#[test]
+fn controller_tools_require_a_pod_backend_server_image_and_network() {
+    let flags = [
+        ["--tapis-backend", "backend.py"],
+        ["--mcp", "retrieval.json"],
+        ["--tools-image", "client"],
+        ["--tools-network", "agents"],
+    ];
+    let full = parse(&flags.concat());
+    full.validate().unwrap();
+    assert_eq!(full.network, "none");
+    assert_eq!(full.tools_image.as_deref(), Some("client"));
+    assert_eq!(full.tools_network.as_deref(), Some("agents"));
+    for missing in 0..flags.len() {
+        let mut argv = vec![
+            "harness",
+            "--template",
+            ".",
+            "--packages",
+            ".",
+            "--store",
+            ".",
+        ];
+        for (i, pair) in flags.iter().enumerate() {
+            if i != missing {
+                argv.extend(pair);
+            }
+        }
+        assert_eq!(
+            Cli::try_parse_from(argv).unwrap_err().kind(),
+            clap::error::ErrorKind::MissingRequiredArgument
+        );
+    }
+}
