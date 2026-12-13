@@ -198,12 +198,12 @@ fn packet(
             &candidate_bytes(run, &import.evidence.candidate)?,
         )?;
         put(
-            &format!("Proofs/Reference/{}.lean", import.id),
+            &format!("Proofs/Accepted/{}.lean.contract", import.id),
             import.reference.as_bytes(),
         )?;
     }
     if let Some(c) = &task.contract {
-        let reference = format!("{}{}", import_header("Reference", &task.imports), c.text);
+        let reference = format!("{}{}", import_header(&task.imports), c.text);
         put("Proofs/Challenge.lean", reference.as_bytes())?;
     }
     let names = task.targets();

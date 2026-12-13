@@ -539,27 +539,25 @@ impl Job {
         }
         fs::write(template.join("handoffs.txt"), handoffs)?;
         if !self.modules.is_empty() {
-            fs::create_dir(template.join("Proofs/Reference"))?;
             fs::create_dir(template.join("Proofs/Accepted"))?;
+            let mut contracts = Vec::new();
             for module in &self.modules {
-                let name = format!("{}.lean", module.id);
-                fs::write(
-                    template.join("Proofs/Reference").join(&name),
-                    &module.reference,
-                )?;
-                let bytes = fs::read(self.root.join(&module.evidence.candidate))?;
+                let name = format!("Proofs/Accepted/{}.lean", module.id);
+                fs::write(template.join(format!("{name}.contract")), &module.reference)?;
+                let bytes = candidate_bytes(&self.root, &module.evidence.candidate)?;
                 ensure!(
                     digest(&bytes) == module.evidence.sha256,
                     "import changed: {}",
                     module.id
                 );
-                fs::write(template.join("Proofs/Accepted").join(name), bytes)?;
+                fs::write(template.join(&name), bytes)?;
+                contracts.push(name);
             }
-            // Pre-export the trusted reference before executing any imported candidate.
-            fs::write(
-                template.join("proof-files.json"),
-                r#"["Proofs/Solution.lean"]"#,
-            )?;
+            harness::proof_files::Manifest::WithImports {
+                files: vec!["Proofs/Solution.lean".into()],
+                contracts,
+            }
+            .write(template)?;
         }
         if !self.task.claims.is_empty() {
             fs::write(

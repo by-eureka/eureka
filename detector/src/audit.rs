@@ -168,7 +168,7 @@ impl Package {
             sources.insert(path, digest(bytes));
         }
         let ids: Vec<_> = self.sources.keys().cloned().collect();
-        let imports = import_header("Accepted", &ids);
+        let imports = import_header(&ids);
         publish(&root.join("Proofs.lean"), imports.as_bytes())?;
         sources.insert("Proofs.lean".into(), digest(imports.as_bytes()));
         publish(
@@ -440,7 +440,7 @@ impl Package {
             if let Some(c) = &t.contract {
                 sources.insert(
                     id.clone(),
-                    format!("{}{}", import_header("Accepted", &t.imports), c.text).into_bytes(),
+                    format!("{}{}", import_header(&t.imports), c.text).into_bytes(),
                 );
                 targets.insert(id.clone(), t.targets());
             }

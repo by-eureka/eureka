@@ -137,11 +137,8 @@ pub fn refutation_template(
     config["theorem_names"] = serde_json::json!(["EurekaRefutation.refutation"]);
     config["definition_names"] = serde_json::json!([]);
     std::fs::write(config_file, serde_json::to_vec_pretty(&config)?)?;
-    std::fs::write(
-        root.join("proof-files.json"),
-        serde_json::to_vec(&[solution_path])?,
-    )
-    .context("write refutation proof-files.json")?;
+    crate::proof_files::Manifest::retarget(&root, solution_path)
+        .context("write refutation proof-files.json")?;
     Ok(scratch)
 }
 
@@ -285,6 +282,8 @@ impl LeanVerifier {
         let dir = scratch.path();
         let project = dir.join("reference");
         pool.write_baseline(&project)
+            .map_err(std::io::Error::other)?;
+        crate::proof_files::Manifest::restore_contracts(&project, &self.challenge_path())
             .map_err(std::io::Error::other)?;
         let packages = project.join(".lake/packages");
         std::fs::create_dir_all(&packages)?;

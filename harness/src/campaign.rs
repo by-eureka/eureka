@@ -150,9 +150,9 @@ pub fn statement_context(task: &Task, plan: &Plan) -> String {
         .collect()
 }
 
-pub fn import_header(tree: &str, ids: &[String]) -> String {
+pub fn import_header(ids: &[String]) -> String {
     ids.iter()
-        .map(|id| format!("import Proofs.{tree}.«{id}»\n"))
+        .map(|id| format!("import Proofs.Accepted.«{id}»\n"))
         .collect()
 }
 
@@ -182,7 +182,7 @@ pub struct Module {
 }
 
 // A verified parent can itself import earlier results. Materialize the full closure.
-// Only operator contracts appear under Reference. Generated Lean stays under Accepted.
+// Use the same module names in the private challenge and in the candidate.
 pub fn imported_modules(task: &Task, plan: &Plan, report: &Report) -> Result<Vec<Module>> {
     let mut modules = Vec::new();
     let mut pending = task.imports.clone();
@@ -206,7 +206,7 @@ pub fn imported_modules(task: &Task, plan: &Plan, report: &Report) -> Result<Vec
             .as_ref()
             .context("import lacks a contract")?
             .text;
-        let reference = format!("{}{}", import_header("Reference", &parent.imports), code);
+        let reference = format!("{}{}", import_header(&parent.imports), code);
         modules.push(Module {
             id,
             reference,

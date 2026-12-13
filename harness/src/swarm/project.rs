@@ -65,9 +65,9 @@ pub(super) fn write(
     ] {
         fs::write(template.join(name), data)?;
     }
-    for (file, tree) in [("Challenge", "Reference"), ("Solution", "Accepted")] {
-        let code = format!("{}{challenge}", import_header(tree, imports));
-        fs::write(template.join(format!("Proofs/{file}.lean")), code)?;
+    let code = format!("{}{challenge}", import_header(imports));
+    for file in ["Challenge", "Solution"] {
+        fs::write(template.join(format!("Proofs/{file}.lean")), &code)?;
     }
     let config = json!({
         "challenge_module": "Proofs.Challenge",

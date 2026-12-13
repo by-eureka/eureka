@@ -101,12 +101,11 @@ impl Speculate {
             }
             let path = PathBuf::from(format!("contracts/{id}.lean"));
             let text = &t.contract.as_ref().context("missing import contract")?.text;
-            let accepted = format!("{}{text}", import_header("Accepted", &t.imports));
+            let accepted = format!("{}{text}", import_header(&t.imports));
             publish(&root.join(&path), accepted.as_bytes())?;
-            let reference = format!("{}{text}", import_header("Reference", &t.imports));
             modules.push(Module {
                 id: id.clone(),
-                reference,
+                reference: accepted.clone(),
                 evidence: Evidence {
                     candidate: path,
                     sha256: digest(accepted.as_bytes()),
