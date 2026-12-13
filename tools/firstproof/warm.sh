@@ -10,7 +10,7 @@ for class in article amsart; do
         cat >>sample.tex <<'TEX'
 \usepackage{amsmath,amsthm,amssymb,geometry,mathtools,mathrsfs,bm}
 \usepackage{booktabs,enumitem,microtype,xcolor,hyperref}
-\title{Test}
+\title{Test $3\times4$}
 \newtheorem{lemma}{Lemma}
 \begin{document}\maketitle
 \begin{abstract}Test\end{abstract}

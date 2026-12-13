@@ -15,6 +15,7 @@ import package
 import repair
 import research
 import report
+import run
 
 
 class FirstProof(unittest.TestCase):
@@ -76,6 +77,36 @@ class FirstProof(unittest.TestCase):
         report = {"input_sha256": hashlib.sha256(self.source.read_bytes()).hexdigest(),
                   "lanes": [[item], [], []]}
         (self.folder / "report.json").write_text(json.dumps(report))
+
+    def test_identical_revisions_get_one_audit(self):
+        self.candidate("same document")
+        report_path = self.folder / "report.json"
+        data = json.loads(report_path.read_text())
+        dupe = dict(data["lanes"][0][0], id="r0-draft-1")
+        data["lanes"][1].append(dupe)
+        report_path.write_text(json.dumps(data))
+        (self.folder / "r0-draft-1.json").write_bytes((self.folder / "r0-draft-0.json").read_bytes())
+        self.assertEqual(list(package.candidates(self.folder, self.source)),
+                         [("r0-draft-0", "same document")])
+
+    def test_final_review_preserves_blanks_and_checks_digests(self):
+        skipped = self.root / "skipped.tex"
+        skipped.write_text("Other problem")
+        self.candidate("useful article")
+        self.out.mkdir()
+        article = self.out / self.source.name
+        article.write_text("useful article")
+        (self.run / "packaging.json").write_text(json.dumps({
+            skipped.name: {"selected": None},
+            self.source.name: {"selected": "r0-draft-0",
+                               "sha256": hashlib.sha256(article.read_bytes()).hexdigest()}}))
+        inputs = self.root / "final-inputs"
+        self.assertEqual(run.prepare_revision([self.source, skipped], self.run, self.out, inputs), 1)
+        self.assertEqual((inputs / self.source.name).read_bytes(), self.source.read_bytes())
+        self.assertFalse((inputs / skipped.name).exists())
+        article.write_text("changed article")
+        with self.assertRaisesRegex(ValueError, "changed"):
+            run.prepare_revision([self.source], self.run, self.out, self.root / "changed")
 
     @patch.object(package, "compile_tex", return_value=(1, ""))
     def test_double_accept_cannot_override_missing_or_disputed_evidence(self, compile_tex):

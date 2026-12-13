@@ -61,13 +61,17 @@ def candidates(directory, source):
         raise ValueError(f"Problem changed for {source.name}")
     eligible = [d for lane in report["lanes"] for d in lane
                 if d["passed"] and d["votes"] == ["ACCEPT", "ACCEPT"]]
+    # Identical KEEP decisions should not buy another attempt at passing
+    # an audit. The first eligible copy owns the verdict for that digest.
+    seen = set()
     for item in sorted(eligible, key=lambda d: int(d["id"].split("-", 1)[0][1:])):
         if not re.fullmatch(r"r\d+-draft-\d+", item["id"]):
             raise ValueError("Invalid candidate identifier")
         work = json.loads((directory / (item["id"] + ".json")).read_text())
         if hashlib.sha256(work["text"].encode()).hexdigest() != item["sha256"]:
             raise ValueError("Candidate changed")
-        if work["incomplete"] is None:
+        if work["incomplete"] is None and item["sha256"] not in seen:
+            seen.add(item["sha256"])
             yield item["id"], work["text"]
 
 

@@ -78,6 +78,17 @@ fn fences_and_incomplete_answers_fail_closed() {
     record.incomplete = None;
     record.text = "**Final verdict:** ACCEPT".into();
     assert_eq!(record.verdict(), "ACCEPT");
+    for (line, expected) in [
+        ("**Verdict:** ACCEPT", "ACCEPT"),
+        ("Verdict: ACCEPT.", "ACCEPT"),
+        ("Verdict: **REPAIR**.", "REPAIR"),
+        ("Do not ACCEPT.", "REJECT"),
+        ("Verdict: ACCEPT if repaired", "REJECT"),
+        ("Verdict: REJECT or ACCEPT", "REJECT"),
+    ] {
+        record.text = format!("Checked.\n{line}");
+        assert_eq!(record.verdict(), expected);
+    }
     record.text = "Do not ACCEPT".into();
     assert_eq!(record.verdict(), "REJECT");
     record.incomplete = Some("length".into());

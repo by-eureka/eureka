@@ -1,5 +1,6 @@
 """Run a timed batch, audit shortlisted answers, and export anonymous documents."""
 import argparse
+import hashlib
 import json
 import os
 import subprocess
@@ -12,6 +13,26 @@ from package import BLANK, compile_tex
 HERE = Path(__file__).resolve().parent
 
 
+def prepare_revision(files, board, shortlist, inputs):
+    """Only submit digest-matched, exported articles for a final editing round."""
+    log = json.loads((board / "packaging.json").read_text())
+    inputs.mkdir(mode=0o700)
+    count = 0
+    for source in files:
+        entry = log[source.name]
+        if entry["selected"] is None:
+            continue
+        problem = source.read_bytes()
+        report = json.loads((board / source.stem / "report.json").read_text())
+        article = (shortlist / source.name).read_bytes()
+        if (hashlib.sha256(problem).hexdigest() != report["input_sha256"]
+                or hashlib.sha256(article).hexdigest() != entry["sha256"]):
+            raise ValueError("Problem or article changed since shortlisting")
+        (inputs / source.name).write_bytes(problem)
+        count += 1
+    return count
+
+
 def main():
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("inputs", type=Path)
@@ -21,7 +42,10 @@ def main():
     research = cli.add_mutually_exclusive_group()
     research.add_argument("--database", type=Path)
     research.add_argument("--notes", type=Path)
-    cli.add_argument("--polish", type=Path)
+    revision = cli.add_mutually_exclusive_group()
+    revision.add_argument("--polish", type=Path)
+    revision.add_argument("--final-review", action="store_true",
+                          help="Reserve a last round for local repairs of the audited shortlist")
     cli.add_argument("--search", action="store_true")
     cli.add_argument("--z3", type=Path)
     cli.add_argument("--jobs", type=int, default=12)
@@ -74,20 +98,45 @@ def main():
             options += ["--notes", notes]
         else:
             print("Proceeding without research notes", file=sys.stderr)
-    board.mkdir()
-    solved = stage("authors and referees", [
-        args.harness.resolve(), "swarm", "latex", "--input", args.inputs, "--run", board,
-        "--model", args.model, "--jobs", str(args.jobs), "--lanes", str(args.lanes),
-        "--rounds", str(args.rounds), *options], 2700)
     solver = ["--z3", args.z3] if args.z3 else []
-    audited = stage("dependency checks", [
-        sys.executable, HERE / "audit.py", args.inputs, board, "--model", args.model, *web, *solver], 900)
-    # A failed or interrupted stage must not silently pass as a completed run.
-    # Preserve any finished answers. Unchecked or missing attempts become blanks.
-    packaged = stage("export", [
-        sys.executable, HERE / "package.py", args.inputs, board, output,
-        "--expected", str(args.expected)], 30)
-    if not (solved and audited and packaged):
+
+    def attempt(inputs, target, rounds, extra, reserve):
+        target.mkdir()
+        solved = stage("authors and referees", [
+            args.harness.resolve(), "swarm", "latex", "--input", inputs, "--run", target,
+            "--model", args.model, "--jobs", str(args.jobs), "--lanes", str(args.lanes),
+            "--rounds", str(rounds), *extra], reserve + 2700)
+        audited = stage("dependency checks", [
+            sys.executable, HERE / "audit.py", inputs, target, "--model", args.model,
+            *web, *solver], reserve + 900)
+        return solved and audited
+
+    def export(target, destination, reserve):
+        return stage("export", [
+            sys.executable, HERE / "package.py", args.inputs, target, destination,
+            "--expected", str(args.expected)], reserve + 30)
+
+    if args.final_review:
+        initial = args.run / "draft-board"
+        shortlist = args.run / "shortlist"
+        revision_inputs = args.run / "final-inputs"
+        # Both passes share the same clock. Leave two hours for bounded
+        # revisions, fresh reviews, independent checks and the final export.
+        complete = attempt(args.inputs, initial, args.rounds, options, 7200)
+        if export(initial, shortlist, 7200):
+            if prepare_revision(files, initial, shortlist, revision_inputs):
+                revised = attempt(revision_inputs, board, 1, [*options, "--polish", shortlist], 0)
+                complete = complete and revised
+            else:
+                board.mkdir()
+        else:
+            board.mkdir()
+            complete = False
+    else:
+        complete = attempt(args.inputs, board, args.rounds, options, 0)
+    # All original inputs get output files, even those absent from the
+    # shortlist. Never silently fall back to a draft that failed final review.
+    if not export(board, output, 0) or not complete:
         raise SystemExit("Incomplete batch. Inspect the stage logs and board before use.")
 
 

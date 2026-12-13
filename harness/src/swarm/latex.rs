@@ -86,11 +86,23 @@ impl Record {
             return "REJECT";
         }
         let line = self.text.trim().lines().next_back().unwrap_or("").trim();
-        let verdict = line
-            .strip_prefix("**Final verdict:** ")
-            .or_else(|| line.strip_prefix("Verdict: "))
-            .unwrap_or(line);
-        match verdict.trim_matches('*') {
+        // Accept only a complete final line. Referees sometimes add Markdown
+        // emphasis or sentence punctuation to an otherwise exact verdict.
+        let verdict = [
+            "**Final verdict:** ",
+            "**Verdict:** ",
+            "Final verdict: ",
+            "Verdict: ",
+        ]
+        .iter()
+        .find_map(|label| line.strip_prefix(label))
+        .unwrap_or(line);
+        let verdict = verdict.strip_suffix('.').unwrap_or(verdict);
+        let verdict = verdict
+            .strip_prefix("**")
+            .and_then(|v| v.strip_suffix("**"))
+            .unwrap_or(verdict);
+        match verdict {
             "ACCEPT" => "ACCEPT",
             "REPAIR" => "REPAIR",
             _ => "REJECT",
@@ -320,10 +332,10 @@ impl Problem<'_> {
                 "Test zero inputs, zero denominators, stopping at initialization, missing cases and boundary parameters."
             }
             1 => {
-                "Reconstruct each algebraic reduction. Test equality versus inclusion and each use of a span or rank argument."
+                "Reconstruct each algebraic reduction. Check signs under permutations, dimensions, changes of basis and the order of arguments against the definitions. Test the claimed equality on standard basis elements."
             }
             _ => {
-                "Check every quantified claim against the precise problem. Remove superfluous extensions, fix unsupported assertions and check definitions."
+                "Check every quantified claim against the precise problem. Check singular or nonunique solutions, distinguish estimates from identities, and fix unsupported assertions."
             }
         };
         let numbered = original
@@ -338,7 +350,7 @@ Preserve every correct line. Write KEEP if no changes are needed or GAP if the c
 @@ 7 7
 This is the replacement.
 @@ END
-Check any division for a zero denominator before the first iteration, even if later steps specify termination.
+Check the order and sign of every alternating expression. Check dimensions, units and subscripts. Check any division for a zero denominator before the first iteration, even if later steps specify termination.
 <notes>{}</notes>
 <article>
 {numbered}
