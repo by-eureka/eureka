@@ -18,6 +18,7 @@ jobs:
         with:
           components: rustfmt
       - run: cargo fmt --manifest-path harness/Cargo.toml --check
+      - run: cargo fmt --manifest-path detector/Cargo.toml --check
       - run: cargo fmt --manifest-path worktrees/Cargo.toml --check
       - run: cargo test --locked --manifest-path harness/Cargo.toml --lib --bin harness --test responses --test cli_exit
       - run: cargo test --locked --manifest-path worktrees/Cargo.toml
@@ -259,6 +260,8 @@ jobs:
           RUN mkdir -p /opt/elan/toolchains && ln -s /opt/lean /opt/elan/toolchains/leanprover--lean4---v4.35.0
           DOCKERFILE
           cargo test --locked --manifest-path harness/Cargo.toml --test sandbox -- --ignored --nocapture
+          scripts/build.sh --detector
+          python3 detector/tests/test_boundary.py -v
           rustup component add llvm-tools-preview
           cargo rustc --locked --manifest-path harness/Cargo.toml --bin harness -- -C instrument-coverage
           mkdir "$RUNNER_TEMP/cli-profiles"

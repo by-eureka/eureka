@@ -1,0 +1,101 @@
+{
+  "revision": "6a416413e7b2a40f0a13d928bcbb657bfe50a5b0",
+  "plan_sha256": "492347750a953f0cedd8b06423b9c7936fba85f5b37708496fa8f99da90a384b",
+  "totals": {
+    "attempts": 16,
+    "by_role": {
+      "lead": {
+        "unrecorded": {
+          "cached_input_tokens": 2803200,
+          "input_tokens": 3031067,
+          "output_tokens": 73799,
+          "reasoning_tokens": 42857
+        }
+      }
+    },
+    "missing_receipts": 0,
+    "reported_models": 0,
+    "retry_attempts": 3,
+    "terminations": {
+      "submitted": 13,
+      "turn_limit": 3
+    },
+    "turns": 203,
+    "unfinished_tasks": 0,
+    "usage": {
+      "cached_input_tokens": 2803200,
+      "input_tokens": 3031067,
+      "output_tokens": 73799,
+      "reasoning_tokens": 42857
+    },
+    "verified_contracts": 13,
+    "verified_theorems": 45
+  },
+  "tasks": {
+    "rk-1fe": {
+      "status": "verified",
+      "attempts": 1,
+      "module_replay": null
+    },
+    "rk-2a": {
+      "status": "verified",
+      "attempts": 1,
+      "module_replay": null
+    },
+    "rk-2b": {
+      "status": "verified",
+      "attempts": 1,
+      "module_replay": null
+    },
+    "rk-3": {
+      "status": "verified",
+      "attempts": 1,
+      "module_replay": null
+    },
+    "rk-3bs": {
+      "status": "verified",
+      "attempts": 1,
+      "module_replay": null
+    },
+    "rk-4": {
+      "status": "verified",
+      "attempts": 1,
+      "module_replay": null
+    },
+    "rk-5bs": {
+      "status": "verified",
+      "attempts": 2,
+      "module_replay": null
+    },
+    "rk-5dp": {
+      "status": "verified",
+      "attempts": 1,
+      "module_replay": null
+    },
+    "rk-5f": {
+      "status": "verified",
+      "attempts": 2,
+      "module_replay": null
+    },
+    "rk-6vr": {
+      "status": "verified",
+      "attempts": 1,
+      "module_replay": null
+    },
+    "rk-7vr": {
+      "status": "verified",
+      "attempts": 2,
+      "module_replay": null
+    },
+    "rk-8vr": {
+      "status": "verified",
+      "attempts": 1,
+      "module_replay": null
+    },
+    "rk-algebra": {
+      "status": "verified",
+      "attempts": 1,
+      "module_replay": null
+    }
+  }
+}

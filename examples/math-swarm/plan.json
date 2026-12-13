@@ -1,0 +1,143 @@
+{
+  "revision": "729dd90ee3302a383917ffa3bd467e04b37116db",
+  "profile": {
+    "context": "Ordinary mathematics of endomaps. Quantify over arbitrary types without order, topology or arithmetic."
+  },
+  "coverage": [
+    {
+      "area": "Fixed points and composition",
+      "disposition": "decomposed",
+      "rationale": "One composition law, a reusable implication, and the fixed-point characterization.",
+      "obligations": [
+        "left",
+        "draft",
+        "composite",
+        "common"
+      ]
+    },
+    {
+      "area": "Identity",
+      "disposition": "decomposed",
+      "rationale": "Independent sanity check.",
+      "obligations": [
+        "identity"
+      ]
+    },
+    {
+      "area": "Classification without commutation",
+      "disposition": "excluded",
+      "rationale": "Outside the supplied note."
+    }
+  ],
+  "tasks": [
+    {
+      "id": "left",
+      "goal": "Prove the supplied lemma by rewriting the equality and using idempotence. Submit.",
+      "statement": "A fixed point of f composed with g is fixed by f when f is idempotent.",
+      "sources": [
+        {
+          "path": "examples/math-swarm/notes.md",
+          "lines": [
+            9,
+            10
+          ]
+        }
+      ],
+      "contract": {
+        "file": "Left.lean",
+        "theorems": [
+          "Retracts.leftFixed"
+        ]
+      }
+    },
+    {
+      "id": "composite",
+      "goal": "Prove the supplied equation by rewriting with commutation and idempotence. Submit.",
+      "statement": "The composite of two commuting idempotents is idempotent.",
+      "sources": [
+        {
+          "path": "examples/math-swarm/notes.md",
+          "lines": [
+            3,
+            7
+          ]
+        }
+      ],
+      "assumptions": [
+        "Both endomaps are idempotent and commute."
+      ],
+      "contract": {
+        "file": "Composite.lean",
+        "theorems": [
+          "Retracts.composite"
+        ]
+      }
+    },
+    {
+      "id": "common",
+      "goal": "Use Retracts.leftFixed in both orders. Submit.",
+      "statement": "The composite fixes exactly the common fixed points.",
+      "sources": [
+        {
+          "path": "examples/math-swarm/notes.md",
+          "lines": [
+            9,
+            14
+          ]
+        }
+      ],
+      "depends_on": [
+        "left"
+      ],
+      "imports": [
+        "left"
+      ],
+      "related": [
+        "composite"
+      ],
+      "contract": {
+        "file": "Common.lean",
+        "theorems": [
+          "Retracts.commonFixed"
+        ]
+      }
+    },
+    {
+      "id": "identity",
+      "goal": "Translate the identity-composition sentence to a polymorphic theorem named Swarm.proposal. Sync and finish_report.",
+      "statement": "Precomposition with identity preserves an endomap.",
+      "sources": [
+        {
+          "path": "examples/math-swarm/notes.md",
+          "lines": [
+            16,
+            16
+          ]
+        }
+      ],
+      "exclusions": [
+        "Any order structure."
+      ]
+    },
+    {
+      "id": "draft",
+      "goal": "Translate the implication in lines 9\u201310 to one short theorem named Swarm.proposal. Check whether either omitted hypothesis is needed. Finish the report.",
+      "statement": "Fixing a composite implies fixing its left factor under idempotence.",
+      "sources": [
+        {
+          "path": "examples/math-swarm/notes.md",
+          "lines": [
+            9,
+            10
+          ]
+        }
+      ],
+      "statements": [
+        "left"
+      ],
+      "related": [
+        "common"
+      ]
+    }
+  ]
+}

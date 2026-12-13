@@ -1,0 +1,43 @@
+{
+  "assumptions": [],
+  "exclusions": [],
+  "goal": "Check the original entries against this registered method and prove each configured closed numerical certificate in the generated contract. Kernel reduction with decide is appropriate. Keep the source data fixed. Submit once the named proofs sync.",
+  "measurements": [],
+  "observations": [],
+  "passages": [
+    "  217    {\n  218      const PetscReal A[4][4] = {\n  219        {0,                 0,                 0,                 0},\n  220        {RC(1.0) / RC(2.0), 0,                 0,                 0},\n  221        {0,                 RC(3.0) / RC(4.0), 0,                 0},\n  222        {RC(2.0) / RC(9.0), RC(1.0) / RC(3.0), RC(4.0) / RC(9.0), 0}\n  223      };\n  224      const PetscReal b[4]      = {RC(2.0) / RC(9.0), RC(1.0) / RC(3.0), RC(4.0) / RC(9.0), 0};\n  225      const PetscReal bembed[4] = {RC(7.0) / RC(24.0), RC(1.0) / RC(4.0), RC(1.0) / RC(3.0), RC(1.0) / RC(8.0)};\n  226      PetscCall(TSRKRegister(TSRK3BS, 3, 4, &A[0][0], b, NULL, bembed, 0, NULL));\n  227    }\n",
+    "  430  .seealso: [](ch_ts), `TSRK`\n  431  @*/\n  432  PetscErrorCode TSRKRegister(TSRKType name, PetscInt order, PetscInt s, const PetscReal A[], const PetscReal b[], const PetscReal c[], const PetscReal bembed[], PetscInt p, const PetscReal binterp[])\n  433  {\n  434    RKTableauLink link;\n  435    RKTableau     t;\n  436    PetscInt      i, j;\n  437  \n  438    PetscFunctionBegin;\n  439    PetscAssertPointer(name, 1);\n  440    PetscAssertPointer(A, 4);\n  441    if (b) PetscAssertPointer(b, 5);\n  442    if (c) PetscAssertPointer(c, 6);\n  443    if (bembed) PetscAssertPointer(bembed, 7);\n  444    if (binterp || p > 1) PetscAssertPointer(binterp, 9);\n  445    PetscCheck(s >= 0, PETSC_COMM_SELF, PETSC_ERR_PLIB, \"Expected number of stages s %\" PetscInt_FMT \" >= 0\", s);\n  446  \n  447    PetscCall(TSRKInitializePackage());\n  448    PetscCall(PetscNew(&link));\n  449    t = &link->tab;\n  450  \n  451    PetscCall(PetscStrallocpy(name, &t->name));\n  452    t->order = order;\n  453    t->s     = s;\n  454    PetscCall(PetscMalloc3(s * s, &t->A, s, &t->b, s, &t->c));\n  455    PetscCall(PetscArraycpy(t->A, A, s * s));\n  456    if (b) PetscCall(PetscArraycpy(t->b, b, s));\n  457    else\n  458      for (i = 0; i < s; i++) t->b[i] = A[(s - 1) * s + i];\n  459    if (c) PetscCall(PetscArraycpy(t->c, c, s));\n  460    else\n  461      for (i = 0; i < s; i++)\n  462        for (j = 0, t->c[i] = 0; j < s; j++) t->c[i] += A[i * s + j];\n  463    t->FSAL = PETSC_TRUE;\n  464    for (i = 0; i < s; i++)\n  465      if (t->A[(s - 1) * s + i] != t->b[i]) t->FSAL = PETSC_FALSE;\n  466  \n  467    if (bembed) {\n  468      PetscCall(PetscMalloc1(s, &t->bembed));\n  469      PetscCall(PetscArraycpy(t->bembed, bembed, s));\n",
+    "  485  static PetscErrorCode TSRKGetTableau_RK(TS ts, PetscInt *s, const PetscReal *A[], const PetscReal *b[], const PetscReal *c[], const PetscReal *bembed[], PetscInt *p, const PetscReal *binterp[], PetscBool *FSAL)\n  486  {\n  487    TS_RK    *rk  = (TS_RK *)ts->data;\n  488    RKTableau tab = rk->tableau;\n  489  \n  490    PetscFunctionBegin;\n  491    if (s) *s = tab->s;\n  492    if (A) *A = tab->A;\n  493    if (b) *b = tab->b;\n  494    if (c) *c = tab->c;\n  495    if (bembed) *bembed = tab->bembed;\n  496    if (p) *p = tab->p;\n  497    if (binterp) *binterp = tab->binterp;\n  498    if (FSAL) *FSAL = tab->FSAL;\n  499    PetscFunctionReturn(PETSC_SUCCESS);\n"
+  ],
+  "profile": {
+    "context": "",
+    "library": "core"
+  },
+  "revision": "6a416413e7b2a40f0a13d928bcbb657bfe50a5b0",
+  "sources": [
+    {
+      "lines": [
+        217,
+        227
+      ],
+      "path": "src/ts/impls/explicit/rk/rk.c"
+    },
+    {
+      "lines": [
+        430,
+        469
+      ],
+      "path": "src/ts/impls/explicit/rk/rk.c"
+    },
+    {
+      "lines": [
+        485,
+        499
+      ],
+      "path": "src/ts/impls/explicit/rk/rk.c"
+    }
+  ],
+  "statement": "",
+  "statement_context": "",
+  "task": "rk-3bs"
+}

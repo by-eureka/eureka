@@ -55,7 +55,7 @@ async fn cli_provider_headers_reach_http_without_bearer_auth() {
         "X-Tapis-Tenant=PATH",
         "--logprobs=false",
     ]);
-    let client = cli.model_client().unwrap();
+    let client = cli.runtime.model_client().unwrap();
     let server = tokio::spawn(async move {
         let (mut socket, _) = listener.accept().await.unwrap();
         let mut bytes = Vec::new();
@@ -376,17 +376,22 @@ async fn a_failed_reverification_receipt_reports_the_verdict_and_keeps_the_candi
 #[tokio::test]
 async fn startup_errors_identify_the_input_that_needs_repair() {
     let root = tempfile::tempdir().unwrap();
-    let mut cli = parse(&[]);
-    cli.template = root.path().join("missing problem");
-    cli.packages = root.path().join("missing packages");
-    cli.store = root.path().join("unused store");
-    let error = run(cli).await.unwrap_err();
+    let args = command().try_get_matches_from([
+        "harness",
+        "--template",
+        root.path().join("missing problem").to_str().unwrap(),
+        "--packages",
+        root.path().join("missing packages").to_str().unwrap(),
+        "--store",
+        root.path().join("unused store").to_str().unwrap(),
+    ]);
+    let error = dispatch(args).await.unwrap_err();
     assert!(error.to_string().contains("open template"));
     assert!(error.to_string().contains("missing problem"));
 
     let mut cli = parse(&[]);
     cli.template = root.path().to_owned();
-    cli.packages = root.path().join("missing packages");
+    cli.runtime.packages = root.path().join("missing packages");
     let error = run(cli).await.unwrap_err();
     assert!(error.to_string().contains("open prepared packages"));
     assert!(error.to_string().contains("missing packages"));
@@ -461,10 +466,10 @@ impl Project {
     fn cli(&self, name: &str) -> Cli {
         let mut cli = parse(&[]);
         cli.template = self.template.clone();
-        cli.packages = self.packages.clone();
+        cli.runtime.packages = self.packages.clone();
         cli.store = self.dir.path().join(name);
         fs::create_dir(&cli.store).unwrap();
-        cli.beam_skill = self.dir.path().to_owned();
+        cli.runtime.beam_skill = self.dir.path().to_owned();
         cli.trace = cli.store.join("events.jsonl");
         cli
     }
@@ -472,8 +477,8 @@ impl Project {
     fn tapis_cli(&self, name: &str) -> Cli {
         let mut cli = self.cli(name);
         cli.tapis_backend = Some(fixtures().join("orchestration_pod.py"));
-        cli.no_bearer_auth = true;
-        cli.logprobs = false;
+        cli.runtime.no_bearer_auth = true;
+        cli.runtime.logprobs = false;
         cli
     }
 }
@@ -526,12 +531,12 @@ async fn unfinished_seed_can_be_reverified_with_no_provider_or_pod() {
     assert!(!root.join("no-key/events.jsonl").exists());
 
     let mut attempt = project.tapis_cli("first");
-    attempt.base_url = Some("http://127.0.0.1:1".into());
-    attempt.max_turns = 0;
+    attempt.runtime.base_url = Some("http://127.0.0.1:1".into());
+    attempt.runtime.max_turns = 0;
     attempt.seed = Some(seed.clone());
     attempt.dont_give_up = true;
     attempt.mcp.push(extra);
-    assert_eq!(dispatch(Ok(attempt)).await.unwrap(), ExitCode::from(2));
+    assert_eq!(run(attempt).await.unwrap(), ExitCode::from(2));
     let events = fs::read_to_string(root.join("first/events.jsonl")).unwrap();
     let end = events
         .lines()
@@ -559,7 +564,7 @@ async fn unfinished_seed_can_be_reverified_with_no_provider_or_pod() {
     let mut verify = project.cli("recheck");
     verify.verify_only = Some(candidate);
     verify.tapis_backend = Some(root.join("unused-pod"));
-    verify.beam_skill = root.join("unused-guide");
+    verify.runtime.beam_skill = root.join("unused-guide");
     assert_eq!(run(verify).await.unwrap(), ExitCode::SUCCESS);
     let pool = pool_path(&root.join("recheck"));
     let result = receipt(&pool.join("attempts"));
@@ -595,11 +600,11 @@ async fn startup_errors_name_the_selected_runtime_files() {
         match input {
             "docker" => {
                 cli.tapis_backend = None;
-                cli.image = " ".into();
+                cli.runtime.image = " ".into();
             }
             "tapis" => cli.tapis_backend = Some(non_file.clone()),
             "seed" => cli.seed = Some(non_file.clone()),
-            "guide" => cli.beam_skill = non_file.clone(),
+            "guide" => cli.runtime.beam_skill = non_file.clone(),
             "mcp" => cli.mcp.push(non_file.clone()),
             _ => unreachable!(),
         }
@@ -669,9 +674,9 @@ async fn workflow_completion_distinguishes_published_proofs_and_reports() {
         let model = Model::new(vec![Reply::Items(calls)], false).await;
         let mut cli = project.tapis_cli(&workflow.name());
         cli.workflow = workflow;
-        cli.base_url = Some(model.client.config.base_url.clone());
+        cli.runtime.base_url = Some(model.client.config.base_url.clone());
         cli.prompt = Some(prompt.to_owned());
-        cli.max_turns = 1;
+        cli.runtime.max_turns = 1;
         let store = cli.store.clone();
         assert_eq!(
             tokio::time::timeout(Duration::from_secs(15), run(cli))
@@ -708,6 +713,70 @@ async fn workflow_completion_distinguishes_published_proofs_and_reports() {
 }
 
 #[tokio::test]
+async fn swarm_helper_override_keeps_the_lead_model_and_records_both_routes() {
+    if with_tool_fixtures().is_some() {
+        return;
+    }
+    let project = Project::new();
+    let model = Model::new(
+        vec![
+            Reply::Items(vec![
+                call(
+                    "spawn_subagents",
+                    "start",
+                    json!({"tasks":[{"label":"lemma","instructions":"inspect the lemma"}]}),
+                ),
+                call("wait_subagents", "wait", json!({})),
+            ]),
+            Reply::Items(vec![call(
+                "finish",
+                "done",
+                json!({"note":"checked the lemma"}),
+            )]),
+            Reply::Items(vec![call(
+                "finish_report",
+                "report",
+                json!({"note":"review complete"}),
+            )]),
+        ],
+        false,
+    )
+    .await;
+    let mut cli = project.tapis_cli("delegation");
+    cli.workflow = Workflow::Review;
+    cli.runtime.base_url = Some(model.client.config.base_url.clone());
+    cli.runtime.model = "lead-model".into();
+    cli.runtime.max_turns = 2;
+    cli.helper_model = Some("helper-model".into());
+    cli.helper_budget = 1;
+    let store = cli.store.clone();
+    let result = run_worker(cli, Some(vec![]), CancellationToken::new())
+        .await
+        .unwrap();
+    assert!(matches!(result, Completion::Reported(_)));
+    let requests = model.finish().await;
+    assert_eq!(requests[0]["model"], "lead-model");
+    assert_eq!(requests[1]["model"], "helper-model");
+    assert_eq!(requests[2]["model"], "lead-model");
+    assert!(
+        requests[2]["input"]
+            .to_string()
+            .contains("checked the lemma")
+    );
+    let attempts = pool_path(&store).join("attempts");
+    for (id, role, name) in [
+        ("attempt-000001", "Lead", "lead-model"),
+        ("attempt-000002", "Subagent", "helper-model"),
+    ] {
+        let bytes = fs::read(attempts.join(id).join("routing.json")).unwrap();
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&bytes).unwrap(),
+            json!({"role": role, "model": name})
+        );
+    }
+}
+
+#[tokio::test]
 async fn termination_cancels_the_model_request_and_saves_the_tapis_attempt() {
     if let Some(output) = with_tool_fixtures() {
         let stderr = String::from_utf8(output.stderr).unwrap();
@@ -726,7 +795,7 @@ async fn termination_cancels_the_model_request_and_saves_the_tapis_attempt() {
     let store = cli.store.clone();
     let (request_started, wait_for_request) = tokio::sync::oneshot::channel();
     let model = Model::new(vec![Reply::Wait(request_started)], false).await;
-    cli.base_url = Some(model.client.config.base_url.clone());
+    cli.runtime.base_url = Some(model.client.config.base_url.clone());
     let send_signal = async {
         wait_for_request.await.unwrap();
         // This test runs in its own process. The provider request can only
@@ -777,7 +846,7 @@ async fn informational_arguments_and_usage_errors_have_distinct_exit_codes() {
         ("--bogus", ExitCode::FAILURE),
     ] {
         assert_eq!(
-            dispatch(Cli::try_parse_from(["harness", argument]))
+            dispatch(command().try_get_matches_from(["harness", argument]))
                 .await
                 .unwrap(),
             expected

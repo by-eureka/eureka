@@ -25,6 +25,7 @@ pub struct AgentConfig {
     pub capture_requests: bool,
     /// A text-only reply is a continuation, not permission to abandon the task.
     pub dont_give_up: bool,
+    pub remind_at_limit: bool,
 }
 
 #[derive(Debug, Default)]
@@ -89,6 +90,7 @@ async fn run_loop(
     let mut requests = 0;
     let mut compactions = 0;
     let mut compacted_since_response = false;
+    let mut deadline_announced = false;
 
     'turns: while outcome.turns < config.max_turns {
         if ctx.stop.is_cancelled() {
@@ -96,6 +98,16 @@ async fn run_loop(
             break;
         }
         ctx.trace.check()?;
+        let remaining = config.max_turns - outcome.turns;
+        if config.remind_at_limit && !deadline_announced && remaining <= 3 {
+            let finish = if accepts_report {
+                "finish_report with the checked claims and remaining gaps"
+            } else {
+                "submit your completed proof for independent verification"
+            };
+            items.push(Item::user(format!("{remaining} model turns remain in this task. Prioritize completing the assignment: {finish}.")));
+            deadline_announced = true;
+        }
         outcome.turns += 1;
         requests += 1;
         let body = client.body(instructions, &items, &specs, Some(&ctx.id));
