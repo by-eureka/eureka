@@ -17,7 +17,7 @@ jq -r '.source_reading.statement, .card.readback, .rationale' \
   runs/trial/p001/translation-1/review/decision.json
 ~~~
 
-Each question goes through `autoformalize`. The detector elaborates the proposed theorem and follows the definitions it uses. One reader gets these expressions without the source, comments or draft report. A second gets only the numbered source. A third sees the two originals and both readings and cites source lines and Lean declarations. Readers have separate sessions and a single reporting tool. They can share the same model and make the same mistake.
+Each question goes through `autoformalize`. The detector elaborates the proposed theorem and follows the definitions it uses. One reader gets these expressions without the source, comments or draft report. A second gets only the numbered source. A third sees the two originals and both readings and cites source lines and Lean declarations. All three use separate sessions with just `finish_report`. They have no Lean workspace, peer inbox or shell. An oversized packet fails review so that a summary cannot silently replace part of the question. The readers can share the same model and make the same mistake.
 
 Check the quantifier order, the exact hypotheses, and both directions of any equivalence. Look for a concrete object that one reading allows and the other forbids. A `gap` can trigger a new translation with that finding. An `inconclusive` review stops that question. Review-only mode succeeds if all the questions have decisions, including adverse ones. Use the paths in `results.json` to see the selected translations.
 
@@ -74,7 +74,15 @@ The coordinator uses an explicit dependency graph so a run can be inspected, bou
 
 ## Share discoveries and reuse proofs
 
-Workers address each other by task ID. The `coordinate` tool can send directly, broadcast, publish or subscribe to a topic, observe events by cursor, discover agents and declarations, and read or update a shared entry by revision. Writes take a request ID. Retrying the same request returns its original action ID. Direct sends allow 32 messages per attempt, each up to 2 KiB. A resource lock expires and supplies a fencing token for guarded writes. The compatibility tools `list_peers`, `send_message` and `read_messages` use the same persistent board. A restarted lead can read messages from an earlier attempt.
+Leads on a multi-task plan can address one another by task ID. Use `list_peers`, `send_message` and `read_messages` for direct notes. A lead can send up to 32 per attempt, each up to 2048 UTF-8 bytes. Between turns the lead gets a count and an inbox offset for new notes. Opening the inbox returns the text as unverified tool output and records which notes were read. A restarted lead can revisit earlier notes. Helpers work on their own copies and return their work to their lead.
+
+The `coordinate` tool uses the same board. It also supports discovery, broadcasts, topic subscriptions, event cursors and shared entries with revisions and expiring locks. Writes take a top-level `request_id`. Retrying an identical request returns its original action ID.
+
+~~~json
+{"request_id":"sum-1","operation":{"op":"send","to":"second","body":"Use Finset.sum_subset to discard indices above k."}}
+~~~
+
+The optional top-level `after` lists action IDs this call depends on. Inside `observe`, `after` is an event number. Only direct notes produce notices. Reading a suggestion never counts as proof evidence.
 
 Workers can call `flag_finding` to record a concrete concern, an original source line, supporting evidence and assumptions. The controller checks the location against that worker's assigned ranges and saves each observation for human review. Findings survive a later worker failure. Inspect `attempts/*/findings.json` across all attempts, including retries.
 

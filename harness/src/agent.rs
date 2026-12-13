@@ -187,6 +187,10 @@ async fn run_loop(
     let mut compactions = 0;
     let mut compacted_since_response = false;
     let mut deadline_announced = false;
+    let mut inbox = match ctx.tools {
+        Tools::Workspace { ctx, .. } => ctx.peer.as_ref().map(crate::mail::Inbox::new),
+        Tools::Report(_) => None,
+    };
 
     'turns: while outcome.turns < config.max_turns {
         if ctx.stop.is_cancelled() {
@@ -194,6 +198,13 @@ async fn run_loop(
             break;
         }
         ctx.trace.check()?;
+        if let Some(inbox) = &mut inbox
+            && let Some(notice) = inbox.notice().await?
+        {
+            ctx.trace
+                .event(ctx.id, "inbox_notice", json!({"text":notice}));
+            items.push(Item::user(notice));
+        }
         let remaining = config.max_turns - outcome.turns;
         if config.remind_at_limit && !deadline_announced && remaining <= 3 {
             let finish = if accepts_report {

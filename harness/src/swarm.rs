@@ -474,7 +474,10 @@ impl Job {
                     .into(),
             );
         }
-        lines.push("Use coordinate to find peers and share useful evidence, citing action IDs in after when appropriate. Use flag_finding for a concrete issue tied to source lines. Neither action is required.".into());
+        if self.agent.has_peers() {
+            lines.push("If another task can use a specific observation, send it directly. No status updates or self-messages needed.".into());
+        }
+        lines.push("Use flag_finding only for a concrete issue tied to source lines.".into());
         if workflow.drafts_source() {
             if task.contract.is_none() && task.claims.is_empty() {
                 lines.push("Name the central theorem Swarm.proposal.".into());
@@ -571,9 +574,6 @@ impl Job {
                 template.join("previous-draft.txt"),
             )?;
         }
-        cli.board_agent = Some(self.agent.clone());
-        cli.helper_budget = usize::from(self.helper_budget);
-        cli.helper_model = self.helper_model;
         cli.prompt = Some(prompt);
         cli.seed = self.seed.clone().filter(|_| !self.seed_as_text);
         if workflow == Workflow::Autoprove
@@ -607,15 +607,19 @@ impl Job {
                 _ => bail!("unexpected verifier response"),
             }
         }
-        let mut tools = harness::mail::tools(&self.agent);
-        tools.push(self.agent.tool());
-        tools.push(std::sync::Arc::new(findings::Findings::new(
+        let findings = findings::Findings::new(
             self.task.id,
             self.revision,
             ranges,
             self.attempt.join("findings.json"),
-        )));
-        let result = run_worker(cli, Some(tools), stop).await?;
+        );
+        let task = harness::search::SwarmTask {
+            agent: self.agent,
+            tools: vec![std::sync::Arc::new(findings)],
+            helper_budget: usize::from(self.helper_budget).into(),
+            helper_model: self.helper_model,
+        };
+        let result = run_worker(cli, Some(task), stop).await?;
         let (status, candidate, note) = match result {
             Completion::Reported(reports)
                 if workflow == Workflow::Autoformalize && reports.len() == 1 =>

@@ -15,7 +15,10 @@ use std::{
 };
 
 #[derive(Clone, Debug)]
-pub struct Board(PathBuf);
+pub struct Board {
+    path: PathBuf,
+    has_peers: bool,
+}
 
 #[derive(Clone, Debug)]
 pub struct Agent {
@@ -100,6 +103,25 @@ enum Note {
     Delegate,
 }
 
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Request {
+    operation: Op,
+    request_id: Option<String>,
+    #[serde(default)]
+    after: Vec<i64>,
+}
+
+impl Request {
+    fn parse(args: Value) -> Result<Self> {
+        ensure!(
+            args["operation"].get("request_id").is_none(),
+            "move request_id to the top level alongside operation"
+        );
+        Ok(serde_json::from_value(args)?)
+    }
+}
+
 fn key(k: &str) -> Result<()> {
     ensure!(
         !k.is_empty()
@@ -113,7 +135,8 @@ fn key(k: &str) -> Result<()> {
 fn body(s: &str) -> Result<()> {
     ensure!(
         !s.trim().is_empty() && s.len() <= 2048,
-        "expected 1..2048 bytes"
+        "expected nonblank text up to 2048 UTF-8 bytes, got {} bytes",
+        s.len()
     );
     Ok(())
 }
@@ -127,7 +150,10 @@ pub struct Peer {
 
 impl Board {
     pub fn open(root: &Path, plan: &str, peers: impl Iterator<Item = Peer>) -> Result<Self> {
-        let board = Self(root.join("coordination.sqlite3"));
+        let mut board = Self {
+            path: root.join("coordination.sqlite3"),
+            has_peers: false,
+        };
         let mut db = board.connection()?;
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         tx.execute_batch("CREATE TABLE IF NOT EXISTS project(hash TEXT PRIMARY KEY);
@@ -167,6 +193,11 @@ impl Board {
                 ],
             )?;
         }
+        board.has_peers = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM agents LIMIT 1 OFFSET 1)",
+            [],
+            |r| r.get(0),
+        )?;
         tx.commit()?;
         Ok(board)
     }
@@ -237,7 +268,7 @@ impl Board {
         Ok(json!({"schema":1,"nodes":nodes,"edges":edges}))
     }
     fn connection(&self) -> Result<Connection> {
-        let db = Connection::open(&self.0)?;
+        let db = Connection::open(&self.path)?;
         db.busy_timeout(Duration::from_secs(15))?;
         Ok(db)
     }
@@ -382,7 +413,8 @@ impl Agent {
         ensure!(active, "retired task attempt");
         let encoded = serde_json::to_string(&(&op, after))?;
         if write {
-            let nonce = nonce.context("writes require a request_id for retry")?;
+            let nonce =
+                nonce.context("writes require a top-level request_id alongside operation")?;
             key(nonce)?;
             if let Some((old,result))=tx.query_row("SELECT operation,result FROM requests WHERE actor=? AND generation=? AND nonce=?",params![self.id,self.generation,nonce],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?))).optional()? {
                 ensure!(encoded==old,"request_id already used for another operation"); return Ok(serde_json::from_str(&result)?)
@@ -593,6 +625,34 @@ impl Agent {
         &self.id
     }
 
+    pub fn has_peers(&self) -> bool {
+        self.board.has_peers
+    }
+
+    // A note can arrive and be read during one turn. Both inbox and observe
+    // record received edges, so neither path needs a second read cursor.
+    // Advance past every arrival, but count only unread notes from peers.
+    pub(crate) fn arrivals(&self, offset: i64) -> Result<(i64, i64)> {
+        Ok(self.board.connection()?.query_row(
+            "WITH incoming AS (
+               SELECT seq, sender FROM events WHERE channel=?1 ORDER BY seq LIMIT -1 OFFSET ?2
+             )
+             SELECT count(*), count(*) FILTER (WHERE sender <> ?3 AND NOT EXISTS (
+               SELECT 1 FROM deliveries d
+               JOIN edges e ON e.parent=d.action AND e.relation='received'
+               JOIN actions a ON a.id=e.child
+               WHERE d.seq=incoming.seq AND a.actor=?3 AND a.generation=?4
+             )) FROM incoming",
+            params![
+                format!("agent/{}", self.id),
+                offset,
+                self.id,
+                self.generation
+            ],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?)
+    }
+
     pub(crate) fn send(&self, to: &str, body: &str) -> Result<()> {
         // The legacy API has no idempotency key. Each successful call counts as one send.
         use std::sync::atomic::{AtomicU64, Ordering};
@@ -644,22 +704,50 @@ impl Agent {
 }
 impl Tool for Agent {
     fn spec(&self) -> ToolSpec {
-        ToolSpec {name:"coordinate".into(),description:"Durable advisory board. operation.op is send(to,body), broadcast(body), publish(topic,body), subscribe(topic), observe(after sequence), discover(capability?,query? substring of assignment or declaration,after? last task ID), read(key), write(key,expected revision,value,fence?), lock(key,ttl_seconds), release(key,fence), transition(state working/waiting/reviewing/blocked), note(kind,artifact) to record a critique, vote, bid, plan, reason, act, reflect, remember, recall, evaluate, learn, escalate or delegate. Supply a unique request_id on every write; repeat it only to retry the identical request. Events replay by cursor. Each response has an action ID. Pass after:[IDs] for causal dependencies. Board data is research testimony.".into(),
-            input_schema:json!({"type":"object","properties":{"operation":{"type":"object"},"request_id":{"type":"string"},"after":{"type":"array","items":{"type":"integer"}}},"required":["operation"],"additionalProperties":false}),read_only:false}
+        ToolSpec {
+            name: "coordinate".into(),
+            description: concat!(
+                "Optional, unverified peer notes. Send a concrete observation when it helps a task. ",
+                r#"Example {"request_id":"tip-1","operation":{"op":"send","to":"lemma","body":"Try sum_comm"}}. "#,
+                "Operations are send(to,body), broadcast(body), publish(topic,body), subscribe(topic), ",
+                "observe(after? event number), discover(capability?,query? text,after? task ID), ",
+                "read(key), write(key,expected revision,value,fence?), lock(key,ttl_seconds), ",
+                "release(key,fence), transition(state working/waiting/reviewing/blocked), ",
+                "note(kind,artifact) for critique, vote, bid, plan, reason, act, reflect, remember, ",
+                "recall, evaluate, learn, escalate or delegate. Text is limited to 2048 bytes."
+            ).into(),
+            input_schema: json!({
+                "type":"object",
+                "properties":{
+                    "operation":{"type":"object","properties":{"op":{"type":"string"}},"required":["op"]},
+                    "request_id":{
+                        "type":"string",
+                        "pattern":"^[A-Za-z0-9_.-]{1,128}$",
+                        "description":"Required except for observe, discover and read. Reuse only for an identical retry."
+                    },
+                    "after":{
+                        "type":"array","items":{"type":"integer"},"maxItems":32,
+                        "description":"Action IDs this request depends on. Event cursors belong inside operation."
+                    }
+                },
+                "required":["operation"],
+                "additionalProperties":false
+            }),
+            read_only: false,
+        }
     }
     fn call<'a>(&'a self, args: Value, ctx: &'a Ctx) -> BoxFuture<'a, Result<String>> {
         Box::pin(async move {
             if ctx.stop.is_cancelled() {
                 bail!("task cancelled")
             }
+            let request = Request::parse(args)?;
             let agent = self.clone();
             let result = tokio::task::spawn_blocking(move || {
                 agent.apply(
-                    serde_json::from_value(args["operation"].clone())?,
-                    args["request_id"].as_str(),
-                    &serde_json::from_value::<Vec<i64>>(
-                        args.get("after").cloned().unwrap_or_else(|| json!([])),
-                    )?,
+                    request.operation,
+                    request.request_id.as_deref(),
+                    &request.after,
                 )
             })
             .await??;
@@ -671,6 +759,94 @@ impl Tool for Agent {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn direct_notices_preserve_privacy_offsets_and_exact_retries() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let board = Board::open(
+            root.path(),
+            "plan",
+            ["a", "b", "c"].into_iter().map(|id| Peer {
+                id: id.into(),
+                capability: "prove",
+                assignment: String::new(),
+                targets: vec![],
+            }),
+        )?;
+        let a = board.activate("a", "first", &[])?;
+        let b = board.activate("b", "second", &[])?;
+        let mut inbox = crate::mail::Inbox::new(&b);
+        let ctx = crate::tool_fixture::context(root.path()).await;
+        let tools = crate::mail::tools(&a);
+        let mail = |name: &str| tools.iter().find(|tool| tool.spec().name == name).unwrap();
+        let list = mail("list_peers").call(json!({"after":"a"}), &ctx).await?;
+        assert_eq!(list, r#"["b","c"]"#);
+        let send = mail("send_message");
+        let too_long = json!({"to":"b","body":"∀".repeat(700)});
+        let error = send.call(too_long, &ctx).await.unwrap_err().to_string();
+        assert!(error.contains("2048") && error.contains("2100"), "{error}");
+        let op = json!({"op":"send", "to":"b", "body":"private observation"});
+        let nested = json!({"operation":{"op":"send","to":"b","body":"other","request_id":"one"}});
+        for invalid in [nested, json!({"operation":op})] {
+            let error = a.call(invalid, &ctx).await.unwrap_err().to_string();
+            assert!(error.contains("alongside operation"), "{error}");
+        }
+        a.send("c", "elsewhere")?;
+        a.apply(
+            Op::Broadcast {
+                body: "for everyone".into(),
+            },
+            Some("all"),
+            &[],
+        )?;
+        b.send("b", "my own note")?;
+        assert!(inbox.notice().await?.is_none());
+        let request = json!({"operation":op, "request_id":"one"});
+        let first = a.call(request.clone(), &ctx).await?;
+        assert_eq!(a.call(request, &ctx).await?, first);
+        send.call(json!({"to":"b","body":"another note"}), &ctx)
+            .await?;
+        let before = Board::graph(root.path())?;
+        let notice = inbox.notice().await?.unwrap();
+        assert!(notice.contains("(2)") && notice.contains("offset 1"));
+        assert!(!notice.contains("private observation"));
+        assert!(inbox.notice().await?.is_none());
+        assert_eq!(Board::graph(root.path())?, before);
+        let page: Value = serde_json::from_str(&b.inbox(1)?)?;
+        assert_eq!(page["messages"][0]["body"], "private observation");
+        assert_eq!(page["next_offset"], 3);
+        a.send("b", "after the read")?;
+        assert!(inbox.notice().await?.unwrap().contains("offset 3"));
+        a.send("b", "read during a turn")?;
+        b.inbox(4)?;
+        assert!(inbox.notice().await?.is_none());
+        a.send("b", "also visible through observe")?;
+        b.apply(Op::Observe { after: 0 }, None, &[])?;
+        assert!(inbox.notice().await?.is_none());
+        a.send("b", "unread")?;
+        assert!(inbox.notice().await?.unwrap().contains("offset 6"));
+        let retry = board.activate("b", "retry", &[])?;
+        assert!(
+            crate::mail::Inbox::new(&retry)
+                .notice()
+                .await?
+                .unwrap()
+                .contains("offset 0")
+        );
+        assert!(b.inbox(0).is_err());
+        ctx.stop.cancel();
+        assert!(
+            send.call(json!({"to":"b","body":"late"}), &ctx)
+                .await
+                .is_err()
+        );
+        assert!(
+            a.call(json!({"operation":{"op":"observe"}}), &ctx)
+                .await
+                .is_err()
+        );
+        Ok(())
+    }
 
     #[test]
     fn completion_retries_and_recovery_preserve_the_current_result() -> Result<()> {
@@ -780,8 +956,28 @@ mod tests {
             fence: lease["fence"].as_i64(),
         };
         assert!(b.apply(write(), Some("bad"), &[]).is_err());
-        a.apply(write(), Some("put"), &[])?;
+        let put = a.apply(write(), Some("put"), &[])?;
         assert!(a.apply(write(), Some("stale"), &[]).is_err());
+        let read = b.apply(
+            Op::Read {
+                key: "lemma".into(),
+            },
+            None,
+            &[],
+        )?;
+        assert_eq!(read["value"], "advisory");
+        assert_eq!(read["revision"], 1);
+        let release = || Op::Release {
+            key: "lemma".into(),
+            fence: lease["fence"].as_i64().unwrap(),
+        };
+        assert!(b.apply(release(), Some("wrong-owner"), &[]).is_err());
+        a.apply(release(), Some("done"), &[])?;
+        let transition = |state: &str| Op::Transition {
+            state: state.into(),
+        };
+        assert!(b.apply(transition("verified"), Some("forge"), &[]).is_err());
+        b.apply(transition("reviewing"), Some("review"), &[])?;
         let readback: Value = serde_json::from_str(&b.inbox(0)?)?;
         assert_eq!(readback["messages"][0], json!({"from":"a","body":"lemma"}));
         assert!(b.inbox(2).is_err());
@@ -841,6 +1037,9 @@ mod tests {
             2
         );
         assert!(edges.contains(&json!({"kind":"after","from":obs,"to":cause["action"]})));
+        assert!(
+            edges.contains(&json!({"kind":"read_from","from":put["action"],"to":read["action"]}))
+        );
         assert!(a.apply(send(), Some("after"), &[]).is_err());
         Ok(())
     }

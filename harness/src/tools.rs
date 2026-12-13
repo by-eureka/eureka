@@ -51,6 +51,8 @@ impl Ending {
 pub struct Ctx {
     pub id: String,
     pub role: Role,
+    /// Only a lead with peers can send or receive board messages.
+    pub peer: Option<crate::coordination::Agent>,
     pub root: PathBuf,
     pub target: RelPath,
     pub proof_files: Vec<RelPath>,

@@ -23,7 +23,7 @@ use anyhow::{Context, Result, anyhow, bail};
 use futures::future::BoxFuture;
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::task::JoinSet;
@@ -44,13 +44,20 @@ fn append_attempt_error(error: &mut Option<String>, detail: String) {
     }
 }
 
+/// A swarm lead owns the board identity and the assignment tools. All
+/// descendants draw from the same helper budget, including nested calls.
+pub struct SwarmTask {
+    pub agent: crate::coordination::Agent,
+    pub tools: Vec<Arc<dyn Tool>>,
+    pub helper_budget: AtomicUsize,
+    pub helper_model: Option<String>,
+}
+
 /// Everything the attempts of one run share. Per-attempt state is in tools::Ctx.
 pub struct Harness {
     pub task: Task,
-    pub swarm_tools: Option<Vec<Arc<dyn Tool>>>,
+    pub swarm: Option<SwarmTask>,
     pub client: Client,
-    pub helper_client: Option<Client>,
-    pub helper_budget: std::sync::atomic::AtomicUsize,
     pub sandbox: SandboxSpec,
     pub trace: Arc<Trace>,
     pub agent: AgentConfig,
@@ -188,11 +195,12 @@ impl Harness {
 
     fn tools(
         self: &Arc<Self>,
-        beam: &Beam,
-        role: Role,
+        ctx: &Ctx,
         children: Arc<tokio::sync::Mutex<Children>>,
     ) -> Vec<Arc<dyn Tool>> {
-        let mut tools: Vec<Arc<dyn Tool>> = beam
+        let role = ctx.role;
+        let mut tools: Vec<Arc<dyn Tool>> = ctx
+            .beam
             .tools()
             .iter()
             .map(|t| Arc::new(BeamTool(t.clone())) as Arc<dyn Tool>)
@@ -211,14 +219,20 @@ impl Harness {
                 timeout: self.shell_timeout,
             }));
         }
-        if let Some(swarm_tools) = &self.swarm_tools
+        if let Some(peer) = &ctx.peer {
+            tools.extend(crate::mail::tools(peer));
+            tools.push(peer.tool());
+        }
+        if let Some(swarm) = &self.swarm
             && role == Role::Lead
         {
-            tools.extend(swarm_tools.iter().cloned());
+            tools.extend(swarm.tools.iter().cloned());
         }
-        if (self.swarm_tools.is_none() && role == Role::Lead && self.workflow.accepts_proof())
-            || (self.swarm_tools.is_some() && self.helper_budget.load(Ordering::Relaxed) > 0)
-        {
+        let can_delegate = match &self.swarm {
+            Some(swarm) => swarm.helper_budget.load(Ordering::Relaxed) > 0,
+            None => role == Role::Lead && self.workflow.accepts_proof(),
+        };
+        if can_delegate {
             // The swarm shares a finite delegation budget across the entire attempt tree.
             tools.push(Arc::new(Subagents {
                 harness: Arc::downgrade(self),
@@ -258,11 +272,12 @@ impl Harness {
         Box::pin(async move {
             let artifacts = self.artifacts.join(&id);
             std::fs::create_dir(&artifacts)?;
-            let model = if role == Role::Subagent {
-                self.helper_client.as_ref().unwrap_or(&self.client)
-            } else {
-                &self.client
-            };
+            let mut model = self.client.clone();
+            if role == Role::Subagent
+                && let Some(name) = self.swarm.as_ref().and_then(|s| s.helper_model.as_ref())
+            {
+                model.config.model.clone_from(name);
+            }
             json_artifact(
                 &artifacts.join("routing.json"),
                 &json!({"model":model.config.model,"role":format!("{role:?}")}),
@@ -367,6 +382,11 @@ impl Harness {
                 let ctx = Ctx {
                     id: id.clone(),
                     role,
+                    peer: self
+                        .swarm
+                        .as_ref()
+                        .filter(|s| role == Role::Lead && s.agent.has_peers())
+                        .map(|s| s.agent.clone()),
                     root: root.clone(),
                     target: self.task.target().clone(),
                     proof_files: self.task.targets().cloned().collect(),
@@ -377,7 +397,7 @@ impl Harness {
                     artifacts: artifacts.clone(),
                     stop: stop.clone(),
                 };
-                let mut tools = self.tools(&beam, role, children.clone());
+                let mut tools = self.tools(&ctx, children.clone());
                 for config in &self.extra_servers {
                     let args: Vec<&str> = config.args.iter().map(String::as_str).collect();
                     let server = Arc::new(
@@ -418,7 +438,7 @@ impl Harness {
                 }
                 let instructions = format!("{}\n\n{}", self.instructions, beam.instructions());
                 let outcome =
-                    agent::run(model, &self.agent, &instructions, &prompt, &tools, &ctx).await;
+                    agent::run(&model, &self.agent, &instructions, &prompt, &tools, &ctx).await;
                 note = ctx
                     .ending
                     .lock()
@@ -811,10 +831,10 @@ impl Tool for Subagents {
                 let bytes = ctx.sandbox.read_file(&ctx.root, path, MAX_FILE).await?;
                 seed.insert(path.clone(), String::from_utf8(bytes)?);
             }
-            if harness.swarm_tools.is_some() {
+            if let Some(swarm) = &harness.swarm {
                 // Keep compatibility with the minimum supported Rust 1.91.
                 #[allow(deprecated)]
-                harness
+                swarm
                     .helper_budget
                     .fetch_update(Ordering::AcqRel, Ordering::Relaxed, |n| {
                         n.checked_sub(tasks.len())

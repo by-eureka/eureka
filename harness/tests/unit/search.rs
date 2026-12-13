@@ -81,9 +81,7 @@ impl Run {
         let task = pool.task(RelPath::new("Main.lean").unwrap()).unwrap();
         let model = Model::new(replies, false).await;
         let h = Arc::new(Harness {
-            swarm_tools: None,
-            helper_client: None,
-            helper_budget: 0.into(),
+            swarm: None,
             task,
             client: Client::new(model.client.config.clone()).unwrap(),
             workflow,
@@ -699,6 +697,9 @@ async fn a_swarm_reserves_its_shared_budget_and_routes_only_the_child_to_the_hel
                         .iter()
                         .any(|t| t["name"] == "coordinate")
                 );
+                let input = b["input"].to_string();
+                assert!(input.contains("Direct peer notes available (1)"));
+                assert!(!input.contains("Start with add_comm"));
                 let task = json!({"label":"child","instructions":"check helper"});
                 vec![call(
                     "spawn_subagents",
@@ -712,49 +713,65 @@ async fn a_swarm_reserves_its_shared_budget_and_routes_only_the_child_to_the_hel
                         .to_string()
                         .contains("delegation budget exhausted")
                 );
-                vec![call(
-                    "spawn_subagents",
-                    "one",
-                    json!({"tasks":[{"label":"child","instructions":"check helper"}]}),
-                )]
+                assert_eq!(
+                    b["input"]
+                        .to_string()
+                        .matches("Direct peer notes available")
+                        .count(),
+                    1
+                );
+                vec![
+                    call("read_messages", "read", json!({"offset":0})),
+                    call(
+                        "spawn_subagents",
+                        "one",
+                        json!({"tasks":[{"label":"child","instructions":"check helper"}]}),
+                    ),
+                    call("wait_subagents", "wait", json!({})),
+                ]
             }),
-            Reply::ForRequest(|_| vec![call("wait_subagents", "wait", json!({}))]),
             Reply::ForRequest(|b| {
+                assert_eq!(b["model"], "child-model");
+                assert!(!b["input"].to_string().contains("Direct peer notes"));
+                assert!(!b["input"].to_string().contains("Start with add_comm"));
+                assert!(!b["tools"].as_array().unwrap().iter().any(|t| matches!(
+                    t["name"].as_str(),
+                    Some("coordinate" | "read_messages" | "spawn_subagents")
+                )));
+                vec![call("finish", "end", json!({"note":"child complete"}))]
+            }),
+            Reply::ForRequest(|b| {
+                assert_eq!(b["model"], "proof-model");
+                assert!(b["input"].to_string().contains("Start with add_comm"));
                 assert!(b["input"].to_string().contains("child complete"));
                 vec![submit()]
             }),
         ],
     )
     .await;
-    let child = Model::new(
-        vec![Reply::ForRequest(|b| {
-            assert!(
-                !b["tools"]
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .any(|t| t["name"] == "coordinate" || t["name"] == "spawn_subagents")
-            );
-            vec![call("finish", "end", json!({"note":"child complete"}))]
-        })],
-        false,
-    )
-    .await;
     let board = Board::open(
         run.dir.path(),
         "fixture",
-        std::iter::once(Peer {
-            id: "lead".into(),
+        ["lead", "peer"].into_iter().map(|id| Peer {
+            id: id.into(),
             capability: "prove",
             assignment: "prove".into(),
             targets: vec![],
         }),
     )
     .unwrap();
+    board
+        .activate("peer", "sender", &[])
+        .unwrap()
+        .send("lead", "Start with add_comm")
+        .unwrap();
     let h = Arc::get_mut(&mut run.h).unwrap();
-    h.swarm_tools = Some(vec![board.activate("lead", "test", &[]).unwrap().tool()]);
-    h.helper_budget = 1.into();
-    h.helper_client = Some(Client::new(child.client.config.clone()).unwrap());
+    h.swarm = Some(SwarmTask {
+        agent: board.activate("lead", "test", &[]).unwrap(),
+        tools: vec![],
+        helper_budget: 1.into(),
+        helper_model: Some("child-model".into()),
+    });
     let seed = [(RelPath::new("Main.lean").unwrap(), SHORT.to_owned())].into();
     assert!(
         run.h
@@ -764,7 +781,22 @@ async fn a_swarm_reserves_its_shared_budget_and_routes_only_the_child_to_the_hel
             .0
             .is_some()
     );
-    assert_eq!(run.h.helper_budget.load(Ordering::Relaxed), 0);
+    assert_eq!(
+        run.h
+            .swarm
+            .as_ref()
+            .unwrap()
+            .helper_budget
+            .load(Ordering::Relaxed),
+        0
+    );
+    assert_eq!(
+        run.events()
+            .iter()
+            .filter(|e| e["event"] == "inbox_notice")
+            .count(),
+        1
+    );
     assert_eq!(
         run.events()
             .iter()

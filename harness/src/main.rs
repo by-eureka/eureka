@@ -11,7 +11,7 @@ use harness::agent::AgentConfig;
 use harness::responses::{Client, ModelConfig, headers_from_env};
 use harness::runtime;
 use harness::sandbox::SandboxSpec;
-use harness::search::Harness;
+use harness::search::{Harness, SwarmTask};
 use harness::workflow::{Guides, Workflow};
 use harness::{prompt, proof_files, trace, verify};
 use std::path::{Path, PathBuf};
@@ -28,12 +28,6 @@ use worktrees::{Options, Pool, Published, Task};
 #[derive(Parser, Debug, Clone)]
 #[command(version)]
 struct Cli {
-    #[arg(skip)]
-    helper_budget: usize,
-    #[arg(skip)]
-    board_agent: Option<harness::coordination::Agent>,
-    #[arg(skip)]
-    helper_model: Option<String>,
     #[command(flatten)]
     runtime: WorkerOptions,
     /// Trusted Lean project in the agent image's layout (Proofs/Challenge.lean,
@@ -258,7 +252,7 @@ enum Completion {
 
 async fn run_worker(
     cli: Cli,
-    swarm_tools: Option<Vec<Arc<dyn harness::tools::Tool>>>,
+    swarm: Option<SwarmTask>,
     stop: CancellationToken,
 ) -> Result<Completion> {
     cli.validate()?;
@@ -337,7 +331,7 @@ async fn run_worker(
             })
         })
         .transpose()?;
-    let image = if tapis.is_some() || swarm_tools.is_some() {
+    let image = if tapis.is_some() || swarm.is_some() {
         // The swarm validated and pinned its shared image before dispatch.
         cli.runtime.image.clone()
     } else {
@@ -357,12 +351,6 @@ async fn run_worker(
     );
     let harness = Arc::new(Harness {
         task,
-        helper_client: cli.helper_model.map(|name| {
-            let mut c = client.clone();
-            c.config.model = name;
-            c
-        }),
-        helper_budget: std::sync::atomic::AtomicUsize::new(cli.helper_budget),
         client,
         sandbox: SandboxSpec {
             image,
@@ -381,13 +369,15 @@ async fn run_worker(
                 None => None,
             },
         },
-        trace: Arc::new(trace::Trace::open(&cli.trace)?.with_agent(cli.board_agent)),
+        trace: Arc::new(
+            trace::Trace::open(&cli.trace)?.with_agent(swarm.as_ref().map(|s| s.agent.clone())),
+        ),
         agent: AgentConfig {
             max_turns: cli.runtime.max_turns,
             cache_dir: cli.cache_dir,
             capture_requests: cli.capture_requests,
             dont_give_up: cli.dont_give_up,
-            remind_at_limit: swarm_tools.is_some(),
+            remind_at_limit: swarm.is_some(),
         },
         instructions: {
             let mut instructions = prompt::instructions(
@@ -408,7 +398,7 @@ async fn run_worker(
         shell: !cli.no_shell,
         shell_timeout: Duration::from_secs(300),
         stop,
-        swarm_tools,
+        swarm,
         artifacts,
         next_id: AtomicU64::new(1),
         extra_servers: cli

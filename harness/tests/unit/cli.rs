@@ -714,6 +714,7 @@ async fn workflow_completion_distinguishes_published_proofs_and_reports() {
 
 #[tokio::test]
 async fn swarm_helper_override_keeps_the_lead_model_and_records_both_routes() {
+    use harness::coordination::{Board, Peer};
     if with_tool_fixtures().is_some() {
         return;
     }
@@ -747,10 +748,21 @@ async fn swarm_helper_override_keeps_the_lead_model_and_records_both_routes() {
     cli.runtime.base_url = Some(model.client.config.base_url.clone());
     cli.runtime.model = "lead-model".into();
     cli.runtime.max_turns = 2;
-    cli.helper_model = Some("helper-model".into());
-    cli.helper_budget = 1;
     let store = cli.store.clone();
-    let result = run_worker(cli, Some(vec![]), CancellationToken::new())
+    let peer = Peer {
+        id: "review".into(),
+        capability: "review",
+        assignment: "review the claim".into(),
+        targets: vec![],
+    };
+    let board = Board::open(project.dir.path(), "review", std::iter::once(peer)).unwrap();
+    let swarm = SwarmTask {
+        agent: board.activate("review", "first", &[]).unwrap(),
+        helper_model: Some("helper-model".into()),
+        helper_budget: 1.into(),
+        tools: vec![],
+    };
+    let result = run_worker(cli, Some(swarm), CancellationToken::new())
         .await
         .unwrap();
     assert!(matches!(result, Completion::Reported(_)));
@@ -758,6 +770,18 @@ async fn swarm_helper_override_keeps_the_lead_model_and_records_both_routes() {
     assert_eq!(requests[0]["model"], "lead-model");
     assert_eq!(requests[1]["model"], "helper-model");
     assert_eq!(requests[2]["model"], "lead-model");
+    assert!(
+        requests
+            .iter()
+            .all(|request| request["tools"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|tool| !matches!(
+                    tool["name"].as_str(),
+                    Some("coordinate" | "list_peers" | "send_message" | "read_messages")
+                )))
+    );
     assert!(
         requests[2]["input"]
             .to_string()
