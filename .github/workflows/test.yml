@@ -20,7 +20,8 @@ jobs:
       - run: cargo fmt --manifest-path harness/Cargo.toml --check
       - run: cargo fmt --manifest-path detector/Cargo.toml --check
       - run: cargo fmt --manifest-path worktrees/Cargo.toml --check
-      - run: cargo test --locked --manifest-path harness/Cargo.toml --lib --bin harness --test responses --test cli_exit
+      - run: cargo test --locked --manifest-path harness/Cargo.toml --lib --bin harness --test responses --test cli_exit --example firstproof
+      - run: cargo test --locked --manifest-path detector/Cargo.toml --target-dir harness/target
       - run: cargo test --locked --manifest-path worktrees/Cargo.toml
   python-coverage:
     runs-on: ubuntu-24.04
@@ -262,6 +263,7 @@ jobs:
           cargo test --locked --manifest-path harness/Cargo.toml --test sandbox -- --ignored --nocapture
           scripts/build.sh --detector
           python3 detector/tests/test_boundary.py -v
+          cargo test --locked --manifest-path harness/Cargo.toml --test latex -- --ignored
           rustup component add llvm-tools-preview
           cargo rustc --locked --manifest-path harness/Cargo.toml --bin harness -- -C instrument-coverage
           mkdir "$RUNNER_TEMP/cli-profiles"

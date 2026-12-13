@@ -58,9 +58,5 @@
   "bench/b3-10.tex": {
     "url": "https://raw.githubusercontent.com/1stproof/batch-3/5908aab1a1067d0e858294950537d0c471d7bb7f/batch-3-problems/problem-10/problem.tex",
     "sha256": "c8f1f1bad72ccf335189e717f2b48cd114988e4f4f6343005657b48b767e6f8f"
-  },
-  "sources/baseline-prompt.txt": {
-    "url": "https://1stproof.org/assets/docs/openai-system-c-prompt.txt",
-    "sha256": "c413599b61a82f0ff12263efdc56b1251ab3dd4aa3dc0f7f4807c0bcc34ea910"
   }
 }
