@@ -61,7 +61,7 @@ def candidates(directory, source):
         raise ValueError(f"Problem changed for {source.name}")
     eligible = [d for lane in report["lanes"] for d in lane
                 if d["passed"] and d["votes"] == ["ACCEPT", "ACCEPT"]]
-    for item in sorted(eligible, key=lambda d: d.get("bytes", 0)):
+    for item in sorted(eligible, key=lambda d: int(d["id"].split("-", 1)[0][1:])):
         if not re.fullmatch(r"r\d+-draft-\d+", item["id"]):
             raise ValueError("Invalid candidate identifier")
         work = json.loads((directory / (item["id"] + ".json")).read_text())
@@ -91,6 +91,7 @@ def package(inputs, run, out, expected):
                 path = folder / f"{identifier}-audit.json"
                 audit = json.loads(path.read_text()) if path.exists() else {}
                 if not (audit.get("supported") is True
+                        and audit.get("challenge", {}).get("survived") is True
                         and audit.get("sha256") == hashlib.sha256(document.encode()).hexdigest()
                         and audit.get("problem_sha256") == hashlib.sha256(source.read_bytes()).hexdigest()):
                     entry["errors"][identifier] = "missing, stale or failed independent audit"

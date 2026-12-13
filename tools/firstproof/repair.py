@@ -30,7 +30,14 @@ def hints(problem, source, out, critique=None):
         reviews.append(json.loads(path.read_text())["text"])
     audit = source / (identifier + "-audit.json")
     if audit.exists():
-        reviews.append(json.loads(audit.read_text())["finding"])
+        findings = json.loads(audit.read_text())
+        reviews.append(findings["finding"])
+        for probe in findings.get("probes", []):
+            if probe["witness"]:
+                reviews.append("Check the formalization and possible counterexample. " +
+                               probe["claim"] + "\n" + probe["formula"] + "\n" + probe["witness"])
+        if "challenge" in findings:
+            reviews.append(findings["challenge"]["finding"])
     if critique:
         reviews.append(critique.read_text())
     _, error = compile_tex(text)

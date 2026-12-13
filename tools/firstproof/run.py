@@ -21,7 +21,9 @@ def main():
     research = cli.add_mutually_exclusive_group()
     research.add_argument("--database", type=Path)
     research.add_argument("--notes", type=Path)
+    cli.add_argument("--polish", type=Path)
     cli.add_argument("--search", action="store_true")
+    cli.add_argument("--z3", type=Path)
     cli.add_argument("--jobs", type=int, default=12)
     cli.add_argument("--lanes", type=int, default=3)
     cli.add_argument("--rounds", type=int, default=4)
@@ -62,6 +64,8 @@ def main():
             print(f"{name} failed ({type(error).__name__})", file=sys.stderr)
             return False
 
+    if args.polish:
+        options += ["--polish", args.polish]
     if args.notes:
         options += ["--notes", args.notes]
     if args.database:
@@ -75,8 +79,9 @@ def main():
         args.harness.resolve(), "swarm", "latex", "--input", args.inputs, "--run", board,
         "--model", args.model, "--jobs", str(args.jobs), "--lanes", str(args.lanes),
         "--rounds", str(args.rounds), *options], 2700)
+    solver = ["--z3", args.z3] if args.z3 else []
     audited = stage("dependency checks", [
-        sys.executable, HERE / "audit.py", args.inputs, board, "--model", args.model, *web], 900)
+        sys.executable, HERE / "audit.py", args.inputs, board, "--model", args.model, *web, *solver], 900)
     # A failed or interrupted stage must not silently pass as a completed run.
     # Preserve any finished answers. Unchecked or missing attempts become blanks.
     packaged = stage("export", [

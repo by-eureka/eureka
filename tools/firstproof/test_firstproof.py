@@ -3,6 +3,8 @@ import json
 import sqlite3
 import tempfile
 import unittest
+import shutil
+import witness
 from pathlib import Path
 from unittest.mock import patch
 
@@ -12,6 +14,7 @@ import library
 import package
 import repair
 import research
+import report
 
 
 class FirstProof(unittest.TestCase):
@@ -98,6 +101,7 @@ class FirstProof(unittest.TestCase):
         with patch.object(audit, "response", return_value=(
                 "Checked.\nSUPPORTED", {"status": "completed"})):
             result = audit.audit(self.source, proof, "test", False)
+        result["challenge"] = {"survived": True}
         (self.folder / "r0-draft-0-audit.json").write_text(json.dumps(result))
         package.package(self.source, self.run, self.out, 1)
         self.assertEqual((self.out / self.source.name).read_text(), proof)
@@ -118,6 +122,40 @@ class FirstProof(unittest.TestCase):
         text = (self.out / "sample.txt").read_text()
         for phrase in ("draft", "report 1", "report 2", "undefined macro"):
             self.assertIn(phrase, text)
+
+    def test_challenge_catches_false_counting_claim_and_rejects_truncation(self):
+        proof = "Three choices from three labels force a repeat."
+        for status, finding, passed in [
+                ("completed", "Choose distinct labels.\nREFUTED", False),
+                ("completed", "Gap.\nUNCERTAIN", False),
+                ("incomplete", "Done.\nSURVIVED", False),
+                ("completed", "Checked.\nSURVIVED", True)]:
+            with patch.object(audit, "response", return_value=(finding, {"status": status})):
+                self.assertEqual(audit.challenge(self.source, proof, "test")["survived"], passed)
+
+    def test_report_counts_derived_responses_once(self):
+        record = {"usage": {"input_tokens": 23, "output_tokens": 9}, "request": "hash",
+                  "incomplete": None}
+        for name in ("r0-draft-0", "r0-draft-0-patch", "r0-review-1-of-0",
+                     "r0-review-1-of-0-attempt", "r0-review-1-of-0-retry"):
+            (self.folder / (name + ".json")).write_text(json.dumps(record))
+        totals = report.summary(self.folder)
+        self.assertEqual((totals["drafts"], totals["reviews"], totals["tokens"]), (1, 2, 96))
+
+    def test_restrict_counterexamples_to_arithmetic(self):
+        self.assertFalse(witness.scalar_claim(r"Rank of a matrix is >= 0"))
+        self.assertTrue(witness.scalar_claim(r"Among three indices two coincide"))
+        self.assertEqual(witness.solve("unused", '(include "/hidden")'), "")
+        self.assertEqual(witness.solve("unused", '(set-option :verbose 1)'), "")
+        with patch.object(witness, "response", return_value=("SKIP", {"status": "completed"})):
+            self.assertEqual(witness.probe("claim", "test", None)["witness"], "")
+
+    @unittest.skipUnless(shutil.which("z3") and shutil.which("bwrap"), "needs Z3 and bwrap")
+    def test_three_values_can_be_distinct(self):
+        formula = "\n".join(f"(declare-const {v} Int)\n(assert (and (<= 1 {v}) (<= {v} 3)))"
+                            for v in "jkl") + "\n(assert (distinct j k l))"
+        self.assertIn("sat\n", witness.solve(shutil.which("z3"), formula))
+        self.assertEqual(witness.solve(shutil.which("z3"), formula + "\n(assert (= j k))"), "")
 
     def test_official_baseline_receives_only_question(self):
         prompt = self.root / "prompt.txt"

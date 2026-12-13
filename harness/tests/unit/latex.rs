@@ -103,6 +103,7 @@ async fn run(tmp: &Path, model: &Model, opts: &Batch, source: &str) -> Result<Va
         dir: tmp.into(),
         source: source.to_string(),
         notes: String::new(),
+        previous: opts.polish.as_ref().map(|_| PAPER.to_owned()),
         trace: Trace::open(&tmp.join("trace.jsonl"))?,
         signal: watch::channel(()).0,
     };
@@ -211,5 +212,59 @@ async fn a_single_objection_blocks_an_answer_and_triggers_revision() -> Result<(
             .iter()
             .any(|r| r.to_string().contains("<earlier>"))
     );
+    Ok(())
+}
+
+#[test]
+fn line_edits_apply_to_one_snapshot_or_none() {
+    let old = "p\nq\nr\ns";
+    assert_eq!(
+        edited(old, "@@ 1 2\na\n@@ END\n@@ 4 4\nb\nc\n@@ END").unwrap(),
+        "a\nr\nb\nc"
+    );
+    for invalid in [
+        "@@ 0 1\nx\n@@ END",
+        "@@ 1 5\nx\n@@ END",
+        "@@ 1 2\nx",
+        "@@ 1 2\na\n@@ END\n@@ 2 3\nb\n@@ END",
+        "KEEP",
+        "@@ 2 1\n@@ END",
+    ] {
+        assert!(edited(old, invalid).is_none());
+    }
+    assert!(edited(old, &format!("@@ 1 1\n{}\n@@ END", "a".repeat(1801))).is_none());
+}
+
+#[tokio::test]
+async fn local_repair_requires_two_reviews_of_the_new_text() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let dir = temp.path();
+    let mut opts = options(dir);
+    opts.polish = Some(dir.into());
+    let model = Model::new(
+        (0..9)
+            .map(|_| {
+                Reply::ForRequest(|request| {
+                    let text = request.to_string();
+                    vec![message(if text.contains("<submission>") {
+                        assert!(text.contains("Fixed."));
+                        "ACCEPT"
+                    } else {
+                        assert!(text.contains("3|Proof."));
+                        "@@ 3 3\nFixed.\\end{document}\n@@ END"
+                    })]
+                })
+            })
+            .collect(),
+        false,
+    )
+    .await;
+    let report = run(dir, &model, &opts, "Question").await?;
+    assert_eq!(report["selected"]["action"], "Repair");
+    assert_eq!(
+        fs::read_to_string(dir.join("candidate.tex"))?,
+        PAPER.replace("Proof.", "Fixed.")
+    );
+    assert_eq!(model.finish().await.len(), 9);
     Ok(())
 }

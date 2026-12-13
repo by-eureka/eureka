@@ -65,6 +65,10 @@ pub struct Batch {
     /// Optional research notes indexed by input filename, with a .txt suffix.
     #[arg(long)]
     notes: Option<PathBuf>,
+    /// Start with bounded line edits to earlier articles in this directory.
+    /// The revised drafts still require two fresh reviews.
+    #[arg(long)]
+    polish: Option<PathBuf>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -165,6 +169,44 @@ impl Bandit {
     }
 }
 
+// Apply all edits against the same snapshot. Invalid, overlapping or large
+// patches fail closed. Every revised document goes through fresh review.
+fn edited(original: &str, patch: &str) -> Option<String> {
+    if patch.trim().is_empty() {
+        return None;
+    }
+    let lines = original.lines().collect::<Vec<_>>();
+    let mut edited = Vec::new();
+    let mut cursor = 0;
+    let mut chunks = patch.trim().lines();
+    let mut count = 0;
+    while let Some(head) = chunks.next() {
+        let (first, last) = head.strip_prefix("@@ ")?.split_once(' ')?;
+        let first = first.parse::<usize>().ok()?.checked_sub(1)?;
+        let last = last.parse::<usize>().ok()?;
+        count += 1;
+        if count > 3 || first < cursor || first >= last || last > lines.len() || last - first > 12 {
+            return None;
+        }
+        edited.extend_from_slice(&lines[cursor..first]);
+        let mut bytes = 0;
+        loop {
+            let line = chunks.next()?;
+            if line == "@@ END" {
+                break;
+            }
+            bytes += line.len() + 1;
+            if bytes > 1800 {
+                return None;
+            }
+            edited.push(line);
+        }
+        cursor = last;
+    }
+    edited.extend_from_slice(&lines[cursor..]);
+    Some(edited.join("\n"))
+}
+
 fn key(lane: u8) -> String {
     format!("worker-{lane}")
 }
@@ -182,6 +224,7 @@ struct Problem<'a> {
     dir: PathBuf,
     source: String,
     notes: String,
+    previous: Option<String>,
     trace: Trace,
     signal: watch::Sender<()>,
 }
@@ -271,6 +314,54 @@ impl Problem<'_> {
         Ok(())
     }
 
+    async fn polish(&self, id: &str, original: &str, lane: u8) -> Result<Record> {
+        let focus = match lane % 3 {
+            0 => {
+                "Test zero inputs, zero denominators, stopping at initialization, missing cases and boundary parameters."
+            }
+            1 => {
+                "Reconstruct each algebraic reduction. Test equality versus inclusion and each use of a span or rank argument."
+            }
+            _ => {
+                "Check every quantified claim against the precise problem. Remove superfluous extensions, fix unsupported assertions and check definitions."
+            }
+        };
+        let numbered = original
+            .lines()
+            .enumerate()
+            .map(|(i, s)| format!("{}|{s}", i + 1))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let task = format!(
+            r#"Find and fix only consequential local mistakes in this proposed solution. {focus}
+Preserve every correct line. Write KEEP if no changes are needed or GAP if the central proof fails. Otherwise output 1 to 3 edits in increasing line order. Each edit replaces an inclusive range of 1 to 12 original lines. Its first line is @@ first last (integers, one-based), followed by raw replacement LaTeX without line numbers or Markdown, and a line containing only @@ END. No explanation outside the edits. To insert a sentence, replace a line by itself and the new sentence. Example for replacing just line 7:
+@@ 7 7
+This is the replacement.
+@@ END
+Check any division for a zero denominator before the first iteration, even if later steps specify termination.
+<notes>{}</notes>
+<article>
+{numbered}
+</article>"#,
+            self.notes
+        );
+        let patch = self.ask(&format!("{id}-patch"), &task, false).await?;
+        let text = if patch.incomplete.is_some() || patch.text.starts_with("GAP") {
+            "GAP".to_owned()
+        } else if patch.text == "KEEP" {
+            original.trim().to_owned()
+        } else {
+            edited(original, &patch.text).unwrap_or_else(|| "GAP".to_owned())
+        };
+        Ok(Record {
+            request: patch.request,
+            sha256: sha(&text),
+            text,
+            usage: Usage::default(),
+            seconds: 0.,
+            incomplete: patch.incomplete,
+        })
+    }
     async fn draft(&self, id: &str, approach: &str) -> Result<Record> {
         let task = format!(
             "{AUTHOR}\n{approach}\n{}\nKeep the argument focused. Work from the stated assumptions only. Avoid any superfluous theorem or estimate you cannot prove. Use article, amsmath, amssymb and amsthm. Define every macro and theorem environment used. Omit author metadata. Start with \\documentclass or GAP.",
@@ -342,7 +433,14 @@ impl Problem<'_> {
                 Action::Repair => &feedback,
                 Action::Transfer => &alternative,
             };
-            let draft = self.draft(&id, approach).await?;
+            let draft = if round == 0
+                && let Some(previous) = &self.previous
+            {
+                action = Action::Repair;
+                self.polish(&id, previous, lane).await?
+            } else {
+                self.draft(&id, approach).await?
+            };
             checkpoint(&self.dir.join(format!("{id}.json")), &draft)?;
             for step in 1..=2 {
                 self.announce(&me, (lane + step) % n, &id, &draft)?;
@@ -370,7 +468,7 @@ impl Problem<'_> {
                 })
                 .sum::<f64>();
             bandit.record(action, reward);
-            history.push(json!({"id":id,"votes":votes,"passed":passed,"sha256":draft.sha256,"action":action,"reward":reward,"bytes":draft.text.len()}));
+            history.push(json!({"id":id,"round":round,"votes":votes,"passed":passed,"sha256":draft.sha256,"action":action,"reward":reward,"bytes":draft.text.len()}));
             checkpoint(&self.dir.join(format!("lane-{lane}.json")), &history)?;
             self.publish(false)?;
             if let Some((r, v)) = reviews
@@ -405,7 +503,7 @@ impl Problem<'_> {
         let fingerprint = sha(&format!(
             "{}{}{}",
             sha(&self.source),
-            sha(&self.notes),
+            sha(&serde_json::to_string(&(&self.notes, &self.previous))?),
             serde_json::to_string(opts)?
         ));
         let board = Board::open(
@@ -442,7 +540,7 @@ impl Problem<'_> {
             .iter()
             .flatten()
             .filter(|r| r["passed"] == true)
-            .min_by_key(|r| r["bytes"].as_u64());
+            .min_by_key(|r| r["round"].as_u64());
         let mut text = BLANK.to_string();
         if let Some(item) = accepted {
             let work = self.read(item["id"].as_str().context("bad candidate id")?)?;
@@ -550,6 +648,13 @@ impl Batch {
             } else {
                 String::new()
             };
+            let previous = if let Some(folder) = &self.polish {
+                let prior = folder.join(path.file_name().context("missing filename")?);
+                safe_stem(&prior)?;
+                Some(fs::read_to_string(prior)?)
+            } else {
+                None
+            };
             let trace = Trace::open(&dir.join("trace.jsonl"))?;
             Problem {
                 session: &session,
@@ -557,6 +662,7 @@ impl Batch {
                 dir,
                 source,
                 notes,
+                previous,
                 trace,
                 signal: watch::channel(()).0,
             }

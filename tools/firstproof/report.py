@@ -10,8 +10,11 @@ def summary(folder):
     counts = Counter()
     for path in folder.glob("r*.json"):
         name = path.stem
-        match = re.fullmatch(r"r\d+-(draft|review)-\d+(?:-of-\d+)?(-attempt|-retry)?", name)
-        if not match or (not match[2] and (folder / f"{name}-attempt.json").exists()):
+        match = re.fullmatch(r"r\d+-(draft|review)-\d+(?:-of-\d+)?(-attempt|-retry|-patch)?", name)
+        if not match:
+            continue
+        if not match[2] and any((folder / f"{name}-{tag}.json").exists()
+                                for tag in ("attempt", "patch")):
             continue
         data = json.loads(path.read_text())
         if data["request"].startswith("skipped:"):
@@ -22,7 +25,15 @@ def summary(folder):
         counts["tokens"] += data["usage"]["input_tokens"] + data["usage"]["output_tokens"]
     for path in folder.glob("r*-audit.json"):
         counts["audits"] += 1
-        counts["tokens"] += json.loads(path.read_text())["usage"]["total_tokens"]
+        audit = json.loads(path.read_text())
+        counts["tokens"] += audit["usage"]["total_tokens"]
+        for probe in audit.get("probes", []):
+            counts["tokens"] += probe["extraction"]["usage"]["total_tokens"]
+            if "translation" in probe:
+                counts["tokens"] += probe["translation"]["usage"]["total_tokens"]
+        if "challenge" in audit:
+            counts["tokens"] += audit["challenge"]["usage"]["total_tokens"]
+            counts["challenges"] += 1
     report = folder / "report.json"
     counts["peer_supported"] = 0
     if report.exists():
@@ -37,7 +48,7 @@ def main():
     args = cli.parse_args()
     packaging = args.board / "packaging.json"
     exported = json.loads(packaging.read_text()) if packaging.exists() else {}
-    fields = ["drafts", "reviews", "skipped", "incomplete", "audits", "tokens", "peer_supported"]
+    fields = ["drafts", "reviews", "skipped", "incomplete", "audits", "challenges", "tokens", "peer_supported"]
     print("problem", *fields, "export", sep="\t")
     for folder in sorted(args.board.iterdir()):
         if (folder / "trace.jsonl").exists():
