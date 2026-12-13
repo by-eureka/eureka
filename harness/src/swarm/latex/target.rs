@@ -1,6 +1,6 @@
 //! Turn one complete source into a native proof plan. The lock includes the
 //! whole declaration file, imported contracts and the source revision.
-use super::super::{Plan, Swarm, Task, Workers, candidate_bytes, digest, plan, schedule};
+use super::super::{Plan, Swarm, Task, Workers, plan, schedule};
 use anyhow::{Context, Result, ensure};
 use harness::campaign::{Status, closure};
 use std::{
@@ -121,11 +121,7 @@ impl Problem {
             return Ok(None);
         }
         let evidence = record.evidence.as_ref().context("no proposed statement")?;
-        let bytes = candidate_bytes(&draft, &evidence.candidate)?;
-        ensure!(
-            digest(&bytes) == evidence.sha256,
-            "proposed declaration changed"
-        );
+        let bytes = evidence.read(&draft)?;
 
         let task = Task::draft(self.id.clone(), self.name.clone(), PROVE.into());
         plan.tasks = vec![task.with_contract(String::from_utf8(bytes)?)];

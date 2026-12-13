@@ -2,7 +2,7 @@
 use anyhow::{Context, Result, ensure};
 use clap::Parser;
 use harness::campaign::{
-    Report, Status, candidate_bytes, checkpoint, closure, import_header,
+    Report, Status, checkpoint, closure, import_header,
     plan::{Library, Plan, Task, digest},
     snapshot,
 };
@@ -146,7 +146,7 @@ impl Package {
                 "unfinished release module {id}"
             );
             let ev = r.evidence.as_ref().context("missing evidence")?;
-            sources.insert(id.clone(), candidate_bytes(run, &ev.candidate)?);
+            sources.insert(id.clone(), ev.read(run)?);
             for n in t.targets() {
                 ensure!(
                     seen.insert(n.clone()),

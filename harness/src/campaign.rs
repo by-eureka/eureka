@@ -35,6 +35,20 @@ pub struct Evidence {
     pub note: String,
 }
 
+impl Evidence {
+    /// Check the bytes we actually hand off. A snapshot validates an earlier
+    /// read and cannot protect another open of the same path.
+    pub fn read(&self, run: &Path) -> Result<Vec<u8>> {
+        let bytes = candidate_bytes(run, &self.candidate)?;
+        ensure!(
+            digest(&bytes) == self.sha256,
+            "saved candidate changed: {}",
+            self.candidate.display()
+        );
+        Ok(bytes)
+    }
+}
+
 #[derive(Serialize, Deserialize)]
 pub struct Record {
     pub status: Status,
@@ -117,10 +131,8 @@ pub fn snapshot(path: &Path, plan: &Plan, hash: String) -> Result<Report> {
 
         if record.status.complete() {
             let ev = record.evidence.as_ref().context("missing evidence")?;
-            ensure!(
-                digest(&candidate_bytes(path.parent().unwrap(), &ev.candidate)?) == ev.sha256,
-                "saved candidate changed for {id}"
-            );
+            ev.read(path.parent().unwrap())
+                .with_context(|| format!("task {id}"))?;
         }
     }
     Ok(r)
@@ -219,4 +231,30 @@ pub fn imported_modules(task: &Task, plan: &Plan, report: &Report) -> Result<Vec
         pending.extend(parent.imports.iter().cloned());
     }
     Ok(modules)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn handoffs_recheck_the_contents_and_reject_symlinks() -> Result<()> {
+        let run = tempfile::tempdir()?;
+        let candidate = run.path().join("lemma.lean");
+        let source = b"theorem result : True := by trivial";
+        fs::write(&candidate, source)?;
+        let evidence = Evidence {
+            candidate: "lemma.lean".into(),
+            sha256: digest(source),
+            note: String::new(),
+        };
+        assert_eq!(evidence.read(run.path())?, source);
+        fs::write(&candidate, b"theorem result : True := by sorry")?;
+        assert!(evidence.read(run.path()).is_err());
+        fs::remove_file(&candidate)?;
+        fs::write(run.path().join("copy"), source)?;
+        std::os::unix::fs::symlink("copy", &candidate)?;
+        assert!(evidence.read(run.path()).is_err());
+        Ok(())
+    }
 }

@@ -13,7 +13,7 @@ use clap::{CommandFactory, FromArgMatches, Parser};
 use harness::campaign::{
     Evidence, Module, Record, Report, Status,
     attempts::{failed_to_start, retry_candidate},
-    candidate_bytes, checkpoint, import_header, imported_modules,
+    checkpoint, import_header, imported_modules,
     plan::{self, Plan, Task, digest},
     snapshot, statement_context,
 };
@@ -534,7 +534,7 @@ impl Job {
         let mut handoffs = String::new();
         for (id, status, e) in &self.inputs {
             let dest = format!("handoff-{id}.txt");
-            fs::copy(self.root.join(&e.candidate), template.join(&dest))?;
+            fs::write(template.join(&dest), e.read(&self.root)?)?;
             handoffs.push_str(&format!(
                 "\n{id} ({status:?}), candidate in {dest}\n{}\n",
                 e.note
@@ -547,13 +547,7 @@ impl Job {
             for module in &self.modules {
                 let name = format!("Proofs/Accepted/{}.lean", module.id);
                 fs::write(template.join(format!("{name}.contract")), &module.reference)?;
-                let bytes = candidate_bytes(&self.root, &module.evidence.candidate)?;
-                ensure!(
-                    digest(&bytes) == module.evidence.sha256,
-                    "import changed: {}",
-                    module.id
-                );
-                fs::write(template.join(&name), bytes)?;
+                fs::write(template.join(&name), module.evidence.read(&self.root)?)?;
                 contracts.push(name);
             }
             harness::proof_files::Manifest::WithImports {

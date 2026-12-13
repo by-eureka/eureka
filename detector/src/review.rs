@@ -161,7 +161,7 @@ fn packet(
     plan: &Plan,
     task: &Task,
     report: &Report,
-    candidate: &Path,
+    candidate: &[u8],
 ) -> Result<String> {
     let dir = out.join(&task.id);
     fs::create_dir(&dir)?;
@@ -191,11 +191,11 @@ fn packet(
     put("observations.txt", observations.as_bytes())?;
     put("statements.txt", statement_context(task, plan).as_bytes())?;
     put("assignment.json", &serde_json::to_vec_pretty(task)?)?;
-    put("Proofs/Solution.lean", &candidate_bytes(run, candidate)?)?;
+    put("Proofs/Solution.lean", candidate)?;
     for import in imported_modules(task, plan, report)? {
         put(
             &format!("Proofs/Accepted/{}.lean", import.id),
-            &candidate_bytes(run, &import.evidence.candidate)?,
+            &import.evidence.read(run)?,
         )?;
         put(
             &format!("Proofs/Accepted/{}.lean.contract", import.id),
@@ -418,15 +418,16 @@ impl Review {
                         .evidence
                         .as_ref()
                         .context("missing evidence")?
-                        .candidate
-                        .clone(),
+                        .read(&self.run)?,
                 )
             } else if task.contract.is_none() {
                 retry_candidate(&self.run, record)?
+                    .map(|path| candidate_bytes(&self.run, &path))
+                    .transpose()?
             } else {
                 None
             };
-            let hash = if let Some(path) = candidate {
+            let hash = if let Some(bytes) = candidate {
                 if self.check_models && task.contract.is_none() {
                     projects.push(scratch.path().join(&task.id));
                 }
@@ -437,7 +438,7 @@ impl Review {
                     &plan,
                     task,
                     &report,
-                    &path,
+                    &bytes,
                 )?)
             } else {
                 None

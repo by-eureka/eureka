@@ -1,7 +1,5 @@
 //! Obligation graph, searchable declaration inventory and revision-aware reuse.
-use super::{
-    Plan, Record, Report, Task, candidate_bytes, checkpoint, digest, snapshot, statement_context,
-};
+use super::{Plan, Record, Report, Task, checkpoint, digest, snapshot, statement_context};
 use anyhow::{Context, Result, ensure};
 use clap::Parser;
 use serde_json::{Value, json};
@@ -278,8 +276,7 @@ impl Revise {
                     let old_hash = &prior.report.plan_sha256;
                     let old = &prior.report.tasks[&t.id];
                     let mut ev = old.evidence.clone().context("missing saved candidate")?;
-                    let bytes = candidate_bytes(prior.run, &ev.candidate)?;
-                    ensure!(digest(&bytes) == ev.sha256, "changed saved candidate");
+                    let bytes = ev.read(prior.run)?;
                     ev.candidate = PathBuf::from("carried").join(format!("{}.lean", t.id));
                     let mut f = fs::File::create(root.path().join(&ev.candidate))?;
                     f.write_all(&bytes)?;

@@ -1,7 +1,6 @@
 //! Conditional evidence lives outside the run. Only the normal comparator can promote a seed.
 use super::{
-    Evidence, Job, Module, Plan, WorkerOptions, candidate_bytes, detector, digest, import_header,
-    statement_context,
+    Evidence, Job, Module, Plan, WorkerOptions, detector, digest, import_header, statement_context,
 };
 use anyhow::{Context, Result, ensure};
 use clap::Parser;
@@ -133,7 +132,7 @@ impl Speculate {
             inputs: Vec::new(),
         };
         let (_, evidence) = job.execute(stop).await?;
-        let bytes = candidate_bytes(root, &evidence.candidate)?;
+        let bytes = evidence.read(root)?;
         let file = root.join("candidate.lean");
         fs::write(&file, bytes)?;
         check.arg("--candidate").arg(file);
