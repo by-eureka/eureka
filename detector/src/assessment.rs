@@ -1,12 +1,13 @@
 //! Separate a reader's account of the Lean statement from a source review.
 use anyhow::{Context, Result, ensure};
-use clap::{Parser, ValueEnum};
+use clap::Parser;
 use harness::campaign::{
     checkpoint,
-    plan::{Plan, Source, Task, digest},
+    plan::{Plan, Source, Task},
+    review::{Card, Decision, Verdict, fingerprint, source_fingerprint, validate_text},
     snapshot, statement_context,
 };
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use serde_json::{Value, json};
 use std::{
     collections::BTreeMap,
@@ -20,8 +21,12 @@ pub struct Target {
     repo: PathBuf,
     #[arg(long)]
     plan: PathBuf,
+    /// Read a finished obligation, with its original image and evidence.
+    #[arg(long, required_unless_present = "image", conflicts_with = "image")]
+    run: Option<PathBuf>,
+    /// Inspect a proposed contract before proof search. Cannot certify a proof.
     #[arg(long)]
-    run: PathBuf,
+    image: Option<String>,
     #[arg(long)]
     task: String,
     /// Review just this advertised theorem.
@@ -61,7 +66,7 @@ pub struct Assess {
     #[arg(long, requires = "card", required_unless_present = "check")]
     source: Option<PathBuf>,
     /// Require a faithful current decision and independent proof evidence.
-    #[arg(long, requires = "check")]
+    #[arg(long, requires_all = ["check", "run"])]
     accept: bool,
     #[arg(long, requires = "card", required_unless_present = "check")]
     reviewer: Option<String>,
@@ -74,43 +79,6 @@ pub struct Assess {
     check: Option<PathBuf>,
     #[arg(long, requires = "card", required_unless_present = "check")]
     output: Option<PathBuf>,
-}
-#[derive(Clone, ValueEnum, Deserialize, Serialize)]
-#[serde(rename_all = "snake_case")]
-enum Verdict {
-    Faithful,
-    Gap,
-    Inconclusive,
-}
-#[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Card {
-    statement_sha256: String,
-    reader: String,
-    readback: String,
-}
-#[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Decision {
-    task: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    declaration: Option<String>,
-    source_sha256: String,
-    source_revision: String,
-    card: Card,
-    reviewer: String,
-    verdict: Verdict,
-    rationale: String,
-}
-fn fingerprint(v: &Value) -> Result<String> {
-    Ok(digest(&serde_json::to_vec(v)?))
-}
-fn field(s: &str) -> Result<()> {
-    ensure!(
-        !s.trim().is_empty() && s.len() <= 32768,
-        "empty or oversized review field"
-    );
-    Ok(())
 }
 fn create(path: &Path, data: &impl Serialize) -> Result<()> {
     use std::io::Write;
@@ -129,16 +97,11 @@ fn create(path: &Path, data: &impl Serialize) -> Result<()> {
 impl Target {
     async fn extract(&self, accept: bool) -> Result<(Value, Value)> {
         let (plan, hash) = Plan::load(&self.plan.canonicalize()?, &self.repo)?;
-        let lock = fs::File::open(self.run.join("swarm.lock"))?;
-        lock.try_lock_shared().context("coordinator active")?;
-        let report = snapshot(&self.run.join("report.json"), &plan, hash)?;
         let task = plan
             .tasks
             .iter()
             .find(|t| t.id == self.task)
             .context("unknown obligation")?;
-        let r = &report.tasks[&task.id];
-        ensure!(r.status.complete(), "unfinished obligation");
         let mut names = task.targets();
         ensure!(
             !accept || names.len() == 1 || self.declaration.is_some(),
@@ -148,16 +111,20 @@ impl Target {
             ensure!(names.contains(name), "undeclared review target {name}");
             names = vec![name.clone()];
         }
-        let blind = super::audit::readback(
-            &plan,
-            task,
-            &report,
-            &self.run,
-            &self.packages,
-            names,
-            accept,
-        )
-        .await?;
+        let blind = if let Some(run) = &self.run {
+            let lock = fs::File::open(run.join("swarm.lock"))?;
+            lock.try_lock_shared().context("coordinator active")?;
+            let report = snapshot(&run.join("report.json"), &plan, hash)?;
+            ensure!(
+                report.tasks[&task.id].status.complete(),
+                "unfinished obligation"
+            );
+            super::audit::readback(&plan, task, &report, run, &self.packages, names, accept).await?
+        } else {
+            ensure!(!accept, "proof acceptance requires a completed run");
+            let image = self.image.as_deref().context("missing image")?;
+            super::audit::proposal(&plan, task, &self.packages, image, names).await?
+        };
         Ok((
             blind,
             source_context(&self.repo, &plan, task, self.declaration.as_deref())?,
@@ -221,8 +188,8 @@ impl Readback {
             "invalid blind packet"
         );
         let readback = fs::read_to_string(self.text)?;
-        field(&readback)?;
-        field(&self.reader)?;
+        validate_text(&readback)?;
+        validate_text(&self.reader)?;
         create(
             &self.output,
             &Card {
@@ -236,15 +203,7 @@ impl Readback {
 impl Assess {
     pub async fn run(self) -> Result<()> {
         let (blind, context) = self.target.extract(self.accept).await?;
-        let mut material = context.clone();
-        // Preserve the reviewed revision as provenance. An unrelated upstream
-        // commit can retain a decision when all cited material still matches.
-        let revision = material
-            .as_object_mut()
-            .unwrap()
-            .remove("revision")
-            .context("missing revision")?;
-        let source_sha256 = fingerprint(&material)?;
+        let source_sha256 = source_fingerprint(&context)?;
         let decision: Decision = if let Some(check) = &self.check {
             serde_json::from_slice(&fs::read(check)?)?
         } else {
@@ -259,8 +218,12 @@ impl Assess {
                 task: self.target.task.clone(),
                 declaration: self.target.declaration.clone(),
                 source_sha256: source_sha256.clone(),
-                source_revision: revision.as_str().context("invalid revision")?.to_owned(),
+                source_revision: context["revision"]
+                    .as_str()
+                    .context("invalid revision")?
+                    .to_owned(),
                 card: serde_json::from_slice(&fs::read(self.card.unwrap())?)?,
+                source_reading: None,
                 reviewer: self.reviewer.unwrap(),
                 verdict: self.verdict.unwrap(),
                 rationale: fs::read_to_string(self.rationale.unwrap())?,
@@ -286,54 +249,6 @@ impl Assess {
     }
 }
 
-impl Decision {
-    fn validate(
-        &self,
-        task: &str,
-        declaration: Option<&str>,
-        blind: &Value,
-        source_sha256: &str,
-        accept: bool,
-    ) -> Result<()> {
-        ensure!(
-            self.source_revision.len() == 40
-                && self.source_revision.bytes().all(|c| c.is_ascii_hexdigit()),
-            "invalid reviewed revision"
-        );
-        ensure!(
-            self.declaration
-                .as_ref()
-                .is_none_or(|n| declaration == Some(n.as_str()))
-                && self.task == task
-                && self.source_sha256 == source_sha256,
-            "stale source assessment"
-        );
-        ensure!(
-            self.card.statement_sha256 == fingerprint(blind)?,
-            "stale statement read-back"
-        );
-        for s in [
-            &self.card.reader,
-            &self.card.readback,
-            &self.reviewer,
-            &self.rationale,
-        ] {
-            field(s)?
-        }
-        ensure!(
-            self.card.reader.trim() != self.reviewer.trim(),
-            "use a distinct reader and source reviewer"
-        );
-        if accept {
-            ensure!(
-                matches!(self.verdict, Verdict::Faithful),
-                "acceptance requires a faithful source assessment"
-            );
-        }
-        Ok(())
-    }
-}
-
 pub(super) fn source_hashes(
     repo: &Path,
     plan: &Plan,
@@ -342,9 +257,8 @@ pub(super) fn source_hashes(
     let mut result = BTreeMap::new();
     for t in selected.values() {
         for name in t.targets() {
-            let mut context = source_context(repo, plan, t, Some(&name))?;
-            context.as_object_mut().unwrap().remove("revision");
-            result.insert(name, fingerprint(&context)?);
+            let context = source_context(repo, plan, t, Some(&name))?;
+            result.insert(name, source_fingerprint(&context)?);
         }
     }
     Ok(result)
@@ -394,11 +308,7 @@ pub(super) fn summarize(
             false,
         ) {
             Err(_) => "stale",
-            Ok(()) => match decision.verdict {
-                Verdict::Faithful => "faithful",
-                Verdict::Gap => "gap",
-                Verdict::Inconclusive => "inconclusive",
-            },
+            Ok(()) => decision.verdict.label(),
         }
         .to_owned();
     }

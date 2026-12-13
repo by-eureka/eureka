@@ -270,32 +270,10 @@ impl Package {
             .lines()
             .find(|line| line.starts_with(marker))
             .context("kernel audit omitted its completion record")?;
-        let raw = read_beneath(frozen, &RelPath::new("observed.json")?, MAX_OBJECT)?;
-        let raw: Value = serde_json::from_slice(&raw)?;
-        let mut observed = Observed {
-            declarations: serde_json::from_value(raw["declarations"].clone())?,
-            imports: serde_json::from_value::<Vec<(String, Vec<String>)>>(raw["imports"].clone())?
-                .into_iter()
-                .collect(),
-        };
-        for d in &mut observed.declarations {
-            d.signature = digest(&serde_json::to_vec(&(&d.universes, &d.signature))?);
-            d.body = d.body.as_deref().map(|s| digest(s.as_bytes()));
-        }
-        observed
-            .declarations
-            .sort_by(|a, b| (&a.module, &a.name).cmp(&(&b.module, &b.name)));
-        let by_name = observed.index()?;
-        for (id, names) in &self.targets {
-            for name in names {
-                ensure!(
-                    by_name
-                        .get(name.as_str())
-                        .is_some_and(|d| d.public && d.kind == "theorem" && d.module == module(id)),
-                    "advertised theorem {name} absent from expected module {id}"
-                );
-            }
-        }
+        let raw = read_beneath(frozen, &RelPath::new("observed.json")?, MAX_OBJECT)
+            .context("read kernel observations")?;
+        let observed = Observed::from_probe(&raw)?;
+        observed.check_targets(&self.targets)?;
         checkpoint(&frozen.join("observed.json"), &observed)?;
         let receipt = json!({"schema":1,"kernel":success,"image_id":spec.image,"toolchain":TOOLCHAIN.trim(),
             "library_manifest_sha256":digest(plan.profile.manifest().as_bytes()),"checker_sha256":digest(CHECKER.as_bytes()),
@@ -502,14 +480,78 @@ impl Package {
     }
 }
 impl Observed {
+    /// The probe emits imports as pairs. Deserialize the potentially large
+    /// proof tables directly instead of building a second JSON tree.
+    fn from_probe(bytes: &[u8]) -> Result<Self> {
+        #[derive(Deserialize)]
+        struct Inventory {
+            declarations: Vec<Declaration>,
+            imports: Vec<(String, Vec<String>)>,
+        }
+        let Inventory {
+            mut declarations,
+            imports,
+        } = serde_json::from_slice(bytes)?;
+        for d in &mut declarations {
+            d.signature = digest(&serde_json::to_vec(&(&d.universes, &d.signature))?);
+            d.body = d.body.as_deref().map(|s| digest(s.as_bytes()));
+        }
+        declarations.sort_by(|a, b| (&a.module, &a.name).cmp(&(&b.module, &b.name)));
+        Ok(Self {
+            declarations,
+            imports: imports.into_iter().collect(),
+        })
+    }
+
+    fn check_targets(&self, targets: &BTreeMap<String, Vec<String>>) -> Result<()> {
+        let by_name = self.index()?;
+        let advertised: BTreeSet<_> = targets.values().flatten().collect();
+        let mut owners = BTreeSet::new();
+        for d in &self.declarations {
+            ensure!(
+                !advertised.contains(&d.name) || owners.insert(&d.name),
+                "multiple owners for advertised theorem {}",
+                d.name
+            );
+        }
+        for (id, names) in targets {
+            for name in names {
+                ensure!(
+                    by_name
+                        .get(name.as_str())
+                        .is_some_and(|d| d.public && d.kind == "theorem" && d.module == module(id)),
+                    "advertised theorem {name} absent from expected module {id}"
+                );
+            }
+        }
+        Ok(())
+    }
+
     fn index(&self) -> Result<BTreeMap<&str, &Declaration>> {
         let mut index = BTreeMap::new();
         for d in &self.declarations {
-            ensure!(
-                index.insert(d.name.as_str(), d).is_none(),
-                "ambiguous declaration {} in release",
-                d.name
-            );
+            if let Some(previous) = index.insert(d.name.as_str(), d) {
+                // Lean generates the same equation theorem in independent
+                // importers. Keep every observation and all its axiom edges.
+                // Only an identical theorem can share a lookup entry.
+                ensure!(
+                    previous.module != d.module
+                        && previous.kind == "theorem"
+                        && d.kind == "theorem"
+                        && previous.universes == d.universes
+                        && previous.signature == d.signature
+                        && previous.body.is_some()
+                        && previous.body == d.body
+                        && previous.public == d.public
+                        && previous.axioms == d.axioms
+                        && previous.type_uses == d.type_uses
+                        && previous.body_uses == d.body_uses,
+                    "ambiguous declaration {} in release ({} and {})",
+                    d.name,
+                    previous.module,
+                    d.module
+                );
+            }
         }
         Ok(index)
     }
@@ -560,11 +602,10 @@ impl Observed {
 }
 
 fn blind_packets(root: &Path, plan: &Plan, groups: &[Vec<String>]) -> Result<Vec<Value>> {
-    let mut packets: Vec<Value> = serde_json::from_slice(&read_beneath(
-        root,
-        &RelPath::new("blind.json")?,
-        MAX_OBJECT,
-    )?)?;
+    let mut packets: Vec<Value> = serde_json::from_slice(
+        &read_beneath(root, &RelPath::new("blind.json")?, MAX_OBJECT)
+            .context("read blind statement packets")?,
+    )?;
     ensure!(
         packets.len() == groups.len(),
         "incomplete statement inventory"
@@ -582,6 +623,35 @@ fn blind_packets(root: &Path, plan: &Plan, groups: &[Vec<String>]) -> Result<Vec
     }
     Ok(packets)
 }
+/// Extract a statement before any prover exists. Only the declared theorem
+/// bodies may be open. The kernel also checks the definitions they depend on.
+pub(super) async fn proposal(
+    plan: &Plan,
+    task: &Task,
+    packages: &Path,
+    image: &str,
+    names: Vec<String>,
+) -> Result<Value> {
+    ensure!(task.contract.is_some(), "a proposal needs a contract");
+    let selected = closure(plan, std::slice::from_ref(&task.id))?;
+    let package = Package::contracts(&selected);
+    let open = package.open_rows(plan, &selected.keys().cloned().collect());
+    let temp = tempfile::tempdir()?;
+    publish(&temp.path().join("lean-toolchain"), TOOLCHAIN.as_bytes())?;
+    let image = runtime::validate_image(image, temp.path()).await?;
+    let spec = spec(
+        packages.canonicalize()?,
+        &image,
+        temp.path(),
+        plan.profile.library,
+    );
+    let groups = [names];
+    package
+        .check(plan, &spec, temp.path(), Policy::Open(&open), &groups)
+        .await?;
+    Ok(blind_packets(temp.path(), plan, &groups)?.remove(0))
+}
+
 pub(super) async fn readback(
     plan: &Plan,
     task: &Task,
@@ -619,4 +689,77 @@ pub(super) async fn readback(
         .check(plan, &spec, temp.path(), policy, &groups)
         .await?;
     Ok(blind_packets(temp.path(), plan, &groups)?.remove(0))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn declaration(owner: &str, name: &str) -> Value {
+        json!({
+            "module": module(owner), "name": name, "kind":"theorem",
+            "public":true, "universes":[], "axioms":[], "type":"True",
+            "body":"True.intro", "type_uses":["True"], "body_uses":["True.intro"]
+        })
+    }
+
+    fn observe(declarations: &[Value]) -> Result<Observed> {
+        Observed::from_probe(&serde_json::to_vec(
+            &json!({"declarations":declarations,"imports":[]}),
+        )?)
+    }
+
+    #[test]
+    fn identical_generated_theorems_may_repeat_but_targets_need_one_owner() -> Result<()> {
+        let left = declaration("left", "helper.eq_1");
+        let right = declaration("right", "helper.eq_1");
+        let proof = declaration("right", "answer");
+        let inventory = observe(&[left.clone(), right.clone(), proof])?;
+        let targets = BTreeMap::from([("right".into(), vec!["answer".into()])]);
+        inventory.check_targets(&targets)?;
+        assert_eq!(inventory.declarations.len(), 3);
+        assert_eq!(inventory.index()?.len(), 2);
+        let copies = BTreeMap::from([("right".into(), vec!["helper.eq_1".into()])]);
+        assert!(inventory.check_targets(&copies).is_err());
+        for (field, value) in [
+            ("module", json!(module("left"))),
+            ("kind", json!("definition")),
+            ("type", json!("False")),
+            ("body", json!("different")),
+            ("body", Value::Null),
+            ("axioms", json!(["sorryAx"])),
+            ("universes", json!(["u"])),
+            ("public", json!(false)),
+            ("type_uses", json!(["other"])),
+            ("body_uses", json!(["other"])),
+        ] {
+            let mut changed = right.clone();
+            changed[field] = value;
+            assert!(
+                observe(&[left.clone(), changed])?.index().is_err(),
+                "{field}"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn changing_a_transitive_definition_invalidates_an_unchanged_theorem() -> Result<()> {
+        let mut theorem = declaration("root", "claim");
+        theorem["type_uses"] = json!(["wrapper"]);
+        let mut wrapper = declaration("root", "wrapper");
+        wrapper["kind"] = json!("definition");
+        wrapper["body_uses"] = json!(["predicate"]);
+        let mut predicate = declaration("root", "predicate");
+        predicate["kind"] = json!("definition");
+        let reference = observe(&[theorem.clone(), wrapper.clone(), predicate.clone()])?;
+        let names = ["claim".to_owned()];
+        theorem["body"] = json!("a new proof");
+        observe(&[theorem.clone(), wrapper.clone(), predicate.clone()])?
+            .assert_statements(&reference, &names)?;
+        predicate["body"] = json!("a different predicate");
+        let candidate = observe(&[theorem, wrapper, predicate])?;
+        assert!(candidate.assert_statements(&reference, &names).is_err());
+        Ok(())
+    }
 }

@@ -12,8 +12,34 @@ private def observedKind : ConstantInfo → String
   | .recInfo _ => "recursor"
   | .quotInfo _ => "quotient"
 
-private def eurekaInventory (modules : List Name) : CommandElabM Unit := do
-  let env ← autoformAuditImportBuild modules
+-- The kernel checks the actual proof. For change tracking, serialize its
+-- expression DAG once per theorem. Printing a tree expands every shared
+-- subterm at every occurrence and can exhaust the observation limit.
+private structure ProofTable where
+  ids : ExprStructMap Nat := {}
+  nodes : Array Json := #[]
+
+private partial def proofNode (e : Expr) : StateM ProofTable Nat := do
+  if let some i := (← get).ids[ExprStructEq.mk e]? then return i
+  let node ← match e with
+    | .app f a => pure <| toJson ("app", ← proofNode f, ← proofNode a)
+    | .lam n t b bi => pure <| toJson ("lam", n, reprStr bi, ← proofNode t, ← proofNode b)
+    | .forallE n t b bi => pure <| toJson ("forall", n, reprStr bi, ← proofNode t, ← proofNode b)
+    | .letE n t v b nd => pure <| toJson ("let", n, nd, ← proofNode t, ← proofNode v, ← proofNode b)
+    | .proj n i a => pure <| toJson ("proj", n, i, ← proofNode a)
+    | .mdata _ a => pure <| toJson ("mdata", ← proofNode a)
+    | atom => pure <| toJson (reprStr atom)
+  let i := (← get).nodes.size
+  modify fun s => { ids := s.ids.insert e i, nodes := s.nodes.push node }
+  return i
+
+private def observedBody (info : ConstantInfo) (e : Expr) : String :=
+  if info.isTheorem then
+    (Json.arr ((proofNode e).run {}).2.nodes).compress
+  else
+    toString e
+
+private def eurekaInventory (env : Environment) (modules : List Name) : CommandElabM Unit := do
   let copies := autoformAuditSharedCopies env
   let cache ← IO.mkRef ({} : Std.HashMap Name (Array Name))
   let mut records := #[]
@@ -39,7 +65,7 @@ private def eurekaInventory (modules : List Name) : CommandElabM Unit := do
         ("kind", toJson (observedKind info)),
         ("public", toJson (!isPrivateName name && !name.isInternalDetail)),
         ("universes", toJson (info.levelParams.map Name.toString)),
-        ("type", toJson (toString info.type)), ("body", toJson (val.map toString)),
+        ("type", toJson (toString info.type)), ("body", toJson (val.map (observedBody info))),
         ("type_uses", toJson (observedNames semantic)), ("body_uses", toJson (observedNames bodyUses))]
       records := records.push record
   let table ← IO.ofExcept (autoformAuditReadTargets (← IO.FS.readFile "targets.json"))
@@ -58,10 +84,13 @@ private def eurekaInventory (modules : List Name) : CommandElabM Unit := do
 run_cmd do
   let modules ← IO.FS.readFile "modules.json"
   let targets ← IO.FS.readFile "targets.json"
-  if ← System.FilePath.pathExists "inspect.json" then
-    logInfo "statement inventory requested"
-  else if ← System.FilePath.pathExists "open.json" then
-    autoformAuditOpen modules (← IO.FS.readFile "open.json")
-  else
-    autoformAuditStrict modules targets
-  eurekaInventory (← IO.ofExcept (autoformAuditReadModules modules))
+  let names ← IO.ofExcept (autoformAuditReadModules modules)
+  let env ←
+    if ← System.FilePath.pathExists "inspect.json" then do
+      logInfo "statement inventory requested"
+      autoformAuditImportBuild names
+    else if ← System.FilePath.pathExists "open.json" then
+      autoformAuditOpen modules (← IO.FS.readFile "open.json")
+    else
+      autoformAuditStrict modules targets
+  eurekaInventory env names

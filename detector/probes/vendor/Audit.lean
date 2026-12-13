@@ -417,7 +417,7 @@ the root scan covers those in the root package, and any other gets the same
 safety and axiom checks. A target that resolves to a wanted placeholder, or to a
 public alias of one, passes as wanted only when its article's state is one a
 placeholder may back. Last, the root package must pass the kernel replay. -/
-def autoformAuditStrict (moduleJson tableJson : String) : CommandElabM Unit := do
+def autoformAuditStrict (moduleJson tableJson : String) : CommandElabM Environment := do
   let targetModules ← match autoformAuditReadModules moduleJson with
     | .ok modules => pure modules
     | .error message => throwError "cannot read the module list: {message}"
@@ -499,13 +499,14 @@ def autoformAuditStrict (moduleJson tableJson : String) : CommandElabM Unit := d
     throwError "root-package declarations failed the kernel-trust audit"
   autoformAuditKernelReplay env targetModules isRoot "root-package declarations failed the kernel-trust audit"
   logInfo m!"kernel trust clean ({checked} root-package declaration(s) audited)"
+  return env
 
 /-- The open-statement audit of the modules in `moduleJson`. The strict audit's
 rules hold with one exception: a theorem that an open article in `articleJson`
 names may keep `sorry` in its proof. Whatever reaches such a statement is
 reported as conditional on it, and must belong to an article whose Markdown
 dependencies reach it. -/
-def autoformAuditOpen (moduleJson articleJson : String) : CommandElabM Unit := do
+def autoformAuditOpen (moduleJson articleJson : String) : CommandElabM Environment := do
   let targetModules ← match autoformAuditReadModules moduleJson with
     | .ok modules => pure modules
     | .error message => throwError "cannot read the module list: {message}"
@@ -668,3 +669,4 @@ def autoformAuditOpen (moduleJson articleJson : String) : CommandElabM Unit := d
   for line in statusLines do
     logInfo line
   logInfo m!"kernel trust clean except declared open statements ({roots.size} root-package declaration(s) audited; {openCount} open statement(s), {conditionalCount} conditional declaration(s))"
+  return env

@@ -1,6 +1,7 @@
 //! Shared plan and persisted run format used by the coordinator and offline tools.
 pub mod attempts;
 pub mod plan;
+pub mod review;
 use anyhow::{Context, Result, ensure};
 use plan::{Plan, Task, digest};
 use serde::{Deserialize, Serialize};
