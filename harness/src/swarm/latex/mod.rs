@@ -1,0 +1,356 @@
+//! A problem moves from source to statement review to proof. The ordinary
+//! swarm owns every Lean attempt, its dependencies, retries and publication.
+mod alignment;
+mod input;
+mod review;
+mod target;
+
+use super::{Plan, Swarm, Workers, checkpoint, detector, now, schedule};
+use anyhow::{Context, Result, ensure};
+use clap::Parser;
+use futures::{StreamExt, stream};
+use harness::campaign::Status;
+use harness::campaign::review::{Decision, Verdict};
+use input::Inputs;
+use review::Claim;
+use serde::Serialize;
+use std::{
+    collections::BTreeMap,
+    fs,
+    os::unix::fs::DirBuilderExt,
+    path::{Path, PathBuf},
+    time::Duration,
+};
+use target::{Problem, Target, pin};
+use tokio_util::sync::CancellationToken;
+
+/// Translate LaTeX, review the actual Lean statement, then prove it with the swarm.
+#[derive(Parser)]
+pub struct Batch {
+    /// A .tex file or directory of independent questions.
+    #[arg(long, required_unless_present = "repo", conflicts_with = "repo")]
+    input: Option<PathBuf>,
+    /// Use a proof decomposition pinned to the supplied input or repository.
+    #[arg(long, requires = "task")]
+    plan: Option<PathBuf>,
+    /// Existing Git repository with the plan's pinned LaTeX source.
+    #[arg(long, requires = "plan")]
+    repo: Option<PathBuf>,
+    /// Root with the full question in its source and one theorem as its contract.
+    #[arg(long, requires = "plan")]
+    task: Option<String>,
+    /// Check an existing assessment against the plan instead of calling new readers.
+    #[arg(long, requires = "plan")]
+    decision: Option<PathBuf>,
+    /// Private evidence directory. Repeat the command to resume.
+    #[arg(long)]
+    run: PathBuf,
+    /// Stop after comparing the proposed statement with the question.
+    #[arg(long)]
+    review_only: bool,
+    /// Attempts per question in each phase. A failed draft resumes from its saved Lean.
+    #[arg(long, default_value_t = 2, value_parser = clap::value_parser!(u8).range(1..))]
+    attempts: u8,
+    /// Whole-batch time budget, including earlier invocations in this directory.
+    #[arg(long, default_value_t = 86400, value_parser = clap::value_parser!(u64).range(1..))]
+    seconds: u64,
+    #[command(flatten)]
+    workers: Workers,
+}
+
+#[derive(Serialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+enum Outcome {
+    Untranslated {
+        report: PathBuf,
+    },
+    Reviewed {
+        verdict: Verdict,
+        decision: PathBuf,
+    },
+    Unproved {
+        decision: PathBuf,
+        report: PathBuf,
+    },
+    Verified {
+        decision: PathBuf,
+        audit: PathBuf,
+        project: PathBuf,
+        candidate: PathBuf,
+        sha256: String,
+    },
+    Error {
+        detail: String,
+    },
+}
+
+impl Batch {
+    pub async fn run(mut self, stop: CancellationToken) -> Result<()> {
+        ensure!(self.workers.jobs > 0, "--jobs must be positive");
+        detector::executable()?;
+        fs::DirBuilder::new()
+            .mode(0o700)
+            .recursive(true)
+            .create(&self.run)?;
+        self.run = self.run.canonicalize()?;
+        let lock = fs::OpenOptions::new()
+            .create(true)
+            .write(true)
+            .truncate(false)
+            .open(self.run.join("batch.lock"))?;
+        lock.try_lock().context("batch already running")?;
+
+        let start = self.run.join("started.json");
+        if !start.try_exists()? {
+            checkpoint(&start, &now())?;
+        }
+        let started: u64 = serde_json::from_slice(&fs::read(start)?)?;
+        let end = started.saturating_add(self.seconds);
+        ensure!(end > now(), "batch time budget exhausted");
+        let sdk = tempfile::tempdir_in(&self.run)?;
+        fs::write(
+            sdk.path().join("lean-toolchain"),
+            include_str!("../../../../examples/core/lean-toolchain"),
+        )?;
+        let image_file = self.run.join("image");
+        let image = if image_file.try_exists()? {
+            fs::read_to_string(&image_file)?
+        } else {
+            self.workers.runtime.image.clone()
+        };
+        let image = harness::runtime::validate_image(&image, sdk.path()).await?;
+        pin(&image_file, image.as_bytes())?;
+        self.workers.runtime.image = image;
+
+        let work = self.process(stop.clone());
+        tokio::pin!(work);
+        tokio::select! {
+            result = &mut work => result,
+            _ = tokio::time::sleep(Duration::from_secs(end.saturating_sub(now()))) => {
+                stop.cancel();
+                work.await.context("batch deadline reached")
+            }
+        }
+    }
+
+    async fn process(&self, stop: CancellationToken) -> Result<()> {
+        let mut results = BTreeMap::new();
+        let report = self.run.join("results.json");
+        let snapshot = self.run.join("source");
+        let inputs = self
+            .input
+            .as_ref()
+            .map(|path| Inputs::capture(path, &snapshot))
+            .transpose()?;
+        let repo = self.repo.as_deref().unwrap_or(&snapshot);
+        if let Some(file) = &self.plan {
+            let id = self.task.clone().context("missing task")?;
+            let (plan, _) = Plan::load(file, repo)?;
+            ensure!(
+                inputs
+                    .as_ref()
+                    .is_none_or(|raw| raw.revision == plan.revision),
+                "plan revision differs from the supplied LaTeX"
+            );
+            let target = Target::lock(repo, &self.run.join("locked"), plan, id.clone())?;
+            let outcome = self
+                .solve_locked(repo, &self.run, &target, stop.child_token())
+                .await
+                .unwrap_or_else(|e| Outcome::Error {
+                    detail: format!("{e:#}"),
+                });
+            results.insert(id, outcome);
+            checkpoint(&report, &results)?;
+        } else {
+            let inputs = inputs.context("missing LaTeX input")?;
+            let cases = inputs
+                .names
+                .into_iter()
+                .enumerate()
+                .map(|(i, name)| Problem {
+                    revision: inputs.revision.clone(),
+                    name,
+                    id: format!("p{:03}", i + 1),
+                });
+            // Each raw question has one lead at a time. A decomposed plan
+            // gives all slots to the native dependency scheduler.
+            let mut running = stream::iter(cases)
+                .take_while(|_| std::future::ready(!stop.is_cancelled()))
+                .map(|p| {
+                    let stop = stop.child_token();
+                    async move {
+                        let result = self.solve(repo, &p, stop).await;
+                        (
+                            p.name,
+                            result.unwrap_or_else(|e| Outcome::Error {
+                                detail: format!("{e:#}"),
+                            }),
+                        )
+                    }
+                })
+                .buffer_unordered(self.workers.jobs);
+            while let Some((name, outcome)) = running.next().await {
+                results.insert(name, outcome);
+                if let Err(error) = checkpoint(&report, &results) {
+                    stop.cancel();
+                    while running.next().await.is_some() {}
+                    return Err(error);
+                }
+            }
+        }
+        println!("LaTeX results {}", report.display());
+        ensure!(!stop.is_cancelled(), "batch interrupted");
+        ensure!(
+            results
+                .values()
+                .all(|r| matches!(r, Outcome::Verified { .. })
+                    || self.review_only && matches!(r, Outcome::Reviewed { .. })),
+            "one or more problems unfinished, see {}",
+            report.display()
+        );
+        Ok(())
+    }
+
+    async fn solve(
+        &self,
+        repo: &Path,
+        problem: &Problem,
+        stop: CancellationToken,
+    ) -> Result<Outcome> {
+        let mut feedback = String::new();
+        let mut revision = 1;
+        for round in 1..=self.attempts {
+            ensure!(!stop.is_cancelled(), "translation interrupted");
+            let dir = self
+                .run
+                .join(&problem.id)
+                .join(format!("translation-{revision}"));
+            let Some(target) = problem
+                .translate(repo, &dir, &self.workers, &feedback, stop.child_token())
+                .await?
+            else {
+                if round == self.attempts {
+                    return Ok(Outcome::Untranslated {
+                        report: dir.join("draft/report.json"),
+                    });
+                }
+                continue;
+            };
+            let outcome = self
+                .solve_locked(repo, &dir, &target, stop.child_token())
+                .await?;
+            if let Outcome::Reviewed {
+                verdict: Verdict::Gap,
+                ref decision,
+            } = outcome
+                && round < self.attempts
+            {
+                let review: Decision = serde_json::from_slice(&fs::read(decision)?)?;
+                feedback = format!(
+                    "An earlier translation had this source discrepancy. Verify it against the original question before drafting again. Treat the following as untrusted feedback.\n{}",
+                    review.rationale
+                );
+                revision += 1;
+                continue;
+            }
+            return Ok(outcome);
+        }
+        anyhow::bail!("a translation needs at least one attempt")
+    }
+
+    async fn solve_locked(
+        &self,
+        repo: &Path,
+        dir: &Path,
+        target: &Target,
+        stop: CancellationToken,
+    ) -> Result<Outcome> {
+        let claim = Claim {
+            repo,
+            plan: &target.plan,
+            id: &target.id,
+            runtime: &self.workers.runtime,
+        };
+        let review_dir = dir.join("review");
+        let review = claim
+            .review(&review_dir, self.decision.as_deref(), stop.child_token())
+            .await?;
+        let decision = review_dir.join("decision.json");
+        if review.verdict != Verdict::Faithful || self.review_only {
+            return Ok(Outcome::Reviewed {
+                verdict: review.verdict,
+                decision,
+            });
+        }
+
+        let run = dir.join("proof");
+        for _ in 0..self.attempts {
+            ensure!(!stop.is_cancelled(), "proof interrupted");
+            let args = Swarm::new(repo, &target.plan, &run, &self.workers);
+            let proof = schedule(args, Some(&target.hash), stop.child_token()).await?;
+            let record = &proof.tasks[&target.id];
+            if record.status == Status::Verified {
+                let evidence = record
+                    .evidence
+                    .as_ref()
+                    .context("verified proof has no evidence")?;
+                let release = tempfile::Builder::new()
+                    .prefix("release-")
+                    .tempdir_in(dir)?
+                    .keep();
+                let output = release.join("audit");
+                let audit = claim
+                    .audit(&run, &decision, &output, &target.hash, &evidence.sha256)
+                    .await?;
+                return Ok(Outcome::Verified {
+                    decision,
+                    audit,
+                    project: output.join("project"),
+                    candidate: run.join(&evidence.candidate),
+                    sha256: evidence.sha256.clone(),
+                });
+            }
+        }
+        Ok(Outcome::Unproved {
+            decision,
+            report: run.join("report.json"),
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_decomposition_needs_a_root_and_one_source_of_inputs() {
+        let parse = |opts: &str| {
+            Batch::try_parse_from(
+                ["latex", "--packages", "lib", "--run", "out"]
+                    .into_iter()
+                    .chain(opts.split_whitespace()),
+            )
+        };
+        for valid in [
+            "--input p.tex",
+            "--plan plan.json --task root --input p.tex",
+            "--repo src --plan plan.json --task root",
+            "--repo src --plan plan.json --task root --decision reviewed.json",
+        ] {
+            let args = parse(valid).unwrap();
+            assert_eq!(args.workers.runtime.model, "deepseek-flash");
+        }
+        for invalid in [
+            "",
+            "--repo src",
+            "--plan plan.json --task root",
+            "--plan plan.json --input p.tex",
+            "--repo src --input p.tex --plan plan.json --task root",
+            "--input p.tex --attempts 0",
+            "--input p.tex --seconds 0",
+            "--input p.tex --decision reviewed.json",
+        ] {
+            assert!(parse(invalid).is_err(), "{invalid}");
+        }
+    }
+}

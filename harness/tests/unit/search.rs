@@ -325,6 +325,37 @@ async fn rejected_proofs_and_operational_failures_retain_distinct_results_and_sa
 }
 
 #[tokio::test]
+async fn a_packet_reviewer_sees_only_the_packet_and_the_report_tool() {
+    let mut run = Run::new(
+        Workflow::Review,
+        vec![Reply::Items(vec![call(
+            "finish_report",
+            "note",
+            json!({"note":"reconstruction"}),
+        )])],
+    )
+    .await;
+    let h = Arc::get_mut(&mut run.h).unwrap();
+    h.swarm_tools = Some(SwarmTools::Review {
+        instructions: "read this declaration",
+        finish: Arc::new(crate::tools::FinishReport(Workflow::Review)),
+    });
+    let (winner, reports) = run.h.independent(1, "blind packet", None).await.unwrap();
+    assert!(winner.is_none());
+    assert_eq!(reports.len(), 1);
+    assert_eq!(run.saved("attempt-000001")["note"], "reconstruction");
+    assert!(run.verifier.checked.lock().unwrap().is_empty());
+    let requests = run.model.finish().await;
+    assert_eq!(requests.len(), 1);
+    let request = &requests[0];
+    assert_eq!(request["instructions"], "read this declaration");
+    let tools = request["tools"].as_array().unwrap();
+    assert_eq!(tools.len(), 1);
+    assert_eq!(tools[0]["name"], "finish_report");
+    assert!(request["input"].to_string().contains("blind packet"));
+}
+
+#[tokio::test]
 async fn independent_reports_are_sorted_and_expose_only_the_review_tools() {
     let report = || {
         Reply::Items(vec![call(
@@ -752,7 +783,9 @@ async fn a_swarm_reserves_its_shared_budget_and_routes_only_the_child_to_the_hel
     )
     .unwrap();
     let h = Arc::get_mut(&mut run.h).unwrap();
-    h.swarm_tools = Some(vec![board.activate("lead", "test", &[]).unwrap().tool()]);
+    h.swarm_tools = Some(SwarmTools::Collaborate(vec![
+        board.activate("lead", "test", &[]).unwrap().tool(),
+    ]));
     h.helper_budget = 1.into();
     h.helper_client = Some(Client::new(child.client.config.clone()).unwrap());
     let seed = [(RelPath::new("Main.lean").unwrap(), SHORT.to_owned())].into();

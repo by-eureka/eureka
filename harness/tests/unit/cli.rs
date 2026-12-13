@@ -713,6 +713,27 @@ async fn workflow_completion_distinguishes_published_proofs_and_reports() {
 }
 
 #[tokio::test]
+async fn packet_review_cannot_inherit_a_prover_or_multiple_readers() {
+    for (workflow, agents) in [(Workflow::Autoprove, 1), (Workflow::Review, 2)] {
+        let mut cli = parse(&[]);
+        cli.workflow = workflow;
+        cli.agents = agents;
+        let tools = SwarmTools::Review {
+            instructions: "read",
+            finish: Arc::new(harness::tools::FinishReport(Workflow::Review)),
+        };
+        let result = run_worker(cli, Some(tools), CancellationToken::new()).await;
+        assert!(
+            result
+                .err()
+                .unwrap()
+                .to_string()
+                .contains("one read-only reviewer")
+        );
+    }
+}
+
+#[tokio::test]
 async fn swarm_helper_override_keeps_the_lead_model_and_records_both_routes() {
     if with_tool_fixtures().is_some() {
         return;
@@ -750,9 +771,13 @@ async fn swarm_helper_override_keeps_the_lead_model_and_records_both_routes() {
     cli.helper_model = Some("helper-model".into());
     cli.helper_budget = 1;
     let store = cli.store.clone();
-    let result = run_worker(cli, Some(vec![]), CancellationToken::new())
-        .await
-        .unwrap();
+    let result = run_worker(
+        cli,
+        Some(SwarmTools::Collaborate(vec![])),
+        CancellationToken::new(),
+    )
+    .await
+    .unwrap();
     assert!(matches!(result, Completion::Reported(_)));
     let requests = model.finish().await;
     assert_eq!(requests[0]["model"], "lead-model");

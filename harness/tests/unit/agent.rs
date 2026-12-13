@@ -1,7 +1,7 @@
 use super::*;
 use crate::{
     model_fixture::{Model, Reply, call, message},
-    tools::{Finish, FinishReport, ReadFile, Role, Submit, WriteFile},
+    tools::{Finish, FinishReport, LeanCheck, ReadFile, Role, Submit, WriteFile},
     workflow::Workflow,
 };
 use std::fs;
@@ -162,6 +162,33 @@ async fn swarm_turn_reminder_names_the_available_completion_tool_once() {
             assert_eq!(input.matches(reminder).count(), usize::from(turn > 0));
         }
     }
+}
+
+#[tokio::test]
+async fn a_clipped_turn_requests_a_small_probe_without_executing_a_partial_call() {
+    let attempt = Attempt::new().await;
+    let mut partial = call("submit", "partial", json!({}));
+    partial["status"] = json!("incomplete");
+    let model = Model::new(
+        vec![
+            Reply::Terminal(
+                "response.incomplete",
+                vec![partial],
+                json!({"incomplete_details":{"reason":"max_output_tokens"}}),
+            ),
+            Reply::Items(vec![call("submit", "done", json!({}))]),
+        ],
+        false,
+    )
+    .await;
+    let result = attempt
+        .run(&model, &[Arc::new(LeanCheck), Arc::new(Submit)])
+        .await;
+    assert!(result.submitted);
+    let requests = model.finish().await;
+    let input = requests[1]["input"].to_string();
+    assert!(input.contains("lean_check"));
+    assert!(!input.contains("partial"));
 }
 
 #[tokio::test]

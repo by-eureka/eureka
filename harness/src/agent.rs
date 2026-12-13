@@ -86,6 +86,7 @@ async fn run_loop(
 ) -> Result<()> {
     let specs: Vec<Value> = tools.iter().map(|t| definition(&t.spec())).collect();
     let accepts_report = specs.iter().any(|tool| tool["name"] == "finish_report");
+    let can_probe = specs.iter().any(|tool| tool["name"] == "lean_check");
     let mut items = vec![Item::user(prompt)];
     let mut requests = 0;
     let mut compactions = 0;
@@ -211,14 +212,20 @@ async fn run_loop(
         items.extend(completion.items);
         if calls.is_empty() {
             if let Some(reason) = incomplete {
-                // The turn was cut off before any action; ask for a shorter one.
+                // Repeating an open-ended request can burn the entire budget
+                // without obtaining a single observation from the compiler.
+                let next = if can_probe {
+                    "Use lean_check now on just one definition, lemma signature or proof step. Use its result to decide the next step."
+                } else {
+                    "Make one short tool call with the essential result. Omit commentary."
+                };
                 items.push(Item::user(format!(
-                    "Your previous turn stopped early ({reason}) before calling any tool. Continue from where you were, keep reasoning brief, and act with tools in small steps."
+                    "Your previous turn stopped early ({reason}) without a tool call. {next}"
                 )));
                 continue;
             }
             if accepts_report {
-                items.push(Item::user("Record your written findings with finish_report(note), or submit a complete proof if your workflow offers submit. Include the result itself in the note."));
+                items.push(Item::user("Use finish_report with the requested result, or submit a complete proof if your workflow offers submit. Follow the tool's schema."));
                 continue;
             }
             if config.dont_give_up {

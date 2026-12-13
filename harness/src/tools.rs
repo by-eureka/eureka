@@ -560,7 +560,7 @@ impl Tool for FinishReport {
     fn spec(&self) -> ToolSpec {
         spec(
             "finish_report",
-            "Finish with a written report and the saved candidate. Include the finding, checked evidence and any remaining obligation or decision.",
+            "Return the requested written result. Include only the evidence and outstanding questions relevant to this assignment.",
             json!({"type":"object","properties":{"note":{"type":"string","minLength":1}},"required":["note"],"additionalProperties":false}),
             false,
         )

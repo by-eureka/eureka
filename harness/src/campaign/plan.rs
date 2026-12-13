@@ -117,6 +117,35 @@ pub struct Claim {
 }
 
 impl Task {
+    pub fn draft(id: String, path: String, goal: String) -> Self {
+        Self {
+            id,
+            goal,
+            sources: vec![Source { path, lines: None }],
+            statement: String::new(),
+            assumptions: vec![],
+            exclusions: vec![],
+            related: vec![],
+            observations: vec![],
+            claims: vec![],
+            supporting: vec![],
+            statements: vec![],
+            depends_on: vec![],
+            imports: vec![],
+            contract: None,
+        }
+    }
+
+    /// Freeze the draft's advertised targets along with its Lean source.
+    pub fn with_contract(mut self, text: String) -> Self {
+        self.contract = Some(Contract {
+            file: format!("{}.lean", self.id),
+            theorems: self.targets(),
+            text,
+        });
+        self
+    }
+
     pub fn claim_context(&self, repo: &Path, revision: &str) -> Result<String> {
         let mut text = String::new();
         for claim in &self.claims {
@@ -143,7 +172,7 @@ impl Task {
 #[derive(Deserialize, Serialize, Clone)]
 #[serde(deny_unknown_fields)]
 pub struct Contract {
-    file: String,
+    pub file: String,
     pub theorems: Vec<String>,
     #[serde(skip)]
     pub text: String,

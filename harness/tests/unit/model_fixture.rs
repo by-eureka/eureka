@@ -71,10 +71,10 @@ impl Model {
                         break;
                     }
                     headers.push(line.trim_end().to_owned());
-                    if let Some((name, value)) = line.split_once(':') {
-                        if name.eq_ignore_ascii_case("content-length") {
-                            length = Some(value.trim().parse::<usize>().unwrap());
-                        }
+                    if let Some((name, value)) = line.split_once(':')
+                        && name.eq_ignore_ascii_case("content-length")
+                    {
+                        length = Some(value.trim().parse::<usize>().unwrap());
                     }
                 }
                 let mut body = vec![0; length.unwrap()];

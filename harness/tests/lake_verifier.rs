@@ -292,7 +292,7 @@ fn refutation_checks_the_negation_of_the_original_universal() {
         attempt.write(candidate.as_bytes()).unwrap();
         let result = attempt.freeze().unwrap().verify();
         if valid {
-            result.unwrap();
+            let _verified = result.unwrap();
         } else {
             assert!(
                 matches!(result, Err(Error::Rejected(_))),

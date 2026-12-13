@@ -1,5 +1,5 @@
 //! Seed an editable plan from a subtree without building or checking out its code.
-use super::plan::{Plan, Source, Task, git};
+use super::plan::{Plan, Task, git};
 use anyhow::{Context, Result};
 use clap::Parser;
 use std::{
@@ -64,22 +64,11 @@ impl Inventory {
                 eprintln!("skipping {path} ({size} bytes)");
                 continue;
             }
-            tasks.push(Task {
-                id: format!("file-{:05}", tasks.len()+1),
-                goal: format!("Formalize a consequential correctness property of {path}. Give the source lines, assumptions and any counterexample or unresolved obligation."),
-                sources: vec![Source {path: path.to_owned(), lines: None}],
-                statement: String::new(),
-                assumptions: vec![],
-                exclusions: vec![],
-                related: vec![],
-                observations: vec![],
-                claims: vec![],
-                supporting: vec![],
-                statements: vec![],
-                depends_on: vec![],
-                imports: vec![],
-                contract: None,
-            });
+            tasks.push(Task::draft(
+                format!("file-{:05}", tasks.len() + 1),
+                path.to_owned(),
+                format!("Formalize a consequential correctness property of {path}. Give the source lines, assumptions and any counterexample or unresolved obligation."),
+            ));
         }
         let plan = Plan {
             revision,
