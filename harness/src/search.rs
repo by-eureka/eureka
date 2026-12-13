@@ -44,20 +44,10 @@ fn append_attempt_error(error: &mut Option<String>, detail: String) {
     }
 }
 
-/// A packet review gets all its data up front. Its sole capability is returning
-/// a report. In particular, a reviewer cannot contact a peer or invoke Lean IO.
-pub enum SwarmTools {
-    Collaborate(Vec<Arc<dyn Tool>>),
-    Review {
-        instructions: &'static str,
-        finish: Arc<dyn Tool>,
-    },
-}
-
 /// Everything the attempts of one run share. Per-attempt state is in tools::Ctx.
 pub struct Harness {
     pub task: Task,
-    pub swarm_tools: Option<SwarmTools>,
+    pub swarm_tools: Option<Vec<Arc<dyn Tool>>>,
     pub client: Client,
     pub helper_client: Option<Client>,
     pub helper_budget: std::sync::atomic::AtomicUsize,
@@ -202,9 +192,6 @@ impl Harness {
         role: Role,
         children: Arc<tokio::sync::Mutex<Children>>,
     ) -> Vec<Arc<dyn Tool>> {
-        if let Some(SwarmTools::Review { finish, .. }) = &self.swarm_tools {
-            return vec![finish.clone()];
-        }
         let mut tools: Vec<Arc<dyn Tool>> = beam
             .tools()
             .iter()
@@ -224,7 +211,7 @@ impl Harness {
                 timeout: self.shell_timeout,
             }));
         }
-        if let Some(SwarmTools::Collaborate(swarm_tools)) = &self.swarm_tools
+        if let Some(swarm_tools) = &self.swarm_tools
             && role == Role::Lead
         {
             tools.extend(swarm_tools.iter().cloned());
@@ -429,10 +416,7 @@ impl Harness {
                         }));
                     }
                 }
-                let instructions = match &self.swarm_tools {
-                    Some(SwarmTools::Review { instructions, .. }) => (*instructions).to_owned(),
-                    _ => format!("{}\n\n{}", self.instructions, beam.instructions()),
-                };
+                let instructions = format!("{}\n\n{}", self.instructions, beam.instructions());
                 let outcome =
                     agent::run(model, &self.agent, &instructions, &prompt, &tools, &ctx).await;
                 note = ctx

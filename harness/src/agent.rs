@@ -8,14 +8,17 @@
 //! `--cache-dir`, proof requests are also memoized on disk, keyed by their exact
 //! bodies. Compaction summaries are captured with their own artifacts.
 
+use crate::beam::ToolSpec;
 use crate::responses::{Client, Completion, ContextLengthExceeded, Item, Usage, parse_arguments};
 use crate::tools::{Ctx, Ending, Tool, definition};
+use crate::trace::{Trace, json_artifact};
 use anyhow::{Context, Result};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use std::path::PathBuf;
-use std::sync::Arc;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 use std::time::Instant;
+use tokio_util::sync::CancellationToken;
 
 #[derive(Clone, Debug)]
 pub struct AgentConfig {
@@ -49,22 +52,107 @@ pub async fn run(
     tools: &[Arc<dyn Tool>],
     ctx: &Ctx,
 ) -> Outcome {
+    let session = Session {
+        id: &ctx.id,
+        trace: &ctx.trace,
+        artifacts: &ctx.artifacts,
+        stop: &ctx.stop,
+        ending: &ctx.ending,
+        tools: Tools::Workspace { ctx, tools },
+    };
+    attempt(client, config, instructions, prompt, &session).await
+}
+
+/// A packet supplies all the evidence a reader can use. Validation failures
+/// go back to the model just like compiler diagnostics in a Lean session.
+pub trait Report: Sync {
+    fn description(&self) -> &str;
+    fn schema(&self) -> Value;
+    fn accept(&self, args: Value) -> Result<String>;
+}
+
+enum Tools<'a> {
+    Workspace {
+        ctx: &'a Ctx,
+        tools: &'a [Arc<dyn Tool>],
+    },
+    Report(&'a dyn Report),
+}
+
+struct Session<'a> {
+    id: &'a str,
+    trace: &'a Trace,
+    artifacts: &'a Path,
+    stop: &'a CancellationToken,
+    ending: &'a Mutex<Option<Ending>>,
+    tools: Tools<'a>,
+}
+
+/// The only action a reader can take is returning a validated report. There
+/// is no workspace, shell, peer, or helper to grant access to by mistake.
+pub async fn report(
+    client: &Client,
+    max_turns: usize,
+    instructions: &str,
+    prompt: &str,
+    form: &dyn Report,
+    artifacts: &Path,
+    stop: &CancellationToken,
+) -> Result<String> {
+    let trace = Trace::open(&artifacts.join("trace.jsonl"))?;
+    let config = AgentConfig {
+        max_turns,
+        capture_requests: false,
+        cache_dir: None,
+        dont_give_up: true,
+        remind_at_limit: false,
+    };
+    let ending = Mutex::new(None);
+    let session = Session {
+        id: "attempt-000001",
+        trace: &trace,
+        artifacts,
+        stop,
+        ending: &ending,
+        tools: Tools::Report(form),
+    };
+    json_artifact(
+        &artifacts.join("routing.json"),
+        &json!({"model":client.config.model, "role":"Reader"}),
+    )?;
+    trace.event(
+        session.id,
+        "attempt_start",
+        json!({"role":"Reader","artifacts":artifacts}),
+    );
+    let outcome = attempt(client, &config, instructions, prompt, &session).await;
+    let note = ending.lock().unwrap().take().and_then(Ending::note);
+    let receipt = json!({
+        "id":session.id, "workflow":"review", "termination":outcome.termination,
+        "turns":outcome.turns, "usage":outcome.usage, "submitted":false, "note":note,
+        "status":if note.is_some() {"reported"} else {"failed"}, "detail":outcome.error,
+        "last_message":outcome.last_message
+    });
+    json_artifact(&artifacts.join("result.json"), &receipt)?;
+    trace.event(session.id, "attempt_end", receipt);
+    trace.check()?;
+    note.context(outcome.error.unwrap_or(outcome.termination))
+}
+
+async fn attempt(
+    client: &Client,
+    config: &AgentConfig,
+    instructions: &str,
+    prompt: &str,
+    ctx: &Session<'_>,
+) -> Outcome {
     let mut outcome = Outcome::default();
-    let result = run_loop(
-        client,
-        config,
-        instructions,
-        prompt,
-        tools,
-        ctx,
-        &mut outcome,
-    )
-    .await;
+    let result = run_loop(client, config, instructions, prompt, ctx, &mut outcome).await;
     if let Err(error) = result {
         outcome.error = Some(format!("{error:#}"));
         outcome.termination = "error".into();
         ctx.trace.event(
-            &ctx.id,
+            ctx.id,
             "agent_error",
             json!({"turn": outcome.turns, "error": outcome.error, "usage": outcome.usage}),
         );
@@ -80,11 +168,18 @@ async fn run_loop(
     config: &AgentConfig,
     instructions: &str,
     prompt: &str,
-    tools: &[Arc<dyn Tool>],
-    ctx: &Ctx,
+    ctx: &Session<'_>,
     outcome: &mut Outcome,
 ) -> Result<()> {
-    let specs: Vec<Value> = tools.iter().map(|t| definition(&t.spec())).collect();
+    let specs: Vec<Value> = match ctx.tools {
+        Tools::Workspace { tools, .. } => tools.iter().map(|t| definition(&t.spec())).collect(),
+        Tools::Report(form) => vec![definition(&ToolSpec {
+            name: "finish_report".into(),
+            description: form.description().into(),
+            input_schema: form.schema(),
+            read_only: false,
+        })],
+    };
     let accepts_report = specs.iter().any(|tool| tool["name"] == "finish_report");
     let can_probe = specs.iter().any(|tool| tool["name"] == "lean_check");
     let mut items = vec![Item::user(prompt)];
@@ -111,21 +206,21 @@ async fn run_loop(
         }
         outcome.turns += 1;
         requests += 1;
-        let body = client.body(instructions, &items, &specs, Some(&ctx.id));
+        let body = client.body(instructions, &items, &specs, Some(ctx.id));
         let started = Instant::now();
         let request_file = ctx.artifacts.join(format!("request-{requests:04}.json"));
         if config.capture_requests {
             // The API key is sent as a header, so the body is safe to save.
-            crate::trace::json_artifact(&request_file, &body)?;
+            json_artifact(&request_file, &body)?;
         }
-        ctx.trace.event(&ctx.id, "model_start", json!({"turn": outcome.turns, "request_number": requests, "request": config.capture_requests.then_some(&request_file)}));
+        ctx.trace.event(ctx.id, "model_start", json!({"turn": outcome.turns, "request_number": requests, "request": config.capture_requests.then_some(&request_file)}));
         // Older controllers could cache a response before checking its required scores.
         let previous = cached_completion(config, &body, client.endpoint())
             .filter(|c| !client.config.logprobs || c.require_logprobs().is_ok());
         let (completion, cached) = match previous {
             Some(c) => (c, true),
             None => {
-                let capture = crate::trace::Trace::open_capture(
+                let capture = Trace::open_capture(
                     config.capture_requests,
                     &ctx.artifacts.join(format!("stream-{requests:04}.jsonl")),
                 )?;
@@ -133,18 +228,23 @@ async fn run_loop(
                     biased;
                     // Check cancellation first so a stopped attempt doesn't take another turn.
                     _ = ctx.stop.cancelled() => { outcome.termination = "cancelled".into(); break; }
-                    result = client.complete(&body, &ctx.trace, &ctx.id, capture.as_ref()) => result,
+                    result = client.complete(&body, ctx.trace, ctx.id, capture.as_ref()) => result,
                 };
                 let c = match c {
                     Ok(c) => c,
                     Err(error)
                         if error.is::<ContextLengthExceeded>() && !compacted_since_response =>
                     {
+                        // A blind reading must include the complete packet.
+                        let Tools::Workspace { ctx: workspace, .. } = ctx.tools else {
+                            return Err(error)
+                                .context("complete packet exceeds the context window");
+                        };
                         compactions += 1;
                         items = tokio::select! {
                             biased;
                             _ = ctx.stop.cancelled() => { outcome.termination = "cancelled".into(); break; }
-                            result = crate::compaction::compact(client, &body, ctx,
+                            result = crate::compaction::compact(client, &body, workspace,
                                 compactions, config.capture_requests, &mut outcome.usage) => result?,
                         };
                         compacted_since_response = true;
@@ -166,10 +266,10 @@ async fn run_loop(
         outcome.usage.add(&completion.usage);
         let response_file = ctx.artifacts.join(format!("response-{requests:04}.json"));
         if config.capture_requests {
-            crate::trace::json_artifact(&response_file, &completion)?;
+            json_artifact(&response_file, &completion)?;
         }
         ctx.trace.event(
-            &ctx.id,
+            ctx.id,
             "model",
             json!({
                 "turn": outcome.turns, "ms": started.elapsed().as_millis(), "cached_response": cached,
@@ -246,7 +346,7 @@ async fn run_loop(
             let output = tokio::select! {
                 biased;
                 _ = ctx.stop.cancelled() => { outcome.termination = "cancelled".into(); break 'turns; }
-                output = invoke(tools, call_id, name, arguments, outcome.turns, ctx) => output,
+                output = invoke(call_id, name, arguments, outcome.turns, ctx) => output,
             };
             items.push(Item::output(call_id, output));
             if let Some(ending) = ctx.ending.lock().unwrap().as_ref() {
@@ -272,40 +372,46 @@ async fn run_loop(
 /// read. If the watchdog fires, the tool may be wedged, so the whole attempt is
 /// cancelled.
 async fn invoke(
-    tools: &[Arc<dyn Tool>],
     call_id: &str,
     name: &str,
     arguments: &str,
     turn: usize,
-    ctx: &Ctx,
+    ctx: &Session<'_>,
 ) -> String {
     let started = Instant::now();
     ctx.trace.event(
-        &ctx.id,
+        ctx.id,
         "tool_start",
         json!({"turn": turn, "call_id": call_id, "name": name, "arguments": arguments}),
     );
-    let output = match (
-        tools.iter().find(|t| t.spec().name == name),
-        parse_arguments(arguments),
-    ) {
-        (Some(tool), Ok(args)) => {
-            // Longer than the maximum shell timeout, so this only fires for a stuck tool.
-            match tokio::time::timeout(std::time::Duration::from_secs(1830), tool.call(args, ctx))
-                .await
-            {
-                Ok(result) => result.unwrap_or_else(|e| format!("ERROR: {e:#}")),
-                Err(_) => {
-                    ctx.stop.cancel();
-                    "ERROR: tool watchdog expired; stopping attempt".into()
-                }
+    let call = async {
+        let args = parse_arguments(arguments)?;
+        match ctx.tools {
+            Tools::Workspace { ctx, tools } => {
+                let tool = tools
+                    .iter()
+                    .find(|t| t.spec().name == name)
+                    .with_context(|| format!("unknown tool `{name}`"))?;
+                tool.call(args, ctx).await
+            }
+            Tools::Report(form) => {
+                anyhow::ensure!(name == "finish_report", "unknown tool `{name}`");
+                let note = form.accept(args)?;
+                *ctx.ending.lock().unwrap() = Some(Ending::Report(note));
+                Ok("reported".to_owned())
             }
         }
-        (None, _) => format!("ERROR: unknown tool `{name}`"),
-        (_, Err(e)) => format!("ERROR: {e:#}"),
+    };
+    // Longer than the maximum shell timeout, so this only fires for a stuck tool.
+    let output = match tokio::time::timeout(std::time::Duration::from_secs(1830), call).await {
+        Ok(result) => result.unwrap_or_else(|e| format!("ERROR: {e:#}")),
+        Err(_) => {
+            ctx.stop.cancel();
+            "ERROR: tool watchdog expired; stopping attempt".into()
+        }
     };
     ctx.trace.event(
-        &ctx.id,
+        ctx.id,
         "tool",
         json!({"turn": turn, "call_id": call_id, "name": name, "error": output.starts_with("ERROR:"), "arguments": arguments, "ms": started.elapsed().as_millis(), "output": output}),
     );

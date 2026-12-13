@@ -11,7 +11,7 @@ use harness::agent::AgentConfig;
 use harness::responses::{Client, ModelConfig, headers_from_env};
 use harness::runtime;
 use harness::sandbox::SandboxSpec;
-use harness::search::{Harness, SwarmTools};
+use harness::search::Harness;
 use harness::workflow::{Guides, Workflow};
 use harness::{prompt, proof_files, trace, verify};
 use std::path::{Path, PathBuf};
@@ -258,16 +258,10 @@ enum Completion {
 
 async fn run_worker(
     cli: Cli,
-    swarm_tools: Option<SwarmTools>,
+    swarm_tools: Option<Vec<Arc<dyn harness::tools::Tool>>>,
     stop: CancellationToken,
 ) -> Result<Completion> {
     cli.validate()?;
-    if matches!(swarm_tools, Some(SwarmTools::Review { .. })) {
-        anyhow::ensure!(
-            cli.workflow == Workflow::Review && cli.mcp.is_empty() && cli.agents == 1,
-            "a packet has one read-only reviewer"
-        );
-    }
     let template = cli
         .template
         .canonicalize()

@@ -1,20 +1,17 @@
 //! Compare the elaborated target to the question before starting a prover.
 //! Read the two sides independently. A reviewer can then check both readings
 //! against the original passage and the extracted declaration closure.
-use super::super::{
-    Cli, Completion, SwarmTools, WorkerOptions, Workflow, detector, project, run_worker,
-};
+use super::super::{WorkerOptions, detector};
 use super::alignment::{Alignment, RecordAlignment};
 use anyhow::{Context, Result, bail, ensure};
 use harness::{
+    agent::{self, Report},
     campaign::{
         checkpoint,
-        plan::Profile,
         review::{
             Card, Decision, SourceReading, Verdict, fingerprint, source_fingerprint, validate_text,
         },
     },
-    tools::{FinishReport, Tool},
 };
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
@@ -22,7 +19,6 @@ use std::{
     collections::BTreeMap,
     fs,
     path::{Path, PathBuf},
-    sync::Arc,
 };
 use tokio::process::Command;
 use tokio_util::sync::CancellationToken;
@@ -70,12 +66,34 @@ struct Declaration {
     name: String,
 }
 
+struct Readback;
+
+impl Report for Readback {
+    fn description(&self) -> &str {
+        "Return the mathematical statement alone."
+    }
+
+    fn schema(&self) -> Value {
+        json!({
+            "type":"object",
+            "properties":{"note":{"type":"string","minLength":1}},
+            "required":["note"], "additionalProperties":false
+        })
+    }
+
+    fn accept(&self, args: Value) -> Result<String> {
+        let note = args["note"].as_str().context("expected a statement")?;
+        validate_text(note)?;
+        Ok(note.into())
+    }
+}
+
 struct Question {
     text: String,
     blind: Value,
     source_sha256: String,
     revision: String,
-    recorder: Arc<RecordAlignment>,
+    recorder: RecordAlignment,
 }
 
 impl Question {
@@ -101,11 +119,11 @@ impl Question {
                 .as_str()
                 .context("missing revision")?
                 .into(),
-            recorder: Arc::new(RecordAlignment {
+            recorder: RecordAlignment {
                 lines: text.lines().count(),
                 target: target.clone(),
                 declarations: declarations.into_iter().map(|d| d.name).collect(),
-            }),
+            },
         })
     }
 }
@@ -236,11 +254,10 @@ impl Claim<'_> {
                         "task": "State this theorem once in concise mathematical notation."
                     })
                     .to_string(),
-                    Arc::new(FinishReport(Workflow::Review)),
+                    &Readback,
                     stop.child_token(),
                 )
                 .await?;
-            validate_text(&readback)?;
             checkpoint(
                 &lean,
                 &Card {
@@ -268,11 +285,10 @@ impl Claim<'_> {
                         "task": "Write the formula to be settled. Leave every unknown for the solver."
                     })
                     .to_string(),
-                    Arc::new(FinishReport(Workflow::Review)),
+                    &Readback,
                     stop.child_token(),
                 )
                 .await?;
-            validate_text(&statement)?;
             checkpoint(
                 &source,
                 &SourceReading {
@@ -302,7 +318,7 @@ impl Claim<'_> {
                     "reviewer",
                     COMPARE,
                     data.to_string(),
-                    q.recorder.clone(),
+                    &q.recorder,
                     stop,
                 )
                 .await?;
@@ -338,7 +354,7 @@ impl Claim<'_> {
         role: &str,
         instructions: &'static str,
         packet: String,
-        finish: Arc<dyn Tool>,
+        form: &dyn Report,
         stop: CancellationToken,
     ) -> Result<String> {
         ensure!(!stop.is_cancelled(), "review interrupted");
@@ -346,30 +362,17 @@ impl Claim<'_> {
             .prefix(&format!("{role}-"))
             .tempdir_in(root)?
             .keep();
-        let mut cli = Cli::isolated(&dir, self.runtime.clone(), Workflow::Review)?;
-        project::write(
-            &cli.template,
-            &Profile::default(),
-            "-- Packet review\n",
-            &["Swarm.proposal".into()],
-            &[],
-        )?;
-        cli.prompt = Some(packet);
-        let tools = SwarmTools::Review {
+        agent::report(
+            &self.runtime.model_client()?,
+            self.runtime.max_turns,
             instructions,
-            finish,
-        };
-        let Completion::Reported(reports) = run_worker(cli, Some(tools), stop).await? else {
-            bail!("{role} did not complete")
-        };
-        let [file] = reports.as_slice() else {
-            bail!("expected a single review")
-        };
-        #[derive(Deserialize)]
-        struct Report {
-            note: String,
-        }
-        Ok(read::<Report>(file)?.note)
+            &packet,
+            form,
+            &dir,
+            &stop,
+        )
+        .await
+        .with_context(|| format!("{role} did not complete"))
     }
 
     pub async fn audit(

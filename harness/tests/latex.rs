@@ -122,6 +122,18 @@ async fn review_precedes_proof_and_the_release_survives_only_an_unchanged_replay
         assert_eq!(r["tools"].as_array().unwrap().len(), 1);
         assert_eq!(r["tools"][0]["name"], "finish_report");
     }
+    let mut readers = 0;
+    for entry in fs::read_dir(blocked.join("review"))? {
+        let path = entry?.path();
+        if path.join("trace.jsonl").exists() {
+            readers += 1;
+            assert!(path.join("routing.json").is_file());
+            assert!(path.join("result.json").is_file());
+            assert!(!path.join("store").exists());
+            assert!(!path.join("template").exists());
+        }
+    }
+    assert_eq!(readers, 3);
     // Neither reader gets the other side, or the proof assignment.
     let [lean, source, both] = requests.as_slice() else {
         unreachable!()

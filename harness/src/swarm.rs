@@ -7,7 +7,7 @@ mod inventory;
 mod latex;
 mod project;
 
-use super::{Cli, Completion, SwarmTools, WorkerOptions, run_worker};
+use super::{Cli, Completion, WorkerOptions, run_worker};
 use anyhow::{Context, Result, bail, ensure};
 use clap::{CommandFactory, FromArgMatches, Parser};
 use harness::campaign::{
@@ -615,7 +615,7 @@ impl Job {
             ranges,
             self.attempt.join("findings.json"),
         )));
-        let result = run_worker(cli, Some(SwarmTools::Collaborate(tools)), stop).await?;
+        let result = run_worker(cli, Some(tools), stop).await?;
         let (status, candidate, note) = match result {
             Completion::Reported(reports)
                 if workflow == Workflow::Autoformalize && reports.len() == 1 =>

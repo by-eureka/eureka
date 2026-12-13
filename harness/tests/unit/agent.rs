@@ -129,6 +129,133 @@ async fn tool_calls_preserve_order_errors_usage_and_the_first_terminal_action() 
     assert_eq!(partial_trace, expected);
 }
 
+struct Reading;
+impl Report for Reading {
+    fn description(&self) -> &str {
+        "Give the theorem"
+    }
+    fn schema(&self) -> Value {
+        json!({"type":"object","required":["statement"]})
+    }
+    fn accept(&self, args: Value) -> Result<String> {
+        Ok(args["statement"]
+            .as_str()
+            .context("missing theorem")?
+            .to_owned())
+    }
+}
+
+#[tokio::test]
+async fn a_reader_can_only_report_and_can_repair_a_malformed_report() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let model = Model::new(
+        vec![
+            Reply::Items(vec![
+                call("submit", "submit", json!({})),
+                call("lean_check", "check", json!({})),
+                call("finish_report", "missing", json!({})),
+            ]),
+            Reply::Items(vec![call(
+                "finish_report",
+                "read",
+                json!({"statement":"∀ x, x = x"}),
+            )]),
+        ],
+        false,
+    )
+    .await;
+    let note = report(
+        &model.client,
+        2,
+        "Read",
+        "blind packet",
+        &Reading,
+        dir.path(),
+        &CancellationToken::new(),
+    )
+    .await?;
+    assert_eq!(note, "∀ x, x = x");
+    let requests = model.finish().await;
+    assert_eq!(requests.len(), 2);
+    let first = &requests[0];
+    assert_eq!(first["instructions"], "Read");
+    assert_eq!(first["input"].as_array().unwrap().len(), 1);
+    assert_eq!(first["input"][0]["content"][0]["text"], "blind packet");
+    let tools = first["tools"].as_array().unwrap();
+    assert_eq!(tools.len(), 1);
+    assert_eq!(tools[0]["name"], "finish_report");
+    assert_eq!(tools[0]["parameters"], Reading.schema());
+    let feedback = requests[1]["input"].to_string();
+    assert_eq!(feedback.matches("unknown tool").count(), 2);
+    assert!(feedback.contains("missing theorem"));
+    let result: Value = serde_json::from_slice(&fs::read(dir.path().join("result.json"))?)?;
+    assert_eq!(result["note"], note);
+    assert_eq!(result["submitted"], false);
+    assert_eq!(result["status"], "reported");
+    assert_eq!(result["usage"]["input_tokens"], 22);
+    assert_eq!(fs::read_dir(dir.path())?.count(), 3);
+    let route: Value = serde_json::from_slice(&fs::read(dir.path().join("routing.json"))?)?;
+    assert_eq!(route, json!({"role":"Reader", "model":"proof-model"}));
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_reader_records_the_route_before_contacting_the_model() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    fs::write(dir.path().join("routing.tmp"), "previous writer")?;
+    let model = Model::new(vec![], false).await;
+    let error = report(
+        &model.client,
+        1,
+        "Read",
+        "question",
+        &Reading,
+        dir.path(),
+        &CancellationToken::new(),
+    )
+    .await
+    .unwrap_err();
+    assert!(error.to_string().contains("routing.json"));
+    assert!(model.finish().await.is_empty());
+    assert!(!dir.path().join("result.json").exists());
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_interrupted_or_oversized_reading_never_approves_an_excerpt() -> Result<()> {
+    for (replies, reason) in [
+        (vec![Reply::ContextLimit], "complete packet exceeds"),
+        (vec![], "cancelled"),
+        (vec![Reply::Items(vec![message("ready")])], "turn_limit"),
+    ] {
+        let dir = tempfile::tempdir()?;
+        let stop = CancellationToken::new();
+        let expected = replies.len();
+        if replies.is_empty() {
+            stop.cancel();
+        }
+        let model = Model::new(replies, false).await;
+        let error = report(
+            &model.client,
+            1,
+            "Read",
+            "question",
+            &Reading,
+            dir.path(),
+            &stop,
+        )
+        .await
+        .unwrap_err();
+        assert!(error.to_string().contains(reason), "{error}");
+        assert_eq!(model.finish().await.len(), expected);
+        let result: Value = serde_json::from_slice(&fs::read(dir.path().join("result.json"))?)?;
+        assert_eq!(result["status"], "failed");
+        assert!(result["note"].is_null());
+        assert!(!dir.path().join("compaction-0001").exists());
+    }
+    Ok(())
+}
+
 #[tokio::test]
 async fn swarm_turn_reminder_names_the_available_completion_tool_once() {
     for (tool, name, reminder) in [

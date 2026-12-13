@@ -1,11 +1,6 @@
 //! Source correspondence is a fallible judgment, independent of proof verification.
 use anyhow::{Result, ensure};
-use futures::future::BoxFuture;
-use harness::{
-    beam::ToolSpec,
-    campaign::review::Verdict,
-    tools::{Ctx, Ending, Tool},
-};
+use harness::{agent::Report, campaign::review::Verdict};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
@@ -110,39 +105,40 @@ impl RecordAlignment {
     }
 }
 
-impl Tool for RecordAlignment {
-    fn spec(&self) -> ToolSpec {
-        ToolSpec {
-            name: "finish_report".into(),
-            description: "Finish the comparison. Report the relevant matches, gaps or uncertainties. Cite inclusive, one-based source line ranges. A match must name the Lean declaration. A gap or uncertainty can stand alone.".into(),
-            input_schema: json!({
-                "type":"object",
-                "properties":{"findings":{"type":"array","minItems":1,"items":{
-                    "type":"object",
-                    "properties":{
-                        "lines":{"type":"array","minItems":2,"maxItems":2,
-                            "items":{"type":"integer","minimum":1,"maximum":self.lines}},
-                        "declaration":{"type":"string","enum":self.declarations},
-                        "verdict":{"type":"string","enum":["faithful","gap","inconclusive"]},
-                        "evidence":{"type":"string","minLength":1}
-                    },
-                    "required":["lines","verdict","evidence"],
-                    "additionalProperties":false
-                }}},
-                "required":["findings"],"additionalProperties":false
-            }),
-            read_only: false,
-        }
+impl Report for RecordAlignment {
+    fn description(&self) -> &str {
+        "Finish the comparison. Report the relevant matches, gaps or uncertainties. \
+         Cite inclusive, one-based source line ranges. A match must name the Lean \
+         declaration. A gap or uncertainty can stand alone."
     }
 
-    fn call<'a>(&'a self, args: Value, ctx: &'a Ctx) -> BoxFuture<'a, Result<String>> {
-        Box::pin(async move {
-            let alignment: Alignment = serde_json::from_value(args)?;
-            self.validate(&alignment)?;
-            let note = serde_json::to_string(&alignment)?;
-            *ctx.ending.lock().unwrap() = Some(Ending::Report(note));
-            Ok("reported".into())
+    fn schema(&self) -> Value {
+        let finding = json!({
+            "type": "object",
+            "properties": {
+                "lines": {
+                    "type": "array", "minItems": 2, "maxItems": 2,
+                    "items": {"type": "integer", "minimum": 1, "maximum": self.lines}
+                },
+                "declaration": {"type": "string", "enum": self.declarations},
+                "verdict": {"type": "string", "enum": ["faithful", "gap", "inconclusive"]},
+                "evidence": {"type": "string", "minLength": 1}
+            },
+            "required": ["lines", "verdict", "evidence"],
+            "additionalProperties": false
+        });
+        json!({
+            "type": "object",
+            "properties": {"findings": {"type": "array", "minItems": 1, "items": finding}},
+            "required": ["findings"],
+            "additionalProperties": false
         })
+    }
+
+    fn accept(&self, args: Value) -> Result<String> {
+        let alignment: Alignment = serde_json::from_value(args)?;
+        self.validate(&alignment)?;
+        Ok(serde_json::to_string(&alignment)?)
     }
 }
 
