@@ -3,7 +3,7 @@ use anyhow::{Context, Result, ensure};
 use clap::Parser;
 use harness::campaign::{
     Report, Status, candidate_bytes, checkpoint, closure, import_header,
-    plan::{Plan, Task, digest},
+    plan::{Library, Plan, Task, digest},
     snapshot,
 };
 use harness::{
@@ -96,7 +96,7 @@ async fn checked(spec: &SandboxSpec, root: &Path, label: &str, argv: &[&str]) ->
     );
     Ok(log)
 }
-fn spec(packages: PathBuf, image: &str, root: &Path) -> SandboxSpec {
+fn spec(packages: PathBuf, image: &str, root: &Path, library: Library) -> SandboxSpec {
     SandboxSpec {
         image: image.into(),
         packages,
@@ -107,7 +107,12 @@ fn spec(packages: PathBuf, image: &str, root: &Path) -> SandboxSpec {
             "swarm-audit-{}",
             root.file_name().unwrap().to_string_lossy()
         ),
-        memory_mib: 4096,
+        // Replay imports the library again in a clean environment. A full
+        // Mathlib closure needs the same envelope as the proof worker.
+        memory_mib: match library {
+            Library::Core => 4096,
+            Library::Mathlib => 12 * 1024,
+        },
         cpus: 2.,
         pids: 256,
         env: runtime::env(),
@@ -320,6 +325,7 @@ impl Audit {
             self.packages.canonicalize()?,
             report.image_id.as_deref().context("missing image")?,
             temp.path(),
+            plan.profile.library,
         );
         let groups: Vec<_> = package
             .targets
@@ -601,6 +607,7 @@ pub(super) async fn readback(
         packages.canonicalize()?,
         report.image_id.as_deref().context("missing pinned image")?,
         temp.path(),
+        plan.profile.library,
     );
     let groups = [names];
     let policy = if accept && task.contract.is_none() {

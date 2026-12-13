@@ -163,6 +163,10 @@ pub fn digest(bytes: &[u8]) -> String {
 
 impl Plan {
     pub fn load(file: &Path, repo: &Path) -> Result<(Self, String)> {
+        let parent = file
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or(Path::new("."));
         let bytes = std::fs::read(file)?;
         let mut fingerprint = Sha256::new();
         fingerprint.update(digest(&bytes));
@@ -180,7 +184,7 @@ impl Plan {
             if let Some(c) = &mut t.contract {
                 let rel = RelPath::new(&c.file)?;
                 c.text = String::from_utf8(worktrees::read_beneath(
-                    file.parent().unwrap(),
+                    parent,
                     &rel,
                     crate::proof_files::MAX_FILE,
                 )?)?;

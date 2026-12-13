@@ -46,7 +46,12 @@ impl Speculate {
         let root = temp.path();
         publish(&root.join("lean-toolchain"), TOOLCHAIN.as_bytes())?;
         let image = runtime::validate_image(&self.image, root).await?;
-        let spec = spec(self.packages.canonicalize()?, &image, root);
+        let spec = spec(
+            self.packages.canonicalize()?,
+            &image,
+            root,
+            plan.profile.library,
+        );
         let candidate = {
             let file = self.candidate;
             let parent = file
