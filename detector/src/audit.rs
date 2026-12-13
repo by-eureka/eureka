@@ -158,16 +158,9 @@ impl Package {
         Ok(Self { sources, targets })
     }
 
-    async fn check(
-        &self,
-        plan: &Plan,
-        spec: &SandboxSpec,
-        frozen: &Path,
-        policy: Policy<'_>,
-        groups: &[Vec<String>],
-    ) -> Result<(Observed, Value)> {
-        let build = tempfile::tempdir()?;
-        let root = build.path();
+    /// Reconstruct the portable Lake project from the same in-memory sources
+    /// used for verification. The build sandbox cannot add files to the export.
+    fn write_project(&self, plan: &Plan, root: &Path) -> Result<BTreeMap<String, String>> {
         let mut sources = BTreeMap::new();
         for (id, bytes) in &self.sources {
             let path = format!("Proofs/Accepted/{id}.lean");
@@ -187,6 +180,21 @@ impl Package {
             plan.profile.manifest().as_bytes(),
         )?;
         publish(&root.join("lean-toolchain"), TOOLCHAIN.as_bytes())?;
+        Ok(sources)
+    }
+
+    async fn check(
+        &self,
+        plan: &Plan,
+        spec: &SandboxSpec,
+        frozen: &Path,
+        policy: Policy<'_>,
+        groups: &[Vec<String>],
+    ) -> Result<(Observed, Value)> {
+        let build = tempfile::tempdir()?;
+        let root = build.path();
+        let sources = self.write_project(plan, root)?;
+        let ids: Vec<_> = self.sources.keys().cloned().collect();
         runtime::validate_packages(root, &spec.packages)?;
         checked(spec, root, "build", &["lake", "build", "+Proofs"]).await?;
 
@@ -402,6 +410,11 @@ impl Audit {
                 "planned_claims":planned_claims,"unfinished_tasks":unfinished,
                 "selected_claims":claims.len(),"faithful":claims.iter().filter(|v|v.as_str()=="faithful").count()})
         }).collect::<Vec<_>>());
+        let exported = package.write_project(&plan, &temp.path().join("project"))?;
+        ensure!(
+            json!(exported) == receipt["sources"],
+            "exported sources differ from audited inputs"
+        );
         checkpoint(&temp.path().join("audit.json"), &receipt)?;
         fs::create_dir(&self.output)?;
         fs::rename(temp.path(), &self.output)?;
