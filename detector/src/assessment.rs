@@ -7,6 +7,7 @@ use harness::campaign::{
     review::{Card, Decision, Verdict, fingerprint, source_fingerprint, validate_text},
     snapshot, statement_context,
 };
+use harness::storage::StagedDir;
 use serde::Serialize;
 use serde_json::{Value, json};
 use std::{
@@ -166,16 +167,10 @@ fn source_context(repo: &Path, plan: &Plan, task: &Task, name: Option<&str>) -> 
 impl Prepare {
     pub async fn run(self) -> Result<()> {
         let (blind, context) = self.target.extract(false).await?;
-        let parent = self
-            .output
-            .parent()
-            .filter(|p| !p.as_os_str().is_empty())
-            .unwrap_or(Path::new("."));
-        let temp = tempfile::tempdir_in(parent)?;
+        let temp = StagedDir::new(&self.output)?;
         checkpoint(&temp.path().join("blind.json"), &blind)?;
         checkpoint(&temp.path().join("source.json"), &context)?;
-        fs::create_dir(&self.output)?;
-        fs::rename(temp.path(), &self.output)?;
+        temp.publish()?;
         println!("blind statement {}", fingerprint(&blind)?);
         Ok(())
     }

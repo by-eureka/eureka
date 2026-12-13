@@ -42,7 +42,7 @@ impl Speculate {
             .filter(|id| **id != self.task)
             .cloned()
             .collect();
-        let temp = tempfile::tempdir()?;
+        let temp = private_tempdir()?;
         let root = temp.path();
         publish(&root.join("lean-toolchain"), TOOLCHAIN.as_bytes())?;
         let image = runtime::validate_image(&self.image, root).await?;
@@ -68,14 +68,8 @@ impl Speculate {
                 harness::proof_files::MAX_FILE,
             )?
         };
-        let parent = self
-            .output
-            .parent()
-            .filter(|p| !p.as_os_str().is_empty())
-            .unwrap_or(Path::new("."));
-        ensure!(!self.output.try_exists()?, "output already exists");
-        let result = tempfile::tempdir_in(parent)?;
-        let baseline_dir = tempfile::tempdir()?;
+        let result = StagedDir::new(&self.output)?;
+        let baseline_dir = private_tempdir()?;
         let baseline_table = package.open_rows(&plan, &selected.keys().cloned().collect());
         let (baseline, _) = package
             .check(
@@ -99,8 +93,7 @@ impl Speculate {
         evidence["candidate_sha256"] = json!(digest(&candidate));
         evidence["assumed_tasks"] = json!(open);
         checkpoint(&result.path().join("conditional.json"), &evidence)?;
-        fs::create_dir(&self.output)?;
-        fs::rename(result.path(), &self.output)?;
+        result.publish()?;
         println!(
             "conditional draft {} at {}",
             self.task,

@@ -68,7 +68,7 @@ impl Speculate {
             task.contract.is_some() && !task.imports.is_empty(),
             "conditional work requires a contract with named proof imports"
         );
-        let temp = tempfile::tempdir()?;
+        let temp = harness::storage::private_tempdir()?;
         let root = temp.path();
         fs::write(
             root.join("lean-toolchain"),

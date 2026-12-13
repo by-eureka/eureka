@@ -98,7 +98,7 @@ pub fn refutation_template(
     template: &Path,
     requested: Option<&str>,
 ) -> anyhow::Result<tempfile::TempDir> {
-    let scratch = tempfile::tempdir()?;
+    let scratch = crate::storage::private_tempdir()?;
     let root = scratch.path().join("project");
     let mut options = worktrees::Options::default();
     options.excluded_names.insert(".beam".into());

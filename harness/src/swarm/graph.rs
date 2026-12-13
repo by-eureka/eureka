@@ -2,6 +2,7 @@
 use super::{Plan, Record, Report, Task, checkpoint, digest, snapshot, statement_context};
 use anyhow::{Context, Result, ensure};
 use clap::Parser;
+use harness::storage::StagedDir;
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -254,12 +255,7 @@ impl Revise {
         let impact = json!({"from":from,"to":new_hash,"reused":chosen.keys().collect::<Vec<_>>(),"pending":pending});
         if !self.dry_run {
             let out = self.run.context("missing destination")?;
-            ensure!(!out.try_exists()?, "destination exists");
-            let root = tempfile::tempdir_in(
-                out.parent()
-                    .filter(|p| !p.as_os_str().is_empty())
-                    .unwrap_or(Path::new(".")),
-            )?;
+            let root = StagedDir::new(&out)?;
             for dir in ["carried", "attempts", "tasks"] {
                 fs::create_dir(root.path().join(dir))?;
             }
@@ -293,8 +289,7 @@ impl Revise {
             }
             checkpoint(&root.path().join("impact.json"), &impact)?;
             checkpoint(&root.path().join("report.json"), &report)?;
-            fs::create_dir(&out)?;
-            fs::rename(root.path(), out)?;
+            root.publish()?;
         }
         println!("{}", serde_json::to_string_pretty(&impact)?);
         Ok(())

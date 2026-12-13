@@ -9,12 +9,12 @@ use harness::campaign::{
     snapshot, statement_context,
 };
 use harness::responses::Usage;
+use harness::storage::StagedDir;
 use serde::Serialize;
 use serde_json::json;
 use std::{
     collections::BTreeMap,
     fs,
-    os::unix::fs::DirBuilderExt,
     path::{Path, PathBuf},
 };
 
@@ -386,13 +386,7 @@ impl Review {
         let report_path = self.run.join("report.json");
         ensure!(report_path.is_file(), "missing swarm report");
         let report = snapshot(&report_path, &plan, hash)?;
-        ensure!(!self.output.try_exists()?, "output already exists");
-        let parent = self
-            .output
-            .parent()
-            .filter(|p| !p.as_os_str().is_empty())
-            .unwrap_or(Path::new("."));
-        let scratch = tempfile::tempdir_in(parent)?;
+        let scratch = StagedDir::new(&self.output)?;
         let mut totals = Totals::default();
         let history = histories(&self.run, &report, &mut totals)?;
         let mut tasks = BTreeMap::new();
@@ -466,9 +460,7 @@ impl Review {
                 "totals":totals,"tasks":tasks,"module_replays":replays
             }),
         )?;
-        // Reserve the destination exclusively; publish only the completed tree.
-        fs::DirBuilder::new().mode(0o700).create(&self.output)?;
-        fs::rename(scratch.path(), &self.output)?;
+        scratch.publish()?;
         println!("review index {}", self.output.join("index.json").display());
         ensure!(
             accepted == replays.len(),

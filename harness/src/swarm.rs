@@ -21,7 +21,6 @@ use harness::workflow::Workflow;
 use std::{
     collections::BTreeSet,
     fs,
-    os::unix::fs::DirBuilderExt,
     path::PathBuf,
     time::{SystemTime, UNIX_EPOCH},
 };
@@ -147,10 +146,7 @@ async fn schedule(
         expected_plan.is_none_or(|expected| expected == hash),
         "locked statement or proof graph changed"
     );
-    fs::DirBuilder::new()
-        .mode(0o700)
-        .recursive(true)
-        .create(&args.run)?;
+    harness::storage::create_private_dir(&args.run)?;
     args.run = args.run.canonicalize()?;
     let lock = fs::OpenOptions::new()
         .create(true)

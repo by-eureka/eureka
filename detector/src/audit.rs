@@ -6,6 +6,7 @@ use harness::campaign::{
     plan::{Library, Plan, Task, digest},
     snapshot,
 };
+use harness::storage::{StagedDir, private_tempdir};
 use harness::{
     runtime,
     sandbox::{Sandbox, SandboxSpec},
@@ -191,7 +192,7 @@ impl Package {
         policy: Policy<'_>,
         groups: &[Vec<String>],
     ) -> Result<(Observed, Value)> {
-        let build = tempfile::tempdir()?;
+        let build = private_tempdir()?;
         let root = build.path();
         let sources = self.write_project(plan, root)?;
         let ids: Vec<_> = self.sources.keys().cloned().collect();
@@ -300,13 +301,7 @@ impl Audit {
         let report = snapshot(&self.run.join("report.json"), &plan, hash.clone())?;
         let selected = closure(&plan, &self.task)?;
         let package = Package::select(&selected, &self.run, &report)?;
-        ensure!(!self.output.try_exists()?, "output already exists");
-        let parent = self
-            .output
-            .parent()
-            .filter(|p| !p.as_os_str().is_empty())
-            .unwrap_or(Path::new("."));
-        let temp = tempfile::tempdir_in(parent)?;
+        let temp = StagedDir::new(&self.output)?;
         let spec = spec(
             self.packages.canonicalize()?,
             report.image_id.as_deref().context("missing image")?,
@@ -330,7 +325,7 @@ impl Audit {
             .collect();
         let baseline = Package::contracts(&selected);
         if !baseline.sources.is_empty() {
-            let temp_baseline = tempfile::tempdir()?;
+            let temp_baseline = private_tempdir()?;
             let table = baseline.open_rows(&plan, &baseline.targets.keys().cloned().collect());
             let (expected, _) = baseline
                 .check(
@@ -416,8 +411,7 @@ impl Audit {
             "exported sources differ from audited inputs"
         );
         checkpoint(&temp.path().join("audit.json"), &receipt)?;
-        fs::create_dir(&self.output)?;
-        fs::rename(temp.path(), &self.output)?;
+        temp.publish()?;
         println!(
             "{}; {} advertised claims; {}",
             receipt["kernel"].as_str().unwrap(),
@@ -649,7 +643,7 @@ pub(super) async fn proposal(
     let selected = closure(plan, std::slice::from_ref(&task.id))?;
     let package = Package::contracts(&selected);
     let open = package.open_rows(plan, &selected.keys().cloned().collect());
-    let temp = tempfile::tempdir()?;
+    let temp = private_tempdir()?;
     publish(&temp.path().join("lean-toolchain"), TOOLCHAIN.as_bytes())?;
     let image = runtime::validate_image(image, temp.path()).await?;
     let spec = spec(
@@ -685,7 +679,7 @@ pub(super) async fn readback(
         Package::select(&selected, run, report)?
     };
     package.targets.insert(task.id.clone(), names.clone());
-    let temp = tempfile::tempdir()?;
+    let temp = private_tempdir()?;
     let spec = spec(
         packages.canonicalize()?,
         report.image_id.as_deref().context("missing pinned image")?,

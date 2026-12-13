@@ -17,7 +17,6 @@ use serde::Serialize;
 use std::{
     collections::BTreeMap,
     fs,
-    os::unix::fs::DirBuilderExt,
     path::{Path, PathBuf},
     time::Duration,
 };
@@ -89,10 +88,7 @@ impl Batch {
     pub async fn run(mut self, stop: CancellationToken) -> Result<()> {
         ensure!(self.workers.jobs > 0, "--jobs must be positive");
         detector::executable()?;
-        fs::DirBuilder::new()
-            .mode(0o700)
-            .recursive(true)
-            .create(&self.run)?;
+        harness::storage::create_private_dir(&self.run)?;
         self.run = self.run.canonicalize()?;
         let lock = fs::OpenOptions::new()
             .create(true)
