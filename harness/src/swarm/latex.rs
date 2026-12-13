@@ -181,6 +181,58 @@ impl Bandit {
     }
 }
 
+// A model can give the line of a symbol but return its whole display,
+// or count an opening list tag as its first item. Only relocate such a
+// patch when the surrounding text identifies a unique nearby block.
+fn anchored(
+    lines: &[&str],
+    first: usize,
+    last: usize,
+    replacement: &[&str],
+) -> Option<(usize, usize)> {
+    let display = replacement.first() == Some(&r"\[") && first > 0 && lines[first - 1] == r"\[";
+    // The returned text can also contain the exact opening of an
+    // existing display that the proposed range starts one line inside.
+    if display
+        && lines[first..last].contains(&r"\]")
+        && last - first < 12
+        && lines[first].len() >= 5
+        && replacement.get(1) == Some(&lines[first])
+        && replacement.contains(&r"\]")
+    {
+        return Some((first - 1, last));
+    }
+    let list = lines[first] == r"\begin{enumerate}"
+        && replacement
+            .first()
+            .is_some_and(|s| s.starts_with(r"\item "));
+    if !display && !list {
+        return Some((first, last));
+    }
+    let width = replacement.len();
+    if !(5..=12).contains(&width) || (display && replacement.last() != Some(&r"\]")) {
+        return None;
+    }
+    let mut matches = (first.saturating_sub(1)..=first + 1).filter(|&start| {
+        let Some(old) = lines.get(start..start + width) else {
+            return false;
+        };
+        if (display && (old[0] != r"\[" || old[width - 1] != r"\]"))
+            || (list && !old[0].starts_with(r"\item "))
+        {
+            return false;
+        }
+        let same = old.iter().zip(replacement).filter(|(a, b)| a == b).count();
+        same * 5 >= width * 4
+            && old
+                .iter()
+                .zip(replacement)
+                .any(|(a, b)| a == b && a.len() >= 5)
+    });
+    let start = matches.next()?;
+    matches.next().is_none().then_some((start, start + width))
+}
+
 // Apply all edits against the same snapshot. Invalid, overlapping or large
 // patches fail closed. Every revised document goes through fresh review.
 fn edited(original: &str, patch: &str) -> Option<String> {
@@ -200,7 +252,7 @@ fn edited(original: &str, patch: &str) -> Option<String> {
         if count > 3 || first < cursor || first >= last || last > lines.len() || last - first > 12 {
             return None;
         }
-        edited.extend_from_slice(&lines[cursor..first]);
+        let mut replacement = Vec::new();
         let mut bytes = 0;
         loop {
             let line = chunks.next()?;
@@ -211,8 +263,14 @@ fn edited(original: &str, patch: &str) -> Option<String> {
             if bytes > 1800 {
                 return None;
             }
-            edited.push(line);
+            replacement.push(line);
         }
+        let (first, last) = anchored(&lines, first, last, &replacement)?;
+        if first < cursor {
+            return None;
+        }
+        edited.extend_from_slice(&lines[cursor..first]);
+        edited.extend(replacement);
         cursor = last;
     }
     edited.extend_from_slice(&lines[cursor..]);
@@ -480,7 +538,7 @@ Check the order and sign of every alternating expression. Check dimensions, unit
                 })
                 .sum::<f64>();
             bandit.record(action, reward);
-            history.push(json!({"id":id,"round":round,"votes":votes,"passed":passed,"sha256":draft.sha256,"action":action,"reward":reward,"bytes":draft.text.len()}));
+            history.push(json!({"id":id,"round":round,"votes":votes,"passed":passed,"sha256":draft.sha256,"action":action,"reward":reward,"bytes":draft.text.len(),"unchanged":self.previous.as_ref().is_some_and(|prev| prev.trim() == draft.text)}));
             checkpoint(&self.dir.join(format!("lane-{lane}.json")), &history)?;
             self.publish(false)?;
             if let Some((r, v)) = reviews
@@ -552,7 +610,7 @@ Check the order and sign of every alternating expression. Check dimensions, unit
             .iter()
             .flatten()
             .filter(|r| r["passed"] == true)
-            .min_by_key(|r| r["round"].as_u64());
+            .min_by_key(|r| (r["round"].as_u64(), r["unchanged"] == true));
         let mut text = BLANK.to_string();
         if let Some(item) = accepted {
             let work = self.read(item["id"].as_str().context("bad candidate id")?)?;

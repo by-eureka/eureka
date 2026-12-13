@@ -89,6 +89,20 @@ class FirstProof(unittest.TestCase):
         self.assertEqual(list(package.candidates(self.folder, self.source)),
                          [("r0-draft-0", "same document")])
 
+    def test_revision_before_unchanged_copy_only_in_its_own_round(self):
+        self.candidate("first proof")
+        report_path = self.folder / "report.json"
+        data = json.loads(report_path.read_text())
+        original = data["lanes"][0][0]
+        original["unchanged"] = True
+        for name, text in [("r0-draft-1", "revised"), ("r1-draft-1", "later")]:
+            checksum = hashlib.sha256(text.encode()).hexdigest()
+            data["lanes"][1].append(dict(original, id=name, sha256=checksum, unchanged=False))
+            (self.folder / (name + ".json")).write_text(json.dumps({"text": text, "incomplete": None}))
+        report_path.write_text(json.dumps(data))
+        self.assertEqual([text for _, text in package.candidates(self.folder, self.source)],
+                         ["revised", "first proof", "later"])
+
     def test_final_review_preserves_blanks_and_checks_digests(self):
         skipped = self.root / "skipped.tex"
         skipped.write_text("Other problem")

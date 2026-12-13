@@ -279,3 +279,21 @@ async fn local_repair_requires_two_reviews_of_the_new_text() -> Result<()> {
     assert_eq!(model.finish().await.len(), 9);
     Ok(())
 }
+
+#[test]
+fn recover_an_off_by_one_display_or_list_only_with_context() {
+    let old = "Line\n\\[\npoint\n=\n+f(x)\n\\]\nAfter";
+    let patch = "@@ 3 3\n\\[\npoint\n=\n-f(x)\n\\]\n@@ END";
+    assert_eq!(edited(old, patch).unwrap(), old.replace("+f", "-f"));
+    assert!(edited(old, &patch.replace("point", "ghost")).is_none());
+    let patch = "@@ 3 7\n\\[\npoint\n=\n-f(x)\n\\]\nCorrected\n@@ END";
+    assert_eq!(
+        edited(old, patch).unwrap(),
+        old.replace("+f", "-f").replace("After", "Corrected")
+    );
+    assert!(edited(old, &format!("@@ 1 2\nstart\n@@ END\n{patch}")).is_none());
+    let old = "\\begin{enumerate}\n\\item a\n\\item b\n\\[\npoint\n\\]\n\\end{enumerate}";
+    let patch = "@@ 1 5\n\\item A\n\\item b\n\\[\npoint\n\\]\n@@ END";
+    assert_eq!(edited(old, patch).unwrap(), old.replace("item a", "item A"));
+    assert!(edited(old, &patch.replace("point", "wrong")).is_none());
+}

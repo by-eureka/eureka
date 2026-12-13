@@ -64,7 +64,8 @@ def candidates(directory, source):
     # Identical KEEP decisions should not buy another attempt at passing
     # an audit. The first eligible copy owns the verdict for that digest.
     seen = set()
-    for item in sorted(eligible, key=lambda d: int(d["id"].split("-", 1)[0][1:])):
+    for item in sorted(eligible, key=lambda d: (
+            int(d["id"].split("-", 1)[0][1:]), d.get("unchanged", False))):
         if not re.fullmatch(r"r\d+-draft-\d+", item["id"]):
             raise ValueError("Invalid candidate identifier")
         work = json.loads((directory / (item["id"] + ".json")).read_text())
