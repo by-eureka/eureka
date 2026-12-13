@@ -11,7 +11,7 @@ counts, indices, distinctness, zero denominators or a small arithmetic identity.
 Isolate that step, not its purported consequence. State the variables and
 their domains, all hypotheses and the precise conclusion in two lines.
 Look INSIDE a proof for a single small numerical inference. Skip statements
-of lemmas. Do not include any advanced concepts like matrices, functions, or
+of lemmas, definitions, algorithm assignments and division formulas. Do not include any advanced concepts like matrices, functions, or
 determinants. Only the elementary integer or real premise and inference that
 justify a step belong here. Never wrap the claim in its original context.
 For a counting claim isolate the asserted relation among the indices alone.
@@ -22,7 +22,10 @@ Do not reason about its truth. Even if the claim seems obviously true your job
 is to encode a search for a violation. Declare the variables, assert their
 domains and hypotheses, then assert the logical NEGATION of the conclusion.
 Use only declare-const with simple names and Int or Real or Bool, and assert.
-No quantifiers, no check-sat, no explanations or Markdown.
+Use separate assertions for constraints, then a single final assertion negating
+the conclusion. Every variable in it must appear in a prior constraint.
+No division, remainder, quantifiers, check-sat, explanations or Markdown.
+Skip assignments and definitions. Never leave a defined output as a free variable.
 Example for the claim that all integers x in [0,5] are nonnegative:
 (declare-const x Int)
 (assert (and (<= 0 x) (<= x 5)))
@@ -71,12 +74,33 @@ def scalar_claim(claim):
     return bool(re.search(r"integer|indices|real number|\\in\s*\\?\{|\d\s*[<>=]|[<>=]\s*\d", claim, re.I))
 
 
+def eligible_query(formula):
+    """Require explicit premises for the symbols in the proposed violation.
+
+    SMT division is total even at zero. A model assigning an arbitrary
+    quotient there need not contradict the paper. Similarly, negating an
+    assignment without a premise constraining the output is uninformative.
+    This is a filter, not a proof of translation fidelity.
+    """
+    terms = "\n".join(line.split(";", 1)[0] for line in formula.splitlines())
+    if re.search(r"\(\s*(?:/|div\b|mod\b)", terms):
+        return False
+    prefix, *clauses = re.split(r"\(\s*assert\b", terms)
+    if len(clauses) < 2:
+        return False
+    names = set(re.findall(r"\(declare-const\s+([A-Za-z_][A-Za-z_0-9]*)\s", prefix))
+    conclusion = names.intersection(re.findall(r"\w+", clauses[-1]))
+    premises = set(re.findall(r"\w+", " ".join(clauses[:-1])))
+    return bool(conclusion) and conclusion <= premises
+
+
 def probe(document, model, executable):
     claim, analysis = response(EXTRACT + "\n<article>" + document + "</article>", model, "none", 512)
     data = {"claim": claim, "extraction": analysis, "witness": ""}
     if analysis["status"] == "completed" and scalar_claim(claim):
         formula, meta = response(REQUEST + "\n<claim>" + claim + "</claim>", model, "none", 2048)
-        if meta["status"] == "completed":
+        data["eligible"] = meta["status"] == "completed" and eligible_query(formula)
+        if data["eligible"]:
             data["witness"] = solve(executable, formula)
         data.update(formula=formula, translation=meta)
     return data

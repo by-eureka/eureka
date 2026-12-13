@@ -195,6 +195,15 @@ class FirstProof(unittest.TestCase):
         with patch.object(witness, "response", return_value=("SKIP", {"status": "completed"})):
             self.assertEqual(witness.probe("claim", "test", None)["witness"], "")
 
+    def test_exclude_undefined_quotients_and_unconstrained_outputs(self):
+        bounds = "(declare-const n Int) (declare-const y Int) (assert (>= n 0)) "
+        self.assertFalse(witness.eligible_query(bounds + "(assert (not (= y n)))"))
+        self.assertFalse(witness.eligible_query(bounds + "; y\\n(assert (not (= y n)))"))
+        both = bounds + "(assert (> y 0)) "
+        for op in ("/", "div", "mod"):
+            self.assertFalse(witness.eligible_query(both + f"(assert (= ({op} y n) 0))"))
+        self.assertTrue(witness.eligible_query(both + "(assert (not (> (+ n y) 0)))"))
+
     @unittest.skipUnless(shutil.which("z3") and shutil.which("bwrap"), "needs Z3 and bwrap")
     def test_three_values_can_be_distinct(self):
         formula = "\n".join(f"(declare-const {v} Int)\n(assert (and (<= 1 {v}) (<= {v} 3)))"
