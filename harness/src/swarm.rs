@@ -4,7 +4,6 @@ mod detector;
 mod findings;
 mod graph;
 mod inventory;
-mod latex;
 
 use super::{Cli, Completion, WorkerOptions, run_worker};
 use anyhow::{Context, Result, bail, ensure};
@@ -31,7 +30,6 @@ use tokio_util::sync::CancellationToken;
 pub fn command() -> clap::Command {
     let command = Swarm::command()
         .name("swarm")
-        .subcommand(latex::Batch::command().name("latex"))
         .subcommand(conditional::Speculate::command().name("speculate"))
         .subcommand(inventory::Inventory::command().name("plan"))
         .subcommand(graph::Graph::command().name("graph"))
@@ -42,10 +40,6 @@ pub fn command() -> clap::Command {
 }
 
 pub async fn dispatch(args: &clap::ArgMatches, stop: CancellationToken) -> Result<()> {
-    if let Some(m) = args.subcommand_matches("latex") {
-        let _signals = super::listen_for_shutdown(stop.clone())?;
-        return latex::Batch::from_arg_matches(m)?.run(stop).await;
-    }
     if let Some(m) = args.subcommand_matches("speculate") {
         let _signals = super::listen_for_shutdown(stop.clone())?;
         return conditional::Speculate::from_arg_matches(m)?.run(stop).await;

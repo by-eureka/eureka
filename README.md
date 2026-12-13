@@ -47,18 +47,6 @@ Each worker gets source lines from the pinned commit and its own Lean workspace.
 
 The same scheduler can start from an informal mathematical note. The endomap example shows a worker reusing a checked lemma and a reviewer comparing the resulting statement to the original passage. The larger PETSc campaign includes solver models, captured coefficients and executable checks. [Mathematics example](examples/math-swarm/README.md) · [PETSc numerical campaign](examples/petsc-numerics/README.md)
 
-## Try a research problem in LaTeX
-
-With the harness built and `DEEPSEEK_API_KEY` set, try the [First Proof example](docs/firstproof.md).
-
-~~~bash
-python3 tools/firstproof/corpus.py runs/public
-source scripts/env.sh
-"$HARNESS" swarm latex --input runs/public/bench/b1-10.tex --run runs/tensor --rounds 2
-~~~
-
-Read `runs/tensor/b1-10/report.json` for each author's reviews and the selected draft or abstention. The [batch runner](docs/firstproof.md#run-a-batch) adds a separate audit and compiles the documents before export. These are informal arguments that still need mathematical review.
-
 ## Find a guide
 
 | I want to… | Start here |
