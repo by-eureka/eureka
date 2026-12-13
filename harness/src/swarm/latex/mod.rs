@@ -100,6 +100,14 @@ impl Batch {
             .open(self.run.join("batch.lock"))?;
         lock.try_lock().context("batch already running")?;
 
+        // This index describes only the current invocation. A failed input
+        // check on resume must not leave a previous success on display.
+        // The immutable releases and per-task checkpoints remain available.
+        checkpoint(
+            &self.run.join("results.json"),
+            &BTreeMap::<String, Outcome>::new(),
+        )?;
+
         let start = self.run.join("started.json");
         if !start.try_exists()? {
             checkpoint(&start, &now())?;

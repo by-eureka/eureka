@@ -12,6 +12,7 @@ use tokio_util::sync::CancellationToken;
 
 const TRANSLATE: &str = "Translate the entire LaTeX question into one Lean statement. \
     Preserve the dependencies of choices, cardinalities, uniqueness and all boundary cases. \
+    Distinguish at least one witness, exactly one, and a shared witness for all inputs. \
     A yes/no answer can assert the proposition or its full negation. For classification conjecture \
     an explicit answer and state both directions. Define the objects in ordinary Lean and Mathlib. \
     Use no new axioms or metaprograms. Check the definitions with Beam as you go. Leave just the \

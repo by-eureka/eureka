@@ -213,5 +213,7 @@ async fn review_precedes_proof_and_the_release_survives_only_an_unchanged_replay
     let out = run(repo, &work, &url).await?;
     assert!(!out.status.success());
     assert!(String::from_utf8(out.stderr)?.contains("changed, start a new run"));
+    assert!(result(&work)?.is_null());
+    assert!(exported.join("Proofs/Accepted/question.lean").is_file());
     Ok(())
 }
