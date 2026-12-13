@@ -63,9 +63,14 @@ def candidates(directory, source):
                 if d["passed"] and d["votes"] == ["ACCEPT", "ACCEPT"]]
     # Identical KEEP decisions should not buy another attempt at passing
     # an audit. The first eligible copy owns the verdict for that digest.
+    # If two referees support a correction, an unchanged copy of the
+    # disputed draft is no longer a safe fallback, even if that copy has
+    # its own pair of acceptances. Older reports do not tag revisions.
+    revised = any(d.get("unchanged") is False for d in eligible)
     seen = set()
-    for item in sorted(eligible, key=lambda d: (
-            int(d["id"].split("-", 1)[0][1:]), d.get("unchanged", False))):
+    for item in sorted(eligible, key=lambda d: int(d["id"].split("-", 1)[0][1:])):
+        if revised and item.get("unchanged"):
+            continue
         if not re.fullmatch(r"r\d+-draft-\d+", item["id"]):
             raise ValueError("Invalid candidate identifier")
         work = json.loads((directory / (item["id"] + ".json")).read_text())

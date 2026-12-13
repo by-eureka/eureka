@@ -89,7 +89,7 @@ class FirstProof(unittest.TestCase):
         self.assertEqual(list(package.candidates(self.folder, self.source)),
                          [("r0-draft-0", "same document")])
 
-    def test_revision_before_unchanged_copy_only_in_its_own_round(self):
+    def test_no_unchanged_fallback_after_supported_revision(self):
         self.candidate("first proof")
         report_path = self.folder / "report.json"
         data = json.loads(report_path.read_text())
@@ -101,7 +101,7 @@ class FirstProof(unittest.TestCase):
             (self.folder / (name + ".json")).write_text(json.dumps({"text": text, "incomplete": None}))
         report_path.write_text(json.dumps(data))
         self.assertEqual([text for _, text in package.candidates(self.folder, self.source)],
-                         ["revised", "first proof", "later"])
+                         ["revised", "later"])
 
     def test_final_review_preserves_blanks_and_checks_digests(self):
         skipped = self.root / "skipped.tex"
@@ -177,6 +177,19 @@ class FirstProof(unittest.TestCase):
                 ("completed", "Checked.\nSURVIVED", True)]:
             with patch.object(audit, "response", return_value=(finding, {"status": status})):
                 self.assertEqual(audit.challenge(self.source, proof, "test")["survived"], passed)
+
+    def test_deep_checks_both_have_a_veto(self):
+        for dependency, survived in [(True, True), (True, False), (False, True), (False, False)]:
+            with patch.object(audit, "audit", return_value={"supported": dependency}) as check, \
+                    patch.object(audit, "challenge", return_value={"survived": survived}) as attack:
+                result = audit.assess(self.source, "paper", "test", False, True)
+                check.assert_called_once_with(self.source, "paper", "test", False, deep=True)
+                attack.assert_called_once()
+                self.assertEqual(result["supported"], dependency and survived)
+        with patch.object(audit, "audit", return_value={"supported": False}), \
+                patch.object(audit, "challenge") as attack:
+            self.assertFalse(audit.assess(self.source, "paper", "test", False, False)["supported"])
+            attack.assert_not_called()
 
     def test_report_counts_derived_responses_once(self):
         record = {"usage": {"input_tokens": 23, "output_tokens": 9}, "request": "hash",

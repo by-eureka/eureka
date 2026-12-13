@@ -34,7 +34,9 @@ Try to refute the earliest nontrivial lemma. Explicitly enumerate small examples
 before accepting a counting, dimension, independence or pigeonhole argument.
 Test whether distinct indices are possible, whether a chosen basis works and
 whether a symbol denotes a row or an entire matrix. For algorithms run the
-first step by hand on zero and singular inputs. Distinguish a supplied premise
+first step by hand on zero and singular inputs. Check complexity on unbalanced
+dimensions with all but one size fixed. Test the sign of any alternating map
+on an ordered basis and after permutation. Distinguish a supplied premise
 from a required conclusion. Check directions of implications and inclusions.
 Look for an actual counterexample, not just an alternative proof. If a claim is
 false, give the specific witness. Avoid demands beyond the question. Return a
@@ -65,17 +67,34 @@ def references(document):
     return evidence
 
 
-def audit(source, document, model, search):
+def audit(source, document, model, search, deep=False):
     evidence = references(document) if search else {}
     prompt = (POLICY + "\n<problem>" + source.read_text() + "</problem>\n<proof>"
               + document + "</proof>\n<search_excerpts>" + json.dumps(evidence)
               + "</search_excerpts>")
-    finding, meta = response(prompt, model, "none", 8192)
+    effort, budget = ("low", 49152) if deep else ("none", 8192)
+    finding, meta = response(prompt, model, effort, budget)
     return {"sha256": hashlib.sha256(document.encode()).hexdigest(),
             "problem_sha256": hashlib.sha256(source.read_bytes()).hexdigest(),
             "supported": (meta["status"] == "completed"
                           and finding.strip().endswith("\nSUPPORTED")),
-            "finding": finding, "urls": list(evidence), "search": search, **meta}
+            "finding": finding, "effort": effort, "urls": list(evidence), "search": search, **meta}
+
+
+def assess(source, document, model, search, deep):
+    if deep:
+        # Both independent checks can reason in parallel within the
+        # reserved time. Neither one can overrule the other's objection.
+        with concurrent.futures.ThreadPoolExecutor(1) as pool:
+            attack = pool.submit(challenge, source, document, model)
+            result = audit(source, document, model, search, deep=True)
+            result["challenge"] = attack.result()
+    else:
+        result = audit(source, document, model, search)
+        if result["supported"]:
+            result["challenge"] = challenge(source, document, model)
+    result["supported"] = result["supported"] and result["challenge"]["survived"]
+    return result
 
 
 def main():
@@ -83,6 +102,8 @@ def main():
     cli.add_argument("inputs", type=Path)
     cli.add_argument("run", type=Path)
     cli.add_argument("--search", action="store_true")
+    cli.add_argument("--deep", action="store_true",
+                     help="Run both independent checks with reasoning in parallel")
     cli.add_argument("--model", default="deepseek-v4-pro")
     cli.add_argument("--z3", type=Path, help="Absolute path to a trusted Z3 executable")
     cli.add_argument("--probe-only", action="store_true", help="Add bounded checks to an existing audit")
@@ -109,10 +130,7 @@ def main():
                     or (result["supported"] and "challenge" not in result)):
                 raise ValueError("Start with a current audit")
         else:
-            result = audit(source, text, args.model, args.search)
-            if result["supported"]:
-                result["challenge"] = challenge(source, text, args.model)
-                result["supported"] = result["challenge"]["survived"]
+            result = assess(source, text, args.model, args.search, args.deep)
         if args.z3 and result["supported"]:
             # A witness is grounds for abstaining. Failure to find one provides
             # no evidence of correctness. Keep the claim and encoding for review.
@@ -126,7 +144,7 @@ def main():
         path.write_text(json.dumps(result, indent=2) + "\n")
         print(source.name, path.name, result["supported"], flush=True)
 
-    with concurrent.futures.ThreadPoolExecutor(6) as pool:
+    with concurrent.futures.ThreadPoolExecutor(3 if args.deep else 6) as pool:
         list(pool.map(process, tasks))
 
 

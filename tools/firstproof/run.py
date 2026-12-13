@@ -106,9 +106,10 @@ def main():
             args.harness.resolve(), "swarm", "latex", "--input", inputs, "--run", target,
             "--model", args.model, "--jobs", str(args.jobs), "--lanes", str(args.lanes),
             "--rounds", str(rounds), *extra], reserve + 2700)
+        reasoning = ["--deep"] if "--polish" in extra else []
         audited = stage("dependency checks", [
             sys.executable, HERE / "audit.py", inputs, target, "--model", args.model,
-            *web, *solver], reserve + 900)
+            *web, *solver, *reasoning], reserve + 900)
         return solved and audited
 
     def export(target, destination, reserve):
