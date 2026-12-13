@@ -104,19 +104,16 @@ fn dedent(text: &str) -> String {
     let indent = text
         .lines()
         .filter(|l| !l.trim().is_empty())
-        .map(|l| l.len() - l.trim_start().len())
+        .map(|line| line.chars().take_while(|c| c.is_whitespace()).count())
         .min()
         .unwrap_or(0);
     if indent == 0 {
         return text.to_owned();
     }
     text.lines()
-        .map(|l| {
-            if l.len() >= indent {
-                &l[indent..]
-            } else {
-                l.trim_start()
-            }
+        .map(|line| match line.char_indices().nth(indent) {
+            Some((start, _)) => &line[start..],
+            None => "",
         })
         .collect::<Vec<_>>()
         .join("\n")
@@ -188,6 +185,15 @@ mod tests {
             tactic_block("by_cases hg : g = 1\n· have hx : 1 = 1 := rfl\n  omega\n· simp"),
             "(by_cases hg : g = 1\n · have hx : 1 = 1 := rfl\n   omega\n · simp)"
         );
+    }
+
+    #[test]
+    fn pasted_commands_and_tactics_keep_their_relative_indentation() {
+        let command = "  example : True := by\n\n\u{2003}   trivial";
+        assert_eq!(tactic_block(command), "example : True := by\n\n  trivial");
+        assert_eq!(tactic_block(" (trivial)"), "(trivial)");
+        assert_eq!(tactic_block(" \n  "), " \n  ");
+        assert_eq!(tactic_block(" skip\n\u{2003}omega"), "(skip\n omega)");
     }
 
     #[test]

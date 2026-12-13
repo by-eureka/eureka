@@ -53,7 +53,7 @@ fn assert_sources(root: &Path) {
     );
 }
 
-async fn check_rounds(replies: &'static [Reply], messages: &[&str]) {
+async fn check_rounds(replies: &'static [Reply], messages: &[&str], blocked_report: bool) {
     let temp = tempfile::tempdir().unwrap();
     let source = temp.path().join("template");
     let store = temp.path().join("store");
@@ -77,6 +77,10 @@ async fn check_rounds(replies: &'static [Reply], messages: &[&str]) {
     fs::write(attempt.root().join("Helper.lean"), HELPER).unwrap();
     let frozen = attempt.freeze().unwrap();
     let candidate = proof_files::save(&frozen, temp.path()).unwrap();
+    let pending = temp.path().join("verification.tmp");
+    if blocked_report {
+        fs::write(&pending, "existing report writer").unwrap();
+    }
     let result = verify_candidate(frozen, temp.path()).await;
     let roots = verifier.roots.lock().unwrap();
     assert_eq!(roots.len(), replies.len());
@@ -84,6 +88,22 @@ async fn check_rounds(replies: &'static [Reply], messages: &[&str]) {
         assert_ne!(roots[0], roots[1]);
     }
     assert!(roots.iter().all(|p| !p.exists()));
+    assert_sources(&candidate);
+    assert!(task.winner().unwrap().is_none());
+    if blocked_report {
+        let error = result
+            .err()
+            .expect("unrecorded verification cannot succeed");
+        assert!(matches!(error, Error::VerifierFailed(_)));
+        let detail = error.to_string();
+        assert!(detail.contains("verification.txt"), "{detail}");
+        assert!(detail.contains(messages[0]), "{detail}");
+        assert_eq!(
+            fs::read_to_string(pending).unwrap(),
+            "existing report writer"
+        );
+        return;
+    }
     let report = fs::read_to_string(temp.path().join("verification.txt")).unwrap();
     let rounds: Vec<_> = report.split("Verification ").skip(1).collect();
     assert_eq!(rounds.len(), messages.len(), "{report}");
@@ -93,8 +113,6 @@ async fn check_rounds(replies: &'static [Reply], messages: &[&str]) {
             "{report}"
         );
     }
-    assert_sources(&candidate);
-    assert!(task.winner().unwrap().is_none());
     match replies.last().unwrap() {
         Reply::Accepted => {
             let verified = result.unwrap();
@@ -113,6 +131,7 @@ async fn transient_service_failure_rechecks_the_frozen_project() {
     check_rounds(
         &[Reply::Unavailable, Reply::Accepted],
         &["service unavailable", "both files checked"],
+        false,
     )
     .await;
 }
@@ -122,16 +141,18 @@ async fn interrupted_verifier_records_the_failure_then_checks_the_same_project()
     check_rounds(
         &[Reply::Panicked, Reply::Accepted],
         &["verifier task interrupted", "both files checked"],
+        false,
     )
     .await;
 }
 
 #[tokio::test]
 async fn a_rejection_stops_immediately_or_after_the_service_recovers() {
-    check_rounds(&[Reply::Rejected], &["unfinished declaration"]).await;
+    check_rounds(&[Reply::Rejected], &["unfinished declaration"], false).await;
     check_rounds(
         &[Reply::Unavailable, Reply::Rejected],
         &["service unavailable", "unfinished declaration"],
+        false,
     )
     .await;
 }
@@ -141,11 +162,19 @@ async fn persistent_failures_stop_after_two_recorded_rounds() {
     check_rounds(
         &[Reply::Unavailable, Reply::Unavailable],
         &["service unavailable", "service unavailable"],
+        false,
     )
     .await;
     check_rounds(
         &[Reply::Unavailable, Reply::Panicked],
         &["service unavailable", "verifier task interrupted"],
+        false,
     )
     .await;
+}
+
+#[tokio::test]
+async fn a_failed_report_write_preserves_the_verifier_diagnostic_and_stops() {
+    check_rounds(&[Reply::Unavailable], &["service unavailable"], true).await;
+    check_rounds(&[Reply::Accepted], &["both files checked"], true).await;
 }

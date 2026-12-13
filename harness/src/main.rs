@@ -1,8 +1,8 @@
 //! CLI entry point. Run it from the repository root: the `--beam-skill`
 //! default is a relative path.
 //!
-//! Exits 0 when a proof is verified and published, 2 when every lead stopped
-//! without one, and 1 on any other error.
+//! Exits 0 for a verified proof or a finished report, 2 when no lead
+//! completes the workflow, and 1 on a usage or runtime error.
 
 use anyhow::{Context, Result};
 use clap::{CommandFactory, FromArgMatches, Parser};
@@ -14,16 +14,17 @@ use harness::sandbox::SandboxSpec;
 use harness::search::Harness;
 use harness::workflow::{Guides, Workflow};
 use harness::{prompt, proof_files, trace, verify};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
 use std::sync::Arc;
 use std::sync::atomic::AtomicU64;
 use std::time::Duration;
 use tokio_util::sync::CancellationToken;
-use worktrees::{Options, Pool};
+use worktrees::{Options, Pool, Published, Task};
 
 /// Prove the theorems of a Lean project template with parallel LLM agents.
 ///
-/// Every attempt runs in its own Docker sandbox with its own Beam runtime.
+/// Each attempt runs Beam in a separate Docker sandbox or TACC pod.
 #[derive(Parser, Debug, Clone)]
 #[command(version)]
 struct Cli {
@@ -67,9 +68,16 @@ struct Cli {
     #[arg(long, default_value_t = true, action = clap::ArgAction::Set,
           num_args = 0..=1, default_missing_value = "true", require_equals = true)]
     capture_requests: bool,
-    /// Extra stdio MCP server JSON config (name, command, args); runs in each sandbox.
+    /// Extra stdio MCP server JSON config (name, command, args).
+    /// Runs in the attempt sandbox unless --tools-image selects the controller.
     #[arg(long)]
     mcp: Vec<PathBuf>,
+    /// Run extra MCP servers on the controller for network-isolated TACC pods.
+    #[arg(long, requires_all = ["tapis_backend", "tools_network", "mcp"])]
+    tools_image: Option<String>,
+    /// Internal Docker network connecting the tools image to retrieval.
+    #[arg(long, requires = "tools_image")]
+    tools_network: Option<String>,
     /// Seed each lead with a saved target file or multi-file candidate directory, keeping the trusted template unchanged.
     #[arg(long)]
     seed: Option<PathBuf>,
@@ -140,6 +148,27 @@ struct WorkerOptions {
     beam_skill: PathBuf,
 }
 
+impl Cli {
+    fn validate(&self) -> Result<()> {
+        anyhow::ensure!(
+            !self.verify_shorter_at_limit || self.workflow == Workflow::Golf,
+            "--verify-shorter-at-limit requires --workflow golf"
+        );
+        anyhow::ensure!(
+            self.refute.is_none() || self.workflow == Workflow::Disprove,
+            "--refute requires --workflow disprove"
+        );
+        if self.verify_only.is_none() {
+            anyhow::ensure!(self.agents > 0, "--agents must be positive");
+            anyhow::ensure!(
+                self.tapis_backend.is_none() || self.network == "none",
+                "custom Docker networks are local to the Docker backend"
+            );
+        }
+        Ok(())
+    }
+}
+
 impl WorkerOptions {
     fn model_client(&self) -> Result<Client> {
         let api_key = if self.no_bearer_auth {
@@ -171,26 +200,54 @@ impl WorkerOptions {
 }
 
 #[tokio::main]
-async fn main() -> Result<()> {
-    let matches = Cli::command()
+async fn main() -> Result<ExitCode> {
+    dispatch(command().try_get_matches()).await
+}
+
+fn command() -> clap::Command {
+    Cli::command()
         .subcommand(swarm::command())
         .subcommand_negates_reqs(true)
         .args_conflicts_with_subcommands(true)
-        .get_matches();
-    let stop = CancellationToken::new();
-    if let Some(args) = matches.subcommand_matches("swarm") {
-        return swarm::dispatch(args, stop).await;
+}
+
+async fn dispatch(arguments: Result<clap::ArgMatches, clap::Error>) -> Result<ExitCode> {
+    match arguments {
+        Ok(matches) => {
+            if let Some(args) = matches.subcommand_matches("swarm") {
+                swarm::dispatch(args, CancellationToken::new()).await?;
+                return Ok(ExitCode::SUCCESS);
+            }
+            run(Cli::from_arg_matches(&matches)?).await
+        }
+        Err(error) => {
+            // The editor reserves 2 for a run that started but had no completed lead.
+            let status = if error.use_stderr() {
+                ExitCode::FAILURE
+            } else {
+                ExitCode::SUCCESS
+            };
+            error.print()?;
+            Ok(status)
+        }
     }
-    let cli = Cli::from_arg_matches(&matches)?;
-    let _signals = cli
+}
+
+async fn run(cli: Cli) -> Result<ExitCode> {
+    let stop = CancellationToken::new();
+    let signals = cli
         .verify_only
         .is_none()
         .then(|| listen_for_shutdown(stop.clone()))
         .transpose()?;
-    if matches!(run_worker(cli, None, stop).await?, Completion::Incomplete) {
-        std::process::exit(2);
+    let result = run_worker(cli, None, stop).await;
+    if let Some(signals) = signals {
+        signals.abort();
     }
-    Ok(())
+    Ok(match result? {
+        Completion::Incomplete => ExitCode::from(2),
+        Completion::Verified(_) | Completion::Reported(_) => ExitCode::SUCCESS,
+    })
 }
 
 enum Completion {
@@ -204,17 +261,11 @@ async fn run_worker(
     swarm_tools: Option<Vec<Arc<dyn harness::tools::Tool>>>,
     stop: CancellationToken,
 ) -> Result<Completion> {
-    anyhow::ensure!(
-        !cli.verify_shorter_at_limit || cli.workflow == Workflow::Golf,
-        "--verify-shorter-at-limit requires --workflow golf"
-    );
-    // Catch bad paths, unsupported Lean versions and invalid verification configuration
-    // before spending anything on the model.
-    let template = std::fs::canonicalize(&cli.template)?;
-    anyhow::ensure!(
-        cli.refute.is_none() || cli.workflow == Workflow::Disprove,
-        "--refute requires --workflow disprove"
-    );
+    cli.validate()?;
+    let template = cli
+        .template
+        .canonicalize()
+        .with_context(|| format!("open template {}", cli.template.display()))?;
     let refutation = if cli.workflow == Workflow::Disprove {
         Some(verify::refutation_template(
             &template,
@@ -226,7 +277,10 @@ async fn run_worker(
     let template = refutation
         .as_ref()
         .map_or(template, |dir| dir.path().join("project"));
-    let packages = std::fs::canonicalize(&cli.runtime.packages)?;
+    let packages =
+        cli.runtime.packages.canonicalize().with_context(|| {
+            format!("open prepared packages {}", cli.runtime.packages.display())
+        })?;
     runtime::validate_packages(&template, &packages)?;
     let mut verifier = verify::LeanVerifier::from_template(&template)?;
     verifier.deps = Some(packages.clone());
@@ -265,49 +319,20 @@ async fn run_worker(
     if let Some(candidate) = &cli.verify_only {
         // Re-check a saved file. No model or sandbox is involved, so this
         // happens before the API key is read.
-        let files = proof_files::load(&task, candidate)?;
-        let dir = artifacts.join("reverification");
-        std::fs::create_dir(&dir)?;
-        let attempt = task.attempt("reverification")?;
-        for (path, source) in files {
-            worktrees::replace_beneath(&attempt.root(), &path, source.as_bytes())?;
-        }
-        let frozen = attempt.freeze()?;
-        let candidate = proof_files::save(&frozen, &dir)?;
-        let result = harness::search::verify_candidate(frozen, &dir).await;
-        trace::artifact(
-            &dir.join("result.json"),
-            &serde_json::to_vec_pretty(&serde_json::json!({
-                "status": match &result { Ok(_) => "verified", Err(worktrees::Error::Rejected(_)) => "rejected", Err(_) => "failed" },
-                "detail": result.as_ref().err().map(ToString::to_string), "candidate": candidate
-            }))?,
-        )?;
-        let published = match task.publish(result?)? {
-            worktrees::PublishOutcome::Committed(p) | worktrees::PublishOutcome::AlreadyWon(p) => p,
-        };
-        println!(
-            "VERIFIED {}",
-            if multi {
-                published.root()
-            } else {
-                published.file()
-            }
-            .display()
-        );
-        return Ok(Completion::Verified(published.file()));
+        let published = reverify(&task, candidate, &artifacts).await?;
+        let path = published_path(&published, multi);
+        println!("VERIFIED {}", path.display());
+        return Ok(Completion::Verified(path));
     }
-    anyhow::ensure!(cli.agents > 0, "--agents must be positive");
     let client = cli.runtime.model_client()?;
     let tapis = cli
         .tapis_backend
         .as_ref()
         .map(|backend| -> Result<_> {
-            anyhow::ensure!(
-                cli.network == "none",
-                "custom Docker networks are local to the Docker backend"
-            );
             Ok(harness::tapis::TapisSpec {
-                backend: backend.canonicalize()?,
+                backend: backend
+                    .canonicalize()
+                    .with_context(|| format!("open Tapis backend {}", backend.display()))?,
                 artifacts: artifacts.clone(),
             })
         })
@@ -316,15 +341,20 @@ async fn run_worker(
         // The swarm validated and pinned its shared image before dispatch.
         cli.runtime.image.clone()
     } else {
-        runtime::validate_image(&cli.runtime.image, &template).await?
+        runtime::validate_image(&cli.runtime.image, &template)
+            .await
+            .with_context(|| format!("validate Docker image {}", cli.runtime.image))?
     };
     // A seed only sets the starting file; the conversation starts fresh.
     let seed = cli
         .seed
         .as_ref()
-        .map(|p| proof_files::load(&task, p))
+        .map(|p| proof_files::load(&task, p).with_context(|| format!("load seed {}", p.display())))
         .transpose()?;
-    let guides = Arc::new(Guides::load(&cli.runtime.beam_skill)?);
+    let guides = Arc::new(
+        Guides::load(&cli.runtime.beam_skill)
+            .with_context(|| format!("load Beam skill {}", cli.runtime.beam_skill.display()))?,
+    );
     let harness = Arc::new(Harness {
         task,
         helper_client: cli.helper_model.map(|name| {
@@ -344,6 +374,12 @@ async fn run_worker(
             cpus: cli.runtime.cpus,
             pids: 512,
             env: runtime::env(),
+            tools: match cli.tools_image.as_deref().zip(cli.tools_network.as_deref()) {
+                Some((image, network)) => {
+                    Some(runtime::controller_tools(image, network, Path::new("docker")).await?)
+                }
+                None => None,
+            },
         },
         trace: Arc::new(trace::Trace::open(&cli.trace)?.with_agent(cli.board_agent)),
         agent: AgentConfig {
@@ -378,7 +414,10 @@ async fn run_worker(
         extra_servers: cli
             .mcp
             .iter()
-            .map(|path| harness::beam::ExtraServer::load(path))
+            .map(|path| {
+                harness::beam::ExtraServer::load(path)
+                    .with_context(|| format!("load MCP server {}", path.display()))
+            })
             .collect::<Result<_>>()?,
         usage: Default::default(),
     });
@@ -393,7 +432,9 @@ async fn run_worker(
     trace::artifact(
         &pool.store().join("workflow.json"),
         &serde_json::to_vec(&serde_json::json!({
-            "workflow": cli.workflow.name(), "task": prompt
+            "workflow": cli.workflow.name(),
+            "task": prompt,
+            "target": harness.task.target().as_str(),
         }))?,
     )?;
     let result = harness
@@ -401,21 +442,10 @@ async fn run_worker(
         .await;
     match result? {
         (Some(published), _) => {
-            println!(
-                "VERIFIED {}",
-                if multi {
-                    published.root()
-                } else {
-                    published.file()
-                }
-                .display()
-            );
+            let path = published_path(&published, multi);
+            println!("VERIFIED {}", path.display());
             println!("{}", published.report()?);
-            Ok(Completion::Verified(if multi {
-                published.root()
-            } else {
-                published.file()
-            }))
+            Ok(Completion::Verified(path))
         }
         (None, reports) if !reports.is_empty() => {
             for path in &reports {
@@ -441,87 +471,43 @@ fn listen_for_shutdown(stop: CancellationToken) -> Result<tokio::task::JoinHandl
     }))
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use serde_json::json;
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    use tokio::net::TcpListener;
-
-    #[test]
-    fn custom_headers_require_an_explicit_destination() {
-        let parsed = Cli::try_parse_from([
-            "harness",
-            "--template",
-            ".",
-            "--packages",
-            ".",
-            "--store",
-            ".",
-            "--header-env",
-            "X-Tapis-Token=TAPIS_TOKEN",
-        ]);
-        assert_eq!(
-            parsed.unwrap_err().kind(),
-            clap::error::ErrorKind::MissingRequiredArgument
-        );
-    }
-
-    #[tokio::test]
-    async fn cli_provider_headers_reach_http_without_bearer_auth() {
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let address = listener.local_addr().unwrap();
-        // Use an existing variable so this test never mutates process-wide environment.
-        let expected = std::env::var("PATH").unwrap();
-        let cli = Cli::parse_from([
-            "harness",
-            "--template",
-            ".",
-            "--store",
-            ".",
-            "--packages",
-            ".",
-            "--base-url",
-            &format!("http://{address}/v1"),
-            "--no-bearer-auth",
-            "--header-env",
-            "X-Tapis-Token=PATH",
-            "--header-env",
-            "X-Tapis-Tenant=PATH",
-            "--logprobs=false",
-        ]);
-        let client = cli.runtime.model_client().unwrap();
-        let server = tokio::spawn(async move {
-            let (mut socket, _) = listener.accept().await.unwrap();
-            let mut bytes = Vec::new();
-            while !bytes.ends_with(b"\r\n\r\n") {
-                bytes.push(socket.read_u8().await.unwrap());
-            }
-            let headers = String::from_utf8(bytes).unwrap();
-            assert!(!headers.to_ascii_lowercase().contains("\r\nauthorization:"));
-            assert!(headers.contains(&format!("x-tapis-token: {expected}\r\n")));
-            assert!(headers.contains(&format!("x-tapis-tenant: {expected}\r\n")));
-            let mut body = [0; 2];
-            socket.read_exact(&mut body).await.unwrap();
-            assert_eq!(&body, b"{}");
-            let response = "data: {\"type\":\"response.completed\",\"response\":{}}\n\n";
-            socket.write_all(format!(
-                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{response}",
-                response.len()
-            ).as_bytes()).await.unwrap();
-        });
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("trace.jsonl");
-        let trace = trace::Trace::open(&path).unwrap();
-        tokio::time::timeout(
-            Duration::from_secs(5),
-            client.complete(&json!({}), &trace, "headers", Some(&trace)),
-        )
-        .await
-        .unwrap()
-        .unwrap();
-        server.await.unwrap();
-        let capture = std::fs::read_to_string(&path).unwrap();
-        assert!(!capture.contains(&std::env::var("PATH").unwrap()));
+fn published_path(published: &Published, multi: bool) -> PathBuf {
+    if multi {
+        published.root()
+    } else {
+        published.file()
     }
 }
+
+async fn reverify(task: &Task, candidate: &Path, artifacts: &Path) -> Result<Published> {
+    let files = proof_files::load(task, candidate)?;
+    let dir = artifacts.join("reverification");
+    std::fs::create_dir(&dir)?;
+    let attempt = task.attempt("reverification")?;
+    for (path, source) in files {
+        worktrees::replace_beneath(&attempt.root(), &path, source.as_bytes())?;
+    }
+    let frozen = attempt.freeze()?;
+    let candidate = proof_files::save(&frozen, &dir)?;
+    let result = harness::search::verify_candidate(frozen, &dir).await;
+    let receipt = dir.join("result.json");
+    trace::artifact(
+        &receipt,
+        &serde_json::to_vec_pretty(&serde_json::json!({
+            "status": match &result { Ok(_) => "verified", Err(worktrees::Error::Rejected(_)) => "rejected", Err(_) => "failed" },
+            "detail": result.as_ref().err().map(ToString::to_string), "candidate": candidate
+        }))?,
+    )
+    .with_context(|| match &result {
+        Ok(_) => format!("write {} after successful verification", receipt.display()),
+        Err(error) => format!("write {} after {error}", receipt.display()),
+    })?;
+    let published = match task.publish(result?)? {
+        worktrees::PublishOutcome::Committed(p) | worktrees::PublishOutcome::AlreadyWon(p) => p,
+    };
+    Ok(published)
+}
+
+#[cfg(test)]
+#[path = "../tests/unit/cli.rs"]
+mod tests;

@@ -127,7 +127,7 @@ use std::fmt;
 use std::fs::{self, DirBuilder, File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -152,9 +152,6 @@ impl RelPath {
             || s.contains(['\0', '\\'])
             || s.split('/')
                 .any(|c| c.is_empty() || c == "." || c == ".." || c.len() > 255)
-            || Path::new(s)
-                .components()
-                .any(|c| !matches!(c, Component::Normal(_)))
         {
             return Err(Error::InvalidPath(s.to_owned()));
         }
@@ -516,7 +513,10 @@ impl Pool {
         validate_policy(&policy)?;
         let run = fs::canonicalize(run)?;
         let expected = options.metadata(&policy);
-        let actual = read_beneath(&run, &RelPath::new("metadata")?, MAX_REPORT as u64)?;
+        let actual = match read_beneath(&run, &RelPath::new("metadata")?, expected.len() as u64) {
+            Err(Error::LimitExceeded(_)) => return Err(Error::PolicyMismatch),
+            other => other?,
+        };
         if actual.as_slice() != expected.as_bytes() {
             return Err(Error::PolicyMismatch);
         }
@@ -562,16 +562,9 @@ impl Pool {
         if matches!(self.0.snapshot.0.get(&target), Some(Entry::Directory)) {
             return Err(Error::InvalidConfiguration("target is a directory".into()));
         }
-        if let Some(parent) = target
-            .as_path()
-            .parent()
-            .filter(|p| !p.as_os_str().is_empty())
-        {
-            let parent = RelPath::new(
-                parent
-                    .to_str()
-                    .ok_or_else(|| Error::InvalidPath(target.0.clone()))?,
-            )?;
+        if let Some((parent, _)) = target.as_str().rsplit_once('/') {
+            // Every prefix of a validated RelPath is also a valid RelPath.
+            let parent = RelPath(parent.to_owned());
             if !matches!(self.0.snapshot.0.get(&parent), Some(Entry::Directory)) {
                 return Err(Error::InvalidConfiguration(
                     "target parent is absent from the template".into(),
@@ -607,32 +600,42 @@ impl Pool {
             if !entry.file_type()?.is_dir() {
                 continue;
             }
-            let lease = match OpenOptions::new()
+            let _lease = match OpenOptions::new()
                 .read(true)
                 .write(true)
                 .custom_flags(O_NOFOLLOW | O_NONBLOCK)
                 .open(entry.path().join("lease"))
             {
-                Ok(f) => f,
+                Ok(lease) => {
+                    let try_lock = || {
+                        #[cfg(test)]
+                        tests::filesystem_fault(tests::FsOperation::PruneLock)
+                            .map_err(fs::TryLockError::Error)?;
+                        lease.try_lock()
+                    };
+                    match try_lock() {
+                        Ok(()) => Some(lease),
+                        Err(fs::TryLockError::WouldBlock) => continue,
+                        Err(fs::TryLockError::Error(e)) => return Err(e.into()),
+                    }
+                }
                 Err(e) if e.kind() == io::ErrorKind::NotFound => {
                     // No allocator can be between mkdir and lease creation
                     // while we hold allocation-lock. This is a crash remnant.
-                    match fs::remove_dir_all(entry.path()) {
-                        Ok(()) => count += 1,
-                        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-                        Err(e) => return Err(e.into()),
-                    }
-                    continue;
+                    None
                 }
                 Err(e) => return Err(e.into()),
             };
-            match lease.try_lock() {
-                Ok(()) => {
-                    fs::remove_dir_all(entry.path())?;
-                    count += 1;
-                }
-                Err(fs::TryLockError::WouldBlock) => {}
-                Err(fs::TryLockError::Error(e)) => return Err(e.into()),
+            let remove = || {
+                #[cfg(test)]
+                tests::filesystem_fault(tests::FsOperation::PruneRemove)?;
+                fs::remove_dir_all(entry.path())
+            };
+            match remove() {
+                Ok(()) => count += 1,
+                // Dropping an attempt removes its directory before releasing its lease.
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                Err(e) => return Err(e.into()),
             }
         }
         Ok(count)
@@ -677,29 +680,84 @@ impl Task {
         })
     }
 
-    /// Lookup is safe during publication: the directory appears only after all
-    /// files and metadata are ready. Existing winners are never overwritten.
+    /// Lookup is safe during publication. An incomplete restored result returns
+    /// CorruptStore. The restored proof files and their original project dependencies
+    /// must fit the pool's file and source byte limits before publication can resume.
     pub fn winner(&self) -> Result<Option<Published>, Error> {
         let dir = self.result_dir.join("winner");
         match fs::symlink_metadata(&dir) {
-            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
-            Err(e) => Err(e.into()),
-            Ok(m) if m.is_dir() => {
-                let policy = read_beneath(&dir, &RelPath::new("policy")?, MAX_REPORT as u64)?;
-                let target = read_beneath(&dir, &RelPath::new("target")?, 4096)?;
-                if policy != self.pool.0.policy.as_bytes()
-                    || target != self.target.0.as_bytes()
-                    || open_dir(&dir.join("project")).is_err()
-                {
-                    return Err(Error::CorruptStore(dir));
-                }
-                Ok(Some(Published {
-                    dir,
-                    target: self.target.clone(),
-                }))
-            }
-            Ok(_) => Err(Error::CorruptStore(dir)),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(e.into()),
+            Ok(m) if !m.is_dir() => return Err(Error::CorruptStore(dir)),
+            Ok(_) => {}
         }
+        let published = Published {
+            dir,
+            target: self.target.clone(),
+        };
+        match self.check_winner(&published) {
+            Ok(()) => Ok(Some(published)),
+            Err(Error::Io(e))
+                if matches!(
+                    e.kind(),
+                    io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+                ) =>
+            {
+                Err(Error::CorruptStore(published.dir))
+            }
+            Err(Error::LimitExceeded(_) | Error::UnsupportedEntry(_)) => {
+                Err(Error::CorruptStore(published.dir))
+            }
+            Err(e) => Err(e),
+        }
+    }
+
+    fn check_winner(&self, published: &Published) -> Result<(), Error> {
+        let dir = &published.dir;
+        if read_beneath(dir, &RelPath::new("policy")?, MAX_REPORT as u64)?
+            != self.pool.0.policy.as_bytes()
+            || read_beneath(dir, &RelPath::new("target")?, 4096)? != self.target.as_str().as_bytes()
+        {
+            return Err(Error::CorruptStore(dir.clone()));
+        }
+        published.agent()?;
+        published.report()?;
+        let project = published.root();
+        let limits = self.limits();
+        let mut remaining = limits.max_source_bytes;
+        for target in self.targets() {
+            let (parent, name) = parent_beneath(&project, target)?;
+            let metadata = parent.symlink_metadata(name)?;
+            if !metadata.is_file() || metadata.len() > remaining.min(limits.max_file_bytes) {
+                return Err(Error::CorruptStore(dir.clone()));
+            }
+            remaining -= metadata.len();
+        }
+        // The proof modules were edited by the agent. The rest of the published
+        // project must still match the pool's baseline, including empty directories.
+        for (path, baseline) in &self.pool.0.snapshot.0 {
+            if path == &self.target || self.pool.0.options.additional_targets.contains(path) {
+                continue;
+            }
+            let (parent, name) = parent_beneath(&project, path)?;
+            let metadata = parent.symlink_metadata(&name)?;
+            let matches = match baseline {
+                Entry::Directory => metadata.is_dir(),
+                Entry::File { bytes, executable } => {
+                    remaining = remaining
+                        .checked_sub(bytes.len() as u64)
+                        .ok_or_else(|| Error::CorruptStore(dir.clone()))?;
+                    metadata.is_file()
+                        && metadata.permissions().mode() & 0o111 == *executable
+                        && read_regular(&parent, &name, bytes.len() as u64)?.as_slice()
+                            == bytes.as_ref()
+                }
+            };
+            if !matches {
+                return Err(Error::CorruptStore(dir.clone()));
+            }
+        }
+        Ok(())
     }
 
     /// Consume verified bytes and publish one durable result. The OS lock spans
@@ -751,13 +809,11 @@ impl Task {
             #[cfg(test)]
             commit_fault(2)?;
             sync_dir(&self.pool.0.run.join("scratch"))?;
-            let mut current = Some(self.result_dir.as_path());
-            while let Some(path) = current {
+            for path in self.result_dir.ancestors() {
                 sync_dir(path)?;
                 if path == self.pool.0.run {
                     break;
                 }
-                current = path.parent();
             }
             Ok(())
         })();
@@ -1007,19 +1063,18 @@ fn child_dir(dir: &Dir, name: &str) -> io::Result<Dir> {
 
 fn parent_beneath(root: &Path, rel: &RelPath) -> Result<(Dir, String), Error> {
     let mut dir = Dir::from_std_file(open_dir(root)?);
-    let mut parts = rel.0.split('/').peekable();
-    while let Some(part) = parts.next() {
-        if parts.peek().is_none() {
-            return Ok((dir, part.to_owned()));
-        }
+    let (parents, name) = rel.as_str().rsplit_once('/').unwrap_or(("", rel.as_str()));
+    for part in parents.split_terminator('/') {
         dir = child_dir(&dir, part)?;
     }
-    Err(Error::InvalidPath(rel.0.clone()))
+    Ok((dir, name.to_owned()))
 }
 
 fn read_regular(dir: &Dir, name: &str, limit: u64) -> Result<Vec<u8>, Error> {
     // NONBLOCK prevents a malicious FIFO substitution from blocking open.
-    let file = dir.open_with(
+    #[cfg(test)]
+    tests::filesystem_fault(tests::FsOperation::ReadRegular)?;
+    let mut file = dir.open_with(
         name,
         CapOpenOptions::new()
             .read(true)
@@ -1032,8 +1087,14 @@ fn read_regular(dir: &Dir, name: &str, limit: u64) -> Result<Vec<u8>, Error> {
     if metadata.len() > limit {
         return Err(Error::LimitExceeded("file bytes"));
     }
+    read_bounded(&mut file, limit)
+}
+
+fn read_bounded(reader: &mut dyn Read, limit: u64) -> Result<Vec<u8>, Error> {
     let mut bytes = Vec::new();
-    file.take(limit.saturating_add(1)).read_to_end(&mut bytes)?;
+    reader
+        .take(limit.saturating_add(1))
+        .read_to_end(&mut bytes)?;
     if bytes.len() as u64 > limit {
         return Err(Error::LimitExceeded("file bytes"));
     }
@@ -1050,24 +1111,34 @@ pub fn read_beneath(root: &Path, rel: &RelPath, limit: u64) -> Result<Vec<u8>, E
 /// The parent directory must already exist.
 pub fn replace_beneath(root: &Path, rel: &RelPath, bytes: &[u8]) -> Result<(), Error> {
     let (parent, name) = parent_beneath(root, rel)?;
-    let mode = match parent.symlink_metadata(&name) {
+    let metadata = || {
+        #[cfg(test)]
+        tests::filesystem_fault(tests::FsOperation::ReplaceMetadata)?;
+        parent.symlink_metadata(&name)
+    };
+    let mode = match metadata() {
         Ok(m) if m.is_file() => 0o600 | (m.permissions().mode() & 0o111),
         Ok(_) => return Err(Error::UnsupportedEntry(rel.as_path().to_owned())),
         Err(e) if e.kind() == io::ErrorKind::NotFound => 0o600,
         Err(e) => return Err(e.into()),
     };
     let temporary = format!(".write-{}", next_id());
-    let mut file = parent
-        .open_with(
+    let open_stage = || {
+        #[cfg(test)]
+        tests::filesystem_fault(tests::FsOperation::ReplaceStage)?;
+        parent.open_with(
             &temporary,
             CapOpenOptions::new()
                 .write(true)
                 .create_new(true)
                 .mode(mode),
-        )?
-        .into_std();
+        )
+    };
+    let mut file = open_stage()?.into_std();
     let result = (|| -> io::Result<()> {
         file.set_permissions(fs::Permissions::from_mode(mode))?;
+        #[cfg(test)]
+        tests::filesystem_fault(tests::FsOperation::ReplaceWrite)?;
         file.write_all(bytes)?;
         parent.rename(&temporary, &parent, &name)
     })();
@@ -1078,6 +1149,10 @@ pub fn replace_beneath(root: &Path, rel: &RelPath, bytes: &[u8]) -> Result<(), E
 }
 
 fn write_new(path: &Path, bytes: &[u8], mode: u32, durable: bool) -> io::Result<()> {
+    #[cfg(test)]
+    if path.file_name().is_some_and(|name| name == "metadata") {
+        tests::filesystem_fault(tests::FsOperation::WriteMetadata)?;
+    }
     let mut file = OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -1167,14 +1242,20 @@ struct OwnedDir {
 
 impl OwnedDir {
     fn create(parent: &Path, prefix: &str) -> io::Result<Self> {
+        Self::allocate(parent, prefix, &mut next_id)
+    }
+
+    fn allocate(parent: &Path, prefix: &str, id: &mut dyn FnMut() -> String) -> io::Result<Self> {
         for _ in 0..100 {
-            let path = parent.join(format!("{prefix}-{}", next_id()));
+            let path = parent.join(format!("{prefix}-{}", id()));
             match private_dir(&path) {
                 Ok(()) => {}
                 Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
                 Err(e) => return Err(e),
             }
             let lease = (|| -> io::Result<File> {
+                #[cfg(test)]
+                tests::filesystem_fault(tests::FsOperation::CreateLease)?;
                 let file = OpenOptions::new()
                     .read(true)
                     .write(true)
@@ -1239,170 +1320,5 @@ fn commit_fault(point: u8) -> io::Result<()> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    struct Accept;
-    impl Verifier for Accept {
-        fn policy_id(&self) -> &str {
-            "tests/accept-v1"
-        }
-        fn verify(&self, _: &Verification<'_>) -> Result<String, VerifyError> {
-            Ok("accepted".into())
-        }
-    }
-
-    struct Fixture {
-        _dir: OwnedDir,
-        source: PathBuf,
-        store: PathBuf,
-    }
-    impl Fixture {
-        fn new() -> Self {
-            let dir = OwnedDir::create(&std::env::temp_dir(), "worktrees-test").unwrap();
-            let source = dir.path.join("template");
-            private_dir(&source).unwrap();
-            fs::write(source.join("Solution.lean"), "original").unwrap();
-            private_dir(&dir.path.join("runs")).unwrap();
-            Self {
-                store: dir.path.join("runs"),
-                source,
-                _dir: dir,
-            }
-        }
-        fn pool(&self) -> Pool {
-            Pool::create(
-                &self.source,
-                &self.store,
-                Options::default(),
-                Arc::new(Accept),
-            )
-            .unwrap()
-        }
-    }
-    fn task(pool: &Pool) -> Task {
-        pool.task(RelPath::new("Solution.lean").unwrap()).unwrap()
-    }
-    fn verified(task: &Task, bytes: &[u8]) -> Verified {
-        let mut a = task.attempt("worker").unwrap();
-        a.write(bytes).unwrap();
-        a.freeze().unwrap().verify().unwrap()
-    }
-
-    #[test]
-    fn path_limits_count_utf8_bytes_and_preserve_lean_names() {
-        let component = format!("{}a", "é".repeat(127));
-        let path = format!("Proofs/{component}");
-        let rel = RelPath::new(&path).unwrap();
-        assert_eq!(rel.to_string(), path);
-        assert_eq!(rel.as_path(), Path::new(&path));
-        assert!(matches!(
-            RelPath::new(format!("{path}a")),
-            Err(Error::InvalidPath(_))
-        ));
-
-        let prefix = format!("{component}/").repeat(15);
-        let at_limit = format!("{prefix}{}/x", "y".repeat(254));
-        assert_eq!(at_limit.len(), 4096);
-        assert!(RelPath::new(&at_limit).is_ok());
-        assert!(matches!(
-            RelPath::new(at_limit + "x"),
-            Err(Error::InvalidPath(_))
-        ));
-    }
-
-    #[test]
-    fn capture_limits_accept_the_boundaries_and_reject_unusable_values() {
-        let allowed = Options {
-            max_file_bytes: 1,
-            max_source_bytes: 1,
-            max_entries: 1,
-            max_depth: 128,
-            ..Options::default()
-        };
-        assert!(allowed.validate().is_ok());
-        for invalid in [
-            Options {
-                max_file_bytes: 0,
-                ..allowed.clone()
-            },
-            Options {
-                max_source_bytes: 0,
-                ..allowed.clone()
-            },
-            Options {
-                max_entries: 0,
-                ..allowed.clone()
-            },
-            Options {
-                max_depth: 0,
-                ..allowed.clone()
-            },
-            Options {
-                max_depth: 129,
-                ..allowed.clone()
-            },
-            Options {
-                max_file_bytes: u64::MAX,
-                max_source_bytes: u64::MAX,
-                ..allowed.clone()
-            },
-            Options {
-                excluded_names: BTreeSet::from([String::from("nested/entry")]),
-                ..allowed
-            },
-        ] {
-            assert!(matches!(
-                invalid.validate(),
-                Err(Error::InvalidConfiguration(_))
-            ));
-        }
-    }
-
-    #[test]
-    fn pruning_preserves_live_directories_and_removes_abandoned_ones() {
-        let f = Fixture::new();
-        let pool = f.pool();
-        let a = task(&pool).attempt("live").unwrap();
-        let mut abandoned = OwnedDir::create(&pool.store().join("scratch"), "abandoned").unwrap();
-        let abandoned_path = abandoned.path.clone();
-        abandoned.persist();
-        drop(abandoned);
-        assert_eq!(pool.prune_abandoned().unwrap(), 1);
-        assert!(a.root().is_dir());
-        assert!(!abandoned_path.exists());
-    }
-
-    #[test]
-    fn error_before_rename_leaves_no_winner() {
-        let f = Fixture::new();
-        let pool = f.pool();
-        let t = task(&pool);
-        let v = verified(&t, b"proof");
-        COMMIT_FAULT.with(|fault| fault.set(1));
-        assert!(matches!(t.publish(v), Err(Error::Io(_))));
-        assert!(t.winner().unwrap().is_none());
-        assert_eq!(
-            fs::read_dir(pool.store().join("scratch")).unwrap().count(),
-            0
-        );
-    }
-
-    #[test]
-    fn error_after_rename_reports_visible_commit_and_retry_keeps_winner() {
-        let f = Fixture::new();
-        let pool = f.pool();
-        let t = task(&pool);
-        let v = verified(&t, b"first proof");
-        COMMIT_FAULT.with(|fault| fault.set(2));
-        match t.publish(v) {
-            Err(Error::CommitUncertain { published, .. }) => {
-                assert_eq!(fs::read(published.file()).unwrap(), b"first proof");
-            }
-            other => panic!("unexpected outcome: {other:?}"),
-        }
-        let second = t.publish(verified(&t, b"second proof")).unwrap();
-        assert!(matches!(second, PublishOutcome::AlreadyWon(_)));
-        assert_eq!(fs::read(second.published().file()).unwrap(), b"first proof");
-    }
-}
+#[path = "../tests/unit/mod.rs"]
+mod tests;

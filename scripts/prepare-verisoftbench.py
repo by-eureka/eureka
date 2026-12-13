@@ -37,8 +37,13 @@ def prepare(bench, repo, ids, output):
         raise ValueError(f"destination already exists: {output}")
     if not ids or len(ids) != len(set(ids)):
         raise ValueError("select distinct task IDs")
-    rows = {str(row["id"]): row for row in map(json.loads, git(
-        bench, "show", f"{BENCHMARK}:data/verisoftbench.jsonl").splitlines())}
+    rows = {}
+    for line in git(bench, "show", f"{BENCHMARK}:data/verisoftbench.jsonl").splitlines():
+        row = json.loads(line)
+        key = str(row["id"])
+        if key in rows:
+            raise ValueError(f"duplicate benchmark task ID: {key}")
+        rows[key] = row
     tasks = [rows[i] for i in ids]
     projects = {t["lean_root"] for t in tasks}
     if len(projects) != 1:

@@ -59,14 +59,18 @@ def certified_names():
 
 
 def claim_certified_name():
-    # Unlink is atomic across controllers sharing this cache. A crash can only lose a name.
-    for name in certified_names().iterdir():
-        if re.fullmatch(r"eur[0-9a-f]{16}", name.name):
-            try:
-                name.unlink()
-            except FileNotFoundError:
-                continue
-            return name.name
+    cache = certified_names()
+    # Serialize selection and removal across controllers. Closing the file or
+    # exiting the process releases the lock for the next caller.
+    with (cache / ".claim.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        for name in cache.iterdir():
+            if re.fullmatch(r"eur[0-9a-f]{16}", name.name):
+                try:
+                    name.unlink()
+                except FileNotFoundError:
+                    continue
+                return name.name
     return None
 
 
@@ -182,12 +186,14 @@ def read_startup_probe(state, argv, timeout):
     # These reads run after staging and use the pinned SSH host key on every connection.
     command = ssh(state, ["exec", *argv])
     deadline = time.monotonic() + timeout
-    for attempt in range(3):
+    attempt = 0
+    while True:
         result = subprocess.run(command, capture_output=True, timeout=seconds_left(deadline))
         if result.returncode != 255 or attempt == 2:
             result.check_returncode()
             return result.stdout
         backoff(deadline, 2 ** attempt)
+        attempt += 1
 
 
 def delete(state):

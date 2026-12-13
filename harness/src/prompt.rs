@@ -42,3 +42,7 @@ When editing, use apply_patch or write_file on the declared sources only. Update
         skill = guides.skill
     ))
 }
+
+#[cfg(test)]
+#[path = "../tests/unit/prompt.rs"]
+mod tests;

@@ -18,8 +18,11 @@ import json
 import os
 from pathlib import Path
 import re
+import select
+import signal
 import subprocess
 import shutil
+import sys
 import tempfile
 import threading
 import unittest
@@ -111,8 +114,25 @@ class Lifecycle(unittest.TestCase):
     def run_harness(self, *extra, timeout=150, env_overrides=None):
         # main.rs won't start without a key; the fake server ignores it.
         env = dict(os.environ, DEEPSEEK_API_KEY='local-test-only')
-        env.update(env_overrides or {})
-        result = subprocess.run(self.args + list(extra), cwd=ROOT, env=env, text=True, capture_output=True, timeout=timeout)
+        for name, value in (env_overrides or {}).items():
+            if value is None:
+                env.pop(name, None)
+            else:
+                env[name] = value
+        try:
+            result = subprocess.run(self.args + list(extra), cwd=ROOT, env=env, text=True, capture_output=True, timeout=timeout)
+        except subprocess.TimeoutExpired:
+            self.assertFalse(self.server.errors, self.server.errors)
+            trace = Path(self.args[self.args.index('--trace') + 1])
+            recent = []
+            if trace.is_file():
+                for line in trace.read_text(errors='replace').splitlines()[-12:]:
+                    try:
+                        event = json.loads(line)
+                    except json.JSONDecodeError:
+                        continue
+                    recent.append(str(event.get('event', '?')) + ' ' + str(event.get('tool', '')))
+            self.fail(f'Harness timed out after {timeout}s. Last trace events: {", ".join(s.strip() for s in recent) or "none"}')
         self.assertFalse(self.server.errors, self.server.errors)
         return result
 
@@ -130,6 +150,35 @@ class Lifecycle(unittest.TestCase):
                   if e['event'] == 'attempt_end' and e['attempt'] == record['id']]
         self.assertEqual(len(events), 1, record['id'])
         self.assertEqual({key: events[0][key] for key in record}, record)
+
+    def lean_check_results(self, output):
+        from jsonschema import Draft202012Validator
+
+        rows = json.loads(output)
+        schema = json.loads((ROOT / 'harness/contracts/v1/lean-check-result.schema.json').read_text())
+        Draft202012Validator.check_schema(schema)
+        Draft202012Validator(schema).validate(rows)
+        self.assertLessEqual(len(output.encode()), 64 * 1024)
+        return rows
+
+    def test_invalid_launch_inputs_name_the_file_and_never_start_an_attempt(self):
+        self.server.respond = lambda _: self.fail('startup failure contacted the model')
+        missing = self.dir / 'missing input'
+        malformed = self.dir / 'bad peer.json'
+        malformed.write_text('{')
+        for flag, path, diagnostic in (
+            ('--tapis-backend', missing, 'open Tapis backend'),
+            ('--seed', missing, 'load seed'),
+            ('--mcp', malformed, 'load MCP server'),
+        ):
+            with self.subTest(flag=flag):
+                result = self.run_harness('--workflow', 'review', flag, str(path))
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertEqual(result.stdout, '')
+                self.assertIn(f'{diagnostic} {path}', result.stderr)
+                self.assertEqual(self.records(), [])
+                trace = self.dir / 'trace.jsonl'
+                self.assertFalse(trace.exists() and trace.read_text())
 
     def test_workflow_guides_and_outcomes(self):
         path = 'Proofs/Solution.lean'
@@ -466,6 +515,23 @@ class Lifecycle(unittest.TestCase):
             self.swarm('audit', *ctx, '--output', self.dir/'invalid', expected=1)
             self.assertFalse((self.dir/'invalid/audit.json').exists())
 
+    def test_unfinished_refutation_keeps_the_receipt_and_releases_its_temporary_template(self):
+        scratch = self.dir / 'cli-tmp'
+        scratch.mkdir()
+        self.args[self.args.index('--template') + 1] = str(ROOT / 'examples/core')
+        self.server.respond = lambda _: [message('I have no counterexample.')]
+        result = self.run_harness('--workflow', 'disprove', '--refute', 'add_comm_nat',
+                                  env_overrides={'TMPDIR': str(scratch)})
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertNotIn('VERIFIED ', result.stdout)
+        self.assertNotIn('REPORT ', result.stdout)
+        receipt, = self.records()
+        self.assertEqual(receipt['workflow'], 'disprove')
+        self.assertFalse(receipt['submitted'])
+        self.assertIn('theorem EurekaRefutation.refutation', Path(receipt['candidate']).read_text())
+        self.assert_attempt_contract(receipt)
+        self.assertEqual(list(scratch.glob('*/project/config.json')), [])
+
     def test_review_detects_source_changes_before_reporting(self):
         self.args[self.args.index('--template') + 1] = str(ROOT/'examples/core')
 
@@ -510,6 +576,29 @@ class Lifecycle(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.records()[0]['status'], 'reported')
 
+    def test_shell_returns_unicode_diagnostics_on_both_streams_before_submission(self):
+        padding = ' ' * (16 * 1024 - 1)
+        stdout, stderr = padding + '⊢ True', padding + '∀ n : Nat'
+        script = """python3 -c 'import sys
+sys.stdout.buffer.write(b" " * 16383 + "⊢ True".encode())
+sys.stderr.buffer.write(b" " * 16383 + "∀ n : Nat".encode())
+sys.exit(7)'"""
+        received = []
+
+        def respond(body):
+            outputs = [i['output'] for i in body['input'] if i.get('call_id') == 'call-shell'
+                       and i['type'] == 'function_call_output']
+            if not outputs:
+                return [call('shell', {'command': script})]
+            received.extend(outputs)
+            return [call('write_file', {'path': 'Proofs/Solution.lean', 'content': PROOF}), call('submit', {})]
+
+        self.server.respond = respond
+        result = self.run_harness('--workflow', 'autoprove')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(received, [f'{stdout}\n--- stderr ---\n{stderr}\n--- exit status: 7 ---'])
+        self.assertEqual(self.records()[0]['status'], 'verified')
+
     def test_formalization_across_an_import(self):
         template = self.dir/'template'
         shutil.copytree(ROOT/'examples/core', template, ignore=shutil.ignore_patterns('.lake', '.beam'))
@@ -539,6 +628,79 @@ class Lifecycle(unittest.TestCase):
         candidate = Path(record['candidate'])
         self.assertIn('def twice', (candidate/helper).read_text())
         self.assertIn('theorem twice_zero', (candidate/target).read_text())
+
+    def test_bad_launch_and_unfinished_proof_have_distinct_statuses_and_artifacts(self):
+        self.server.respond = lambda _: self.fail('a zero-turn run called the model')
+        contract = json.loads((ROOT / 'harness/contracts/v1/cli-exit.json').read_text())
+        self.assertEqual(contract['version'], 1)
+        codes = contract['runExitCodes']
+        self.assertEqual(codes, {'completed': 0, 'failed': 1, 'unfinished': 2})
+        help_result = self.run_harness('--help')
+        self.assertEqual(help_result.returncode, codes['completed'])
+        self.assertIn('--template', help_result.stdout)
+        for options, diagnostic in [
+                (['--unknown-workflow-option'], '--unknown-workflow-option'),
+                (['--verify-shorter-at-limit'], '--verify-shorter-at-limit requires --workflow golf'),
+                (['--refute', 'arithmetic'], '--refute requires --workflow disprove'),
+                (['--tapis-backend', 'unused-backend', '--network', 'unrelated-network'],
+                 'custom Docker networks are local to the Docker backend')]:
+            with self.subTest(options=options):
+                invalid = self.run_harness(*options)
+                self.assertEqual(invalid.returncode, codes['failed'], invalid.stderr)
+                self.assertIn(diagnostic, invalid.stderr)
+                self.assertEqual(invalid.stdout, '')
+                self.assertEqual(list(self.dir.iterdir()), [])
+
+        self.args[self.args.index('--max-turns') + 1] = '0'
+        result = self.run_harness()
+        self.assertEqual(result.returncode, codes['unfinished'], result.stderr)
+        self.assertEqual(result.stdout, '')
+        receipt, = self.records()
+        self.assertEqual((receipt['termination'], receipt['turns']), ('turn_limit', 0))
+        self.assertEqual(Path(receipt['candidate']).read_text(), (self.template / 'Proofs/Solution.lean').read_text())
+        self.assert_attempt_contract(receipt)
+
+    def test_launch_diagnostics_identify_missing_inputs_and_credentials(self):
+        self.server.respond = lambda _: self.fail('invalid launch contacted the model')
+        for flag, detail in [('--template', 'open template'), ('--packages', 'open prepared packages')]:
+            with self.subTest(flag=flag):
+                index = self.args.index(flag) + 1
+                previous = self.args[index]
+                self.args[index] = str(self.dir / 'does-not-exist')
+                try:
+                    result = self.run_harness()
+                finally:
+                    self.args[index] = previous
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertIn(detail, result.stderr)
+                self.assertIn(str(self.dir / 'does-not-exist'), result.stderr)
+        result = self.run_harness(env_overrides={'DEEPSEEK_API_KEY': None, 'OPENAI_API_KEY': None})
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn('set DEEPSEEK_API_KEY or OPENAI_API_KEY', result.stderr)
+        self.assertEqual(self.records(), [])
+
+    def test_seed_survives_remote_transport_and_can_be_verified_offline(self):
+        self.server.respond = lambda _: self.fail('a zero-turn run contacted the model')
+        self.args[self.args.index('--max-turns') + 1] = '0'
+        seed = self.dir / 'seed.lean'
+        seed.write_text(PROOF)
+        transport = ROOT / 'harness/tests/fixtures/orchestration_pod.py'
+        no_keys = {'DEEPSEEK_API_KEY': None, 'OPENAI_API_KEY': None}
+        result = self.run_harness('--tapis-backend', str(transport), '--no-bearer-auth',
+                                  '--seed', str(seed), '--dont-give-up', env_overrides=no_keys)
+        self.assertEqual(result.returncode, 2, result.stderr)
+        receipt, = self.records()
+        self.assertEqual(receipt['termination'], 'turn_limit')
+        candidate = Path(receipt['candidate'])
+        self.assertEqual(candidate.read_bytes(), seed.read_bytes())
+
+        result = self.run_harness('--verify-only', str(candidate), env_overrides=no_keys)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('VERIFIED ', result.stdout)
+        verified, = self.dir.glob('pool-*/attempts/reverification/result.json')
+        saved = json.loads(verified.read_text())
+        self.assertEqual(saved['status'], 'verified')
+        self.assertEqual(Path(saved['candidate']).read_bytes(), seed.read_bytes())
 
     def test_missing_packages_stop_before_model_requests(self):
         self.args[self.args.index('--template') + 1] = str(ROOT / 'examples/simple')
@@ -589,6 +751,48 @@ class Lifecycle(unittest.TestCase):
         self.assertEqual(self.records(), [])
 
     @unittest.skipIf(CORE_ONLY, 'requires prepared Mathlib packages')
+    def test_model_smoke_cli_verifies_both_examples(self):
+        output = self.dir / 'model-smoke'
+        solutions = {
+            'arithmetic': PROOF,
+            'mathlib': ('import Mathlib\n'
+                        'theorem square_nonnegative (x : ℝ) : 0 ≤ x ^ 2 := sq_nonneg x\n'
+                        'theorem reverse_twice (xs : List Nat) : xs.reverse.reverse = xs := by simp\n'),
+        }
+        requests = []
+        def respond(body):
+            case = 'mathlib' if (output / 'mathlib').exists() else 'arithmetic'
+            requests.append((case, body['model']))
+            return [call('write_file', {'path': 'Proofs/Solution.lean', 'content': solutions[case]}), call('submit', {})]
+        self.server.respond = respond
+        self.server.reject_logprobs = True
+        base_url = f'http://127.0.0.1:{self.server.server_port}'
+        cmd = [sys.executable, str(ROOT / 'scripts/smoke-model.py'), '--packages', os.environ['HARNESS_PACKAGES'],
+               '--image', os.environ['HARNESS_IMAGE'], '--output', str(output), '--base-url', base_url, '--model', 'smoke-fixture']
+        result = subprocess.run(cmd, cwd=ROOT, env=dict(os.environ, DEEPSEEK_API_KEY='local-test-only'),
+                                capture_output=True, text=True, timeout=1350)
+        self.assertFalse(self.server.errors, self.server.errors)
+        logs = '\n'.join(p.read_text()[-1500:] for p in output.glob('*/run.log'))
+        self.assertEqual(result.returncode, 0, (result.stderr, logs))
+        rows = json.loads((output / 'results.json').read_text())
+        self.assertEqual([r['case'] for r in rows], list(solutions))
+        self.assertEqual(set(requests), {(name, 'smoke-fixture') for name in solutions})
+        traces = [str(Path(row['artifacts']) / 'trace.jsonl') for row in rows]
+        reports = json.loads(subprocess.check_output([sys.executable, str(ROOT / 'harness/trace_report.py'), '--json', *traces]))
+        self.assertEqual([report['trace'] for report in reports], traces)
+        for row, report in zip(rows, reports):
+            self.assertEqual((row['verified'], row['exit_code'], row['base_url'], row['logprobs']), (True, 0, base_url, False))
+            receipt, = self.records(Path(row['artifacts']) / 'store')
+            self.assertEqual(receipt['status'], 'verified')
+            self.assertEqual(Path(receipt['candidate']).read_text().strip(), solutions[row['case']].strip())
+            attempt, = report['attempts']
+            self.assertEqual(report['malformed_lines'], 0)
+            for field in ('id', 'status', 'candidate', 'turns', 'termination'):
+                self.assertEqual(attempt[field], receipt[field], field)
+            for column, field in (('input', 'input_tokens'), ('cached', 'cached_input_tokens'), ('output', 'output_tokens')):
+                self.assertEqual(attempt[column], receipt['usage'][field], field)
+
+    @unittest.skipIf(CORE_ONLY, 'requires prepared Mathlib packages')
     def test_mathlib_imports_work_from_readonly_packages(self):
         template = self.dir / 'template'
         shutil.copytree(ROOT / 'examples/simple', template,
@@ -609,7 +813,8 @@ class Lifecycle(unittest.TestCase):
             return [call('write_file', {'path': 'Proofs/Solution.lean', 'content': 'import Mathlib\n' + PROOF}),
                     call('submit', {'note': 'Mathlib imports and read-only packages work'})]
         self.server.respond = respond
-        result = self.run_harness()
+        # A cold runner loads the full Mathlib import for both the sandbox and the independent verifier.
+        result = self.run_harness(timeout=600)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(turns, 2)
         self.assertEqual(self.records()[0]['status'], 'verified')
@@ -755,7 +960,7 @@ class Lifecycle(unittest.TestCase):
         Draft202012Validator.check_schema(schema)
         validator = Draft202012Validator(schema)
         self.server.respond = lambda _: self.fail('reverification called the model')
-        primary, helper = Path('Proofs/Solution.lean'), Path('Proofs/Helper.lean')
+        primary, helper = map(Path, json.loads((self.dir / 'template/proof-files.json').read_text()))
         rejected = self.dir / 'unproved'
         shutil.copytree(saved, rejected)
         shutil.copyfile(self.dir / 'template' / helper, rejected / helper)
@@ -768,6 +973,13 @@ class Lifecycle(unittest.TestCase):
 set -eu
 for arg do
     if [ "$arg" = "--challenge-from-export" ]; then
+        if [ -n "${BLOCKED_RECEIPT_STORE:-}" ]; then
+            for report in "$BLOCKED_RECEIPT_STORE"/pool-*/attempts/reverification; do
+                if [ -d "$report" ]; then
+                    printf '%s\\n' 'existing receipt writer' > "$report/result.tmp"
+                fi
+            done
+        fi
         echo attempt >> "$VERIFY_CALLS"
         if [ "$(wc -l < "$VERIFY_CALLS")" -le "$UNAVAILABLE_ROUNDS" ]; then
             echo "verifier service unavailable in fixture" >&2
@@ -779,6 +991,17 @@ done
 exec "$REAL_SYSTEMD_RUN" "$@"
 ''')
         unit.chmod(0o700)
+
+        def verify(store, source, *, outages=0, block_receipt=False):
+            store.mkdir()
+            calls = store / 'calls'
+            env = {'PATH': str(shim) + os.pathsep + os.environ['PATH'], 'VERIFY_CALLS': str(calls),
+                   'UNAVAILABLE_ROUNDS': str(outages), 'REAL_SYSTEMD_RUN': shutil.which('systemd-run'),
+                   'BLOCKED_RECEIPT_STORE': str(store) if block_receipt else None}
+            self.args[self.args.index('--store') + 1] = str(store)
+            result = self.run_harness('--verify-only', str(source), env_overrides=env)
+            return result, calls.read_text().splitlines()
+
         for case, source, outages, verdict, attempts in [
                 ('valid', saved, 0, 'verified', 1),
                 ('unproved', rejected, 0, 'rejected', 1),
@@ -787,17 +1010,12 @@ exec "$REAL_SYSTEMD_RUN" "$@"
                 ('unavailable', saved, 2, 'failed', 2)]:
             with self.subTest(case=case):
                 store = self.dir / ('verify-' + case)
-                store.mkdir()
-                calls = store / 'calls'
-                env = {'PATH': str(shim) + os.pathsep + os.environ['PATH'], 'VERIFY_CALLS': str(calls),
-                       'UNAVAILABLE_ROUNDS': str(outages), 'REAL_SYSTEMD_RUN': shutil.which('systemd-run')}
-                self.args[self.args.index('--store') + 1] = str(store)
-                result = self.run_harness('--verify-only', str(source), env_overrides=env)
+                result, calls = verify(store, source, outages=outages)
                 self.assertEqual(result.returncode == 0, verdict == 'verified', result.stderr)
                 row, = self.records(store)
                 validator.validate(row)
                 self.assertEqual(row['status'], verdict, row['detail'])
-                self.assertEqual(calls.read_text().splitlines(), ['attempt'] * attempts)
+                self.assertEqual(calls, ['attempt'] * attempts)
                 report = (Path(row['candidate']).parent / 'verification.txt').read_text()
                 self.assertEqual(re.findall(r'^Verification (\d+)$', report, re.MULTILINE),
                                  [str(index + 1) for index in range(attempts)])
@@ -810,6 +1028,24 @@ exec "$REAL_SYSTEMD_RUN" "$@"
                 for project in [candidate, *winners]:
                     for name in (primary, helper):
                         self.assertEqual((project / name).read_bytes(), (source / name).read_bytes())
+
+        for case, source, diagnostic in [('verified', saved, 'successful verification'),
+                                         ('rejected', rejected, 'verification rejected')]:
+            with self.subTest(blocked_receipt=case):
+                store = self.dir / ('verify-blocked-receipt-' + case)
+                result, calls = verify(store, source, block_receipt=True)
+                artifact_dir, = store.glob('pool-*/attempts/reverification')
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertIn(str(artifact_dir / 'result.json'), result.stderr)
+                self.assertIn(diagnostic, result.stderr)
+                self.assertIn('File exists', result.stderr)
+                self.assertEqual(calls, ['attempt'])
+                self.assertEqual((artifact_dir / 'result.tmp').read_text().strip(), 'existing receipt writer')
+                self.assertTrue((artifact_dir / 'verification.txt').is_file())
+                self.assertEqual(self.records(store), [])
+                self.assertEqual(list(store.glob('pool-*/results/**/winner')), [])
+                for name in (primary, helper):
+                    self.assertEqual((artifact_dir / 'candidate' / name).read_bytes(), (source / name).read_bytes())
 
         partial = self.dir / 'partial'
         shutil.copytree(saved, partial)
@@ -825,12 +1061,27 @@ exec "$REAL_SYSTEMD_RUN" "$@"
 
     def test_failed_docker_cleanup_retains_worktree_and_accounts_for_the_attempt(self):
         self.server.respond = lambda _: [call('submit', {})]
+        self.check_failed_docker_cleanup(fail_startup=False)
+
+    def test_failed_docker_startup_and_cleanup_keep_both_errors_and_the_worktree(self):
+        self.server.respond = lambda _: self.fail('failed sandbox startup contacted the model')
+        self.check_failed_docker_cleanup(fail_startup=True)
+
+    def check_failed_docker_cleanup(self, *, fail_startup):
         real_docker = shutil.which('docker')
         self.assertIsNotNone(real_docker)
         marker = self.dir / 'retained-container'
         shim = self.dir / 'docker'
         shim.write_text('''#!/bin/sh
 set -eu
+if [ "$FAIL_SANDBOX_HOME" = 1 ] && [ "$1" = exec ]; then
+    for arg do
+        if [ "$arg" = mkdir ]; then
+            echo "injected Docker home setup failure" >&2
+            exit 1
+        fi
+    done
+fi
 if [ "$1" = rm ] && [ "$2" = -f ] && [ ! -f "$RETAINED_CONTAINER" ]; then
     case "$3" in
         harness-pool-*) echo "$3" > "$RETAINED_CONTAINER"
@@ -842,20 +1093,30 @@ exec "$REAL_DOCKER" "$@"
 ''')
         shim.chmod(0o700)
         env = {'PATH': str(self.dir) + os.pathsep + os.environ['PATH'],
-               'REAL_DOCKER': real_docker, 'RETAINED_CONTAINER': str(marker)}
+               'REAL_DOCKER': real_docker, 'RETAINED_CONTAINER': str(marker),
+               'FAIL_SANDBOX_HOME': '1' if fail_startup else '0'}
         try:
             result = self.run_harness(env_overrides=env)
-            self.assertNotEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.returncode, 1, result.stderr)
             self.assertIn('cannot stop sandbox', result.stderr)
             row, = self.records()
             self.assert_attempt_contract(row)
             self.assertEqual(row['status'], 'cleanup_failed')
-            self.assertTrue(row['submitted'])
+            self.assertEqual(row['submitted'], not fail_startup)
             self.assertIsNone(row['candidate'])
             self.assertEqual(row['detail'], row['error'])
             self.assertIn('injected Docker cleanup failure', row['error'])
-            self.assertEqual(row['turns'], 1)
-            self.assertEqual((row['usage']['input_tokens'], row['usage']['output_tokens']), (11, 7))
+            if fail_startup:
+                self.assertEqual(row['termination'], 'startup_error')
+                for detail in (result.stderr, row['error']):
+                    self.assertIn('prepare Docker sandbox home', detail)
+                    self.assertIn('injected Docker home setup failure', detail)
+                    self.assertIn('injected Docker cleanup failure', detail)
+                self.assertEqual(row['turns'], 0)
+                self.assertEqual((row['usage']['input_tokens'], row['usage']['output_tokens']), (0, 0))
+            else:
+                self.assertEqual(row['turns'], 1)
+                self.assertEqual((row['usage']['input_tokens'], row['usage']['output_tokens']), (11, 7))
             source = Path('Proofs/Solution.lean')
             self.assertEqual((Path(row['root']) / source).read_bytes(), (Path(self.args[self.args.index('--template') + 1]) / source).read_bytes())
             events = [json.loads(line) for line in (self.dir / 'trace.jsonl').read_text().splitlines()]
@@ -937,19 +1198,21 @@ exec "$REAL_DOCKER" "$@"
         template = self.dir / 'template'
         shutil.copytree(ROOT / 'examples' / example, template)
         self.args[self.args.index('--template') + 1] = str(template)
-        primary, helper = 'Proofs/Solution.lean', 'Proofs/Helper.lean'
+        fixture = json.loads((ROOT / 'harness/contracts/v1/patch-trace.json').read_text())
+        helper, primary = fixture['summary']['paths']
         (template / 'proof-files.json').write_text(json.dumps([primary, helper]))
         config = json.loads((template / 'config.json').read_text())
         config['theorem_names'] = ['first', 'second']
         (template / 'config.json').write_text(json.dumps(config))
         first, second = 'theorem first : True := by sorry', 'theorem second : True := by sorry'
-        (template / helper).write_text(first + '\n')
-        (template / primary).write_text('import Proofs.Helper\n' + second + '\n')
+        support = 'Proofs/Support.lean'
+        (template / support).write_text('theorem EurekaSupport.witness : True := trivial\n')
+        for path, source in fixture['before'].items():
+            (template / path).write_bytes(source.encode())
         (template / 'Proofs/Challenge.lean').write_text(first + '\n' + second + '\n')
-        solved_first, solved_second = first.replace('sorry', 'trivial'), second.replace('sorry', 'exact first')
-        def batch(last):
-            return (f'*** Begin Patch\n*** Update File: {helper}\n@@\n-{first}\n+{solved_first}\n'
-                    f'*** Update File: {last}\n@@\n-{second}\n+{solved_second}\n*** End Patch')
+        protected = fixture['arguments']['patch'].replace('*** Update File: ' + primary,
+                                                        '*** Update File: Proofs/Challenge.lean')
+        child_source = fixture['after'][helper].rstrip('\n') + ' -- child only\n'
 
         lead_turn = child_turn = 0
         def respond(body):
@@ -959,18 +1222,18 @@ exec "$REAL_DOCKER" "$@"
                 child_turn += 1
                 if child_turn == 1:
                     return [call('read_file', {'path': helper}), call('read_file', {'path': primary})]
-                self.assertIn(solved_first, outputs[-2])
-                self.assertIn(solved_second, outputs[-1])
-                return [call('write_file', {'path': helper, 'content': solved_first + ' -- child only\n'}),
+                self.assertIn(fixture['after'][helper].splitlines()[-1], outputs[-2])
+                self.assertIn(fixture['after'][primary].splitlines()[-1], outputs[-1])
+                return [call('write_file', {'path': helper, 'content': child_source}),
                         call('finish', {'note': 'checked both sources'})]
             lead_turn += 1
             if lead_turn == 1:
-                return [call('apply_patch', {'patch': batch('Proofs/Challenge.lean')}),
+                return [call('apply_patch', {'patch': protected}),
                         call('read_file', {'path': helper})]
             if lead_turn == 2:
                 self.assertIn('outside the declared proof files', outputs[-2])
                 self.assertIn(first, outputs[-1])
-                return [call('apply_patch', {'patch': batch(primary)}),
+                return [call('apply_patch', fixture['arguments']),
                         call('spawn_subagents', {'tasks': [dict(label='check', instructions='inspect files')]})]
             if lead_turn == 3:
                 self.assertIn('started', json.loads(outputs[-1]))
@@ -980,7 +1243,7 @@ exec "$REAL_DOCKER" "$@"
                 return [call('wait_subagents', {})]
             handoff, = status['completed']
             self.assertIn('child only', handoff['files'][helper])
-            self.assertIn(solved_second, handoff['files'][primary])
+            self.assertEqual(fixture['after'][primary], handoff['files'][primary])
             return [call('submit', {})]
         self.server.respond = respond
         result = self.run_harness('--no-shell', timeout=timeout)
@@ -990,8 +1253,55 @@ exec "$REAL_DOCKER" "$@"
         self.assert_attempt_contract(child)
         self.assertEqual(lead['status'], 'verified')
         self.assertEqual(child['status'], 'finished')
-        self.assertEqual((Path(lead['candidate']) / helper).read_text(), solved_first + '\n')
+        trace = Path(self.args[self.args.index('--trace') + 1])
+        patch_events = [e for e in map(json.loads, trace.read_text().splitlines())
+                        if e['event'] in ('tool_start', 'tool') and e['name'] == 'apply_patch']
+        self.assertEqual([(e['event'], e['turn']) for e in patch_events],
+                         [('tool_start', 1), ('tool', 1), ('tool_start', 2), ('tool', 2)])
+        events = [e for e in patch_events if e['event'] == 'tool']
+        self.assertEqual([e['error'] for e in events], [True, False])
+        self.assertEqual(json.loads(events[1]['arguments']), fixture['arguments'])
+        self.assertEqual(events[1]['output'], 'Updated ' + ', '.join(sorted(fixture['after'])))
+        for path, source in fixture['after'].items():
+            self.assertEqual((Path(lead['candidate']) / path).read_bytes(), source.encode())
         self.assertIn('child only', (Path(child['candidate']) / helper).read_text())
+
+        winner, = store.glob('pool-*/results/**/winner/project')
+        for path in [support, 'lakefile.toml', 'lean-toolchain', 'proof-files.json', 'Proofs/Challenge.lean']:
+            self.assertEqual((winner / path).read_bytes(), (template / path).read_bytes(), path)
+
+    def test_truncated_submission_and_stream_context_limit_recover_to_a_verified_proof(self):
+        requests = []
+        def respond(body):
+            requests.append(body)
+            if len(requests) == 1:
+                self.server.response_extra = {'status': 'incomplete', 'incomplete_details': {'reason': 'max_output_tokens'}}
+                return [message('partial reasoning'), dict(call('submit', {}), status='incomplete', call_id='premature')]
+            if len(requests) == 2:
+                self.assertIn('max_output_tokens', body['input'][-1]['content'][0]['text'])
+                self.assertFalse(any(item.get('call_id') == 'premature' for item in body['input']))
+                self.server.response_extra = {}
+                self.server.disconnect_once = True
+                self.server.stream_prefix = [dict(type='error', **context_error()['error'])]
+                return []
+            if len(requests) == 3:
+                self.assertEqual(body['tool_choice'], 'none')
+                self.server.stream_prefix = []
+                return [message('Resume the addition proofs.')]
+            self.assertEqual(len(requests), 4)
+            self.assertIn('Resume the addition proofs.', json.dumps(body['input']))
+            return [call('write_file', {'path': 'Proofs/Solution.lean', 'content': PROOF}), call('submit', {})]
+
+        self.server.respond = respond
+        result = self.run_harness('--no-shell')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual([body['tool_choice'] for body in requests], ['auto', 'auto', 'none', 'auto'])
+        record, = self.records()
+        self.assert_attempt_contract(record)
+        self.assertEqual(record['status'], 'verified')
+        self.assertEqual(Path(record['candidate']).read_text(), PROOF)
+        events = list(map(json.loads, (self.dir/'trace.jsonl').read_text().splitlines()))
+        self.assertEqual([e['call_id'] for e in events if e['event'] == 'tool'], ['call-write_file', 'call-submit'])
 
     def test_model_failure_keeps_usage_and_candidate(self):
         # The second request fails with a 400. Usage and the candidate must survive.
@@ -1153,6 +1463,85 @@ exec "$REAL_DOCKER" "$@"
                 process.terminate()
                 process.communicate(timeout=60)
 
+    def test_restart_seeds_the_original_nondefault_target_and_verifies_it(self):
+        from jsonschema import Draft202012Validator
+
+        template = self.dir / 'template'
+        shutil.copytree(ROOT / 'examples/core', template)
+        target = 'Proofs/Alternate.lean'
+        (template / 'Proofs/Solution.lean').rename(template / target)
+        original = (template / target).read_bytes()
+        config = template / 'config.json'
+        config.write_text(json.dumps({**json.loads(config.read_text()), 'solution_module': 'Proofs.Alternate'}))
+        previous = self.dir / 'first run'
+        store = previous / 'store'
+        store.mkdir(parents=True)
+        task = 'Complete the two arithmetic theorems.'
+        for flag, value in [('--template', template), ('--store', store),
+                            ('--trace', previous / 'trace.jsonl'), ('--max-turns', 1)]:
+            self.args[self.args.index(flag) + 1] = str(value)
+        self.server.respond = lambda _: [call('write_file', {'path': target, 'content': PROOF})]
+        unfinished = self.run_harness('--target', target, '--prompt', task)
+        self.assertEqual(unfinished.returncode, 2, unfinished.stderr)
+        saved, = self.records(store)
+        self.assertEqual(saved['status'], 'not_submitted', saved)
+        self.assertEqual(Path(saved['candidate']).read_text(), PROOF)
+
+        resumed_reads = []
+
+        def respond(body):
+            output = [item['output'] for item in body['input'] if item['type'] == 'function_call_output']
+            if not output:
+                self.assertIn(task, json.dumps(body['input']))
+                return [call('read_file', {'path': target})]
+            resumed_reads.extend(output)
+            return [call('submit', {})]
+
+        self.server.respond = respond
+        resumed = self.dir / 'second run'
+        env = dict(os.environ, IMAGE=os.environ['HARNESS_IMAGE'], PACKAGES=os.environ['HARNESS_PACKAGES'],
+                   BASE_URL=f'http://127.0.0.1:{self.server.server_port}', MODEL='scripted',
+                   MAX_TURNS='2', LOGPROBS='false', NO_BEARER_AUTH='true', RETRIEVAL='0', NETWORK='none')
+        launch = subprocess.run([ROOT / 'scripts/restart.sh', previous, resumed], cwd=ROOT, env=env,
+                                capture_output=True, text=True, timeout=15)
+        self.assertEqual(launch.returncode, 0, launch.stderr)
+        pid = int((resumed / 'pid').read_text())
+        try:
+            fd = os.pidfd_open(pid)
+        except ProcessLookupError:
+            pass  # The background controller can fail before opening the pidfd.
+        else:
+            try:
+                poller = select.poll()
+                poller.register(fd, select.POLLIN)
+                if not poller.poll(90_000):
+                    signal.pidfd_send_signal(fd, signal.SIGTERM)
+                    poller.poll(15_000)
+                    self.fail(f'Restarted controller timed out:\n{(resumed / "run.log").read_text()}')
+            finally:
+                os.close(fd)
+        log = (resumed / 'run.log').read_text()
+        self.assertFalse(self.server.errors, self.server.errors)
+        read, = resumed_reads
+        self.assertIn('Nat.add_comm a b', read)
+        self.assertIn('Nat.two_mul n', read)
+        self.assertIn('VERIFIED ', log)
+        winner, = (resumed / 'store').glob(f'pool-*/results/**/winner/project/{target}')
+        self.assertEqual(winner.read_text(), PROOF)
+        verified, = self.records(resumed / 'store')
+        self.assertEqual(verified['status'], 'verified', verified)
+        self.args[self.args.index('--trace') + 1] = str(resumed / 'trace.jsonl')
+        self.assert_attempt_contract(verified)
+        self.assertEqual((template / target).read_bytes(), original)
+        self.assertEqual(Path(saved['candidate']).read_text(), PROOF)
+
+        settings_path, = store.glob('pool-*/workflow.json')
+        settings = json.loads(settings_path.read_text())
+        schema = json.loads((ROOT / 'harness/contracts/v1/run-workflow.schema.json').read_text())
+        Draft202012Validator.check_schema(schema)
+        Draft202012Validator(schema).validate(settings)
+        self.assertEqual(settings, {'workflow': 'autoprove', 'task': task, 'target': target})
+
     def test_failed_verification_is_recoverable(self):
         # The template still has sorries, so this fails, but the candidate and
         # report must still be saved.
@@ -1167,6 +1556,32 @@ exec "$REAL_DOCKER" "$@"
 
     @unittest.skipUnless(os.getenv('HARNESS_RETRIEVAL_IMAGE'), 'set HARNESS_RETRIEVAL_IMAGE and start retrieval')
     def test_retrieval_in_sandbox(self):
+        self.args[self.args.index('--image') + 1] = os.environ['HARNESS_RETRIEVAL_IMAGE']
+        self.check_retrieval('--network', os.getenv('HARNESS_RETRIEVAL_NETWORK', 'eureka-dev-agents'))
+
+    @unittest.skipUnless(os.getenv('HARNESS_TAPIS_TEST_BACKEND') and os.getenv('HARNESS_RETRIEVAL_IMAGE'),
+                         'requires a TACC pod image, backend and local retrieval service')
+    def test_retrieval_for_tapis_pod(self):
+        backend = os.environ['HARNESS_TAPIS_TEST_BACKEND']
+        (ROOT / 'runs').mkdir(exist_ok=True)
+        store = Path(tempfile.mkdtemp(dir=ROOT / 'runs', prefix='tapis-search-'))
+        print(f'Tapis retrieval test artifacts: {store}', flush=True)
+        self.args[self.args.index('--store') + 1] = str(store)
+        self.args[self.args.index('--trace') + 1] = str(store / 'trace.jsonl')
+        try:
+            self.check_retrieval('--tapis-backend', backend, '--cpus', '1', '--memory-mib', '8192',
+                                 '--tools-image', os.environ['HARNESS_RETRIEVAL_IMAGE'],
+                                 '--tools-network', os.getenv('HARNESS_RETRIEVAL_NETWORK', 'eureka-dev-agents'),
+                                 store=store, timeout=int(os.getenv('TAPIS_START_TIMEOUT', '900')) + 600)
+        finally:
+            for pod in store.glob('pool-*/attempts/*/tapis/pod.json'):
+                if not pod.with_name('deleted').is_file():
+                    self.addCleanup(subprocess.run, [backend, 'delete', str(pod.parent)], check=True, timeout=400)
+        pod, = store.glob('pool-*/attempts/*/tapis/pod.json')
+        self.assertTrue(pod.with_name('deleted').is_file())
+        self.assertFalse(pod.with_name('identity').exists())
+
+    def check_retrieval(self, *args, store=None, timeout=420):
         # Local search and Loogle, including a bad query followed by a good one.
         # The hosted tools are only checked for presence.
         turns = 0
@@ -1186,9 +1601,7 @@ exec "$REAL_DOCKER" "$@"
             observed[:] = [i['output'] for i in body['input'] if i.get('type') == 'function_call_output']
             return [dict(type='message', role='assistant', content=[dict(type='output_text', text='search smoke complete')])]
         self.server.respond = respond
-        self.args[self.args.index('--image') + 1] = os.environ['HARNESS_RETRIEVAL_IMAGE']
-        result = self.run_harness('--network', os.getenv('HARNESS_RETRIEVAL_NETWORK', 'eureka-dev-agents'),
-                                  '--mcp', str(ROOT/'tools/retrieval/mcp.json'))
+        result = self.run_harness(*args, '--mcp', str(ROOT/'tools/retrieval/mcp.json'), timeout=timeout)
         self.assertEqual(result.returncode, 2, result.stderr)
         self.assertEqual(len(observed), 4, result.stderr)
         self.assertIn('Nat.add_comm', observed[0])
@@ -1196,7 +1609,7 @@ exec "$REAL_DOCKER" "$@"
         self.assertIn('add_comm_nat', observed[1])
         self.assertTrue(observed[2].startswith('ERROR:'), observed[2])
         self.assertIn('Nat.mul_comm', observed[3])
-        record, = self.records()
+        record, = self.records(store)
         self.assertEqual(Path(record['candidate']).read_bytes(), (self.template/'Proofs/Solution.lean').read_bytes())
 
     def test_extra_mcp_preserves_its_schema_and_arguments(self):
@@ -1237,9 +1650,28 @@ for line in sys.stdin:
         self.assertIn('fixture failure', outputs[1]['output'])
         # Lean diagnostics are completed probes. They must not be counted as MCP failures.
         self.assertFalse(outputs[2]['error'], outputs[2])
-        probes = json.loads(outputs[2]['output'])
+        probes = self.lean_check_results(outputs[2]['output'])
         self.assertTrue(probes[0]['success'], probes)
         self.assertFalse(probes[1]['success'], probes)
+
+    def test_lean_check_returns_a_verdict_for_every_command_in_a_large_batch(self):
+        long_command = '#check Nat -- ' + 'λ' * 36000
+        commands = [long_command, '#check missing_batch_fixture', '#check Bool']
+        self.args[self.args.index('--max-turns') + 1] = '1'
+        self.server.respond = lambda _: [call('lean_check', {'commands': commands})]
+        result = self.run_harness()
+        self.assertEqual(result.returncode, 2, result.stderr)
+        events = [json.loads(line) for line in (self.dir / 'trace.jsonl').read_text().splitlines()]
+        output, = [event for event in events if event['event'] == 'tool']
+        self.assertFalse(output['error'])
+        rows = self.lean_check_results(output['output'])
+        self.assertEqual([row['success'] for row in rows], [True, False, True])
+        self.assertTrue(rows[0]['truncated'])
+        self.assertTrue(long_command.startswith(rows[0]['command']))
+        self.assertIn('missing_batch_fixture', json.dumps(rows[1]['messages']))
+        self.assertEqual(rows[2]['command'], '#check Bool')
+        if sample := os.getenv('HARNESS_LEAN_CHECK_SAMPLE'):
+            Path(sample).write_text(json.dumps(output, ensure_ascii=False) + '\n')
 
     def test_golf_can_verify_a_shorter_file_at_the_turn_limit(self):
         template = self.dir / 'golf-template'
@@ -1304,8 +1736,10 @@ for line in sys.stdin:
         self.server.respond = lambda _: self.fail('verify-only called the model')
         candidate = self.dir/'seed.lean'
         candidate.write_text(PROOF)
-        result = self.run_harness('--verify-only', str(candidate))
-        self.assertEqual(result.returncode, 0, result.stderr)
+        result = self.run_harness('--verify-only', str(candidate), env_overrides={
+            'DEEPSEEK_API_KEY': None, 'OPENAI_API_KEY': None})
+        codes = json.loads((ROOT / 'harness/contracts/v1/cli-exit.json').read_text())['runExitCodes']
+        self.assertEqual(result.returncode, codes['completed'], result.stderr)
         self.assertIn('VERIFIED', result.stdout)
         row, = self.records()
         self.assertEqual(row['status'], 'verified')

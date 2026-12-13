@@ -1,0 +1,24 @@
+name: Pod name cache on macOS
+on:
+  pull_request:
+    paths:
+      - scripts/tapis-pod.py
+      - harness/tests/test_pod_name_claims.py
+      - harness/tests/test_tapis_pods.py
+      - .github/workflows/pod-cache.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  claims:
+    runs-on: macos-15
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          persist-credentials: false
+      - name: Share cached names across concurrent threads and processes
+        working-directory: harness/tests
+        run: python3 -m unittest -v test_pod_name_claims test_tapis_pods.PodStartupTests.test_concurrent_attempts_claim_each_name_once

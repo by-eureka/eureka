@@ -1,0 +1,11 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Harness run workflow settings",
+  "type": "object",
+  "required": ["workflow", "task", "target"],
+  "properties": {
+    "workflow": {"type": "string", "minLength": 1},
+    "task": {"type": "string"},
+    "target": {"type": "string", "minLength": 1}
+  }
+}

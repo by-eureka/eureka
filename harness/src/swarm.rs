@@ -517,6 +517,8 @@ impl Job {
             cache_dir: None,
             capture_requests: false,
             mcp: vec![],
+            tools_image: None,
+            tools_network: None,
             seed: self.seed.clone().filter(|_| !self.seed_as_text),
             verify_only: None,
             trace: self.attempt.join("trace.jsonl"),

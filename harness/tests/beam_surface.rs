@@ -5,7 +5,7 @@
 //! cargo test --test beam_surface -- --ignored --nocapture
 
 use harness::beam::{Beam, host_server};
-use harness::lean_text::command_line;
+use harness::lean_text::{command_line, tactic_block};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 
@@ -139,6 +139,10 @@ async fn every_lean_operation_works() {
     let ok = call(&beam, root, "lean_run_at", json!({"path": "Proofs/Solution.lean", "version": version, "line": 1, "character": 2, "text": "omega"})).await;
     assert_eq!(ok["success"], true);
     assert_eq!(ok["proof_state"]["goals"], json!([]));
+    let pasted = tactic_block(" skip\n\u{2003}omega");
+    let grouped = call(&beam, root, "lean_run_at", json!({"path": "Proofs/Solution.lean", "version": version, "line": 1, "character": 2, "text": pasted})).await;
+    assert_eq!(grouped["success"], true, "{grouped}");
+    assert_eq!(grouped["proof_state"]["goals"], json!([]));
     let bad = call(&beam, root, "lean_run_at", json!({"path": "Proofs/Solution.lean", "version": version, "line": 1, "character": 2, "text": "exact rfl"})).await;
     assert_eq!(bad["success"], false);
     assert!(bad["messages"][0]["text"].as_str().unwrap().contains("rfl"));

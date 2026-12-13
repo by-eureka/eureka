@@ -97,7 +97,8 @@ fn str_arg<'a>(args: &'a Value, key: &str) -> Result<&'a str> {
 fn truncate(mut text: String) -> String {
     // Keep the head and tail, cut on char boundaries (Lean output is full of Unicode).
     if text.len() > MAX_OUTPUT {
-        let keep = MAX_OUTPUT / 2;
+        // Reserve room for the omission marker, including the byte count.
+        let keep = (MAX_OUTPUT - 48) / 2;
         let head = text.floor_char_boundary(keep);
         let tail = text.ceil_char_boundary(text.len() - keep);
         text = format!(
@@ -271,17 +272,22 @@ impl Tool for ApplyPatch {
                 {
                     // A remote write may succeed before its acknowledgement is lost.
                     // Include the failing path when restoring the pre-patch contents.
+                    let mut failures = Vec::new();
                     for (written, (original, _)) in edits.range::<&RelPath, _>(..=*path).rev() {
                         if let Err(rollback) = ctx
                             .sandbox
                             .write_file(&ctx.root, written, original.as_bytes())
                             .await
                         {
-                            ctx.stop.cancel();
-                            bail!(
-                                "write failed at {path}: {error}; cannot restore {written}: {rollback}; attempt stopped"
-                            );
+                            failures.push(format!("cannot restore {written}: {rollback}"));
                         }
+                    }
+                    if !failures.is_empty() {
+                        ctx.stop.cancel();
+                        bail!(
+                            "write failed at {path}: {error}; {}; attempt stopped",
+                            failures.join("; ")
+                        );
                     }
                     return Err(
                         error.context(format!("patch reverted after write failed at {path}"))
@@ -345,11 +351,14 @@ impl Tool for Shell {
     fn call<'a>(&'a self, args: Value, ctx: &'a Ctx) -> BoxFuture<'a, Result<String>> {
         Box::pin(async move {
             let command = str_arg(&args, "command")?;
-            let timeout = args
-                .get("timeout_seconds")
-                .and_then(Value::as_u64)
-                .map(Duration::from_secs)
-                .unwrap_or(self.timeout);
+            let timeout = match args.get("timeout_seconds") {
+                Some(value) => Duration::from_secs(
+                    value
+                        .as_u64()
+                        .context("timeout_seconds must be an integer in 1..1800")?,
+                ),
+                None => self.timeout,
+            };
             if !(1..=1800).contains(&timeout.as_secs()) {
                 bail!("timeout_seconds must be 1..1800");
             }
@@ -374,7 +383,7 @@ impl Tool for LeanCheck {
     fn spec(&self) -> ToolSpec {
         spec(
             "lean_check",
-            "Run Lean commands speculatively in the real context of the target file (same imports and definitions) and return Lean's messages, in milliseconds. Use it to check lemma statements (`#check @Nat.gcd_comm`), search (`exact?` inside an `example`), evaluate (`#eval`), or test a whole `example : ... := by ...`. Each command must be a single top-level command (one `#check` checks one term); pass several in `commands` and they run concurrently. The command runs just before the last declaration of the file, so every earlier definition and lemma is in scope. Nothing is written to disk. Never create scratch files or run `lake env lean` for this.",
+            "Run Lean commands speculatively in the real context of the target file (same imports and definitions) and return Lean's messages, in milliseconds. Use it to check lemma statements (`#check @Nat.gcd_comm`), search (`exact?` inside an `example`), evaluate (`#eval`), or test a whole `example : ... := by ...`. Each command must be a single top-level command (one `#check` checks one term); pass several in `commands` and they run concurrently. Results follow input order. Oversized results have truncated: true and may carry a diagnostic preview. The command runs just before the last declaration of the file, so every earlier definition and lemma is in scope. Nothing is written to disk. Never create scratch files or run `lake env lean` for this.",
             json!({"type": "object", "properties": {
                 "text": {"type": "string", "description": "One top-level Lean command."},
                 "path": {"type": "string", "description": "Declared proof file; defaults to the primary target."},
@@ -385,18 +394,17 @@ impl Tool for LeanCheck {
     }
     fn call<'a>(&'a self, args: Value, ctx: &'a Ctx) -> BoxFuture<'a, Result<String>> {
         Box::pin(async move {
-            let mut commands: Vec<String> = args
-                .get("commands")
-                .and_then(Value::as_array)
-                .map(|a| {
-                    a.iter()
-                        .filter_map(Value::as_str)
-                        .map(str::to_owned)
-                        .collect()
-                })
-                .unwrap_or_default();
-            if let Some(text) = args.get("text").and_then(Value::as_str) {
-                commands.insert(0, text.to_owned());
+            let mut commands = Vec::new();
+            if args.get("text").is_some() {
+                commands.push(str_arg(&args, "text")?);
+            }
+            if let Some(batch) = args.get("commands") {
+                let batch = batch
+                    .as_array()
+                    .context("commands must be an array of strings")?;
+                for command in batch {
+                    commands.push(command.as_str().context("each command must be a string")?);
+                }
             }
             if commands.is_empty() {
                 bail!("pass `text` or `commands`");
@@ -429,10 +437,10 @@ impl Tool for LeanCheck {
                     .with_context(|| format!("lean_check command {text:?}"))?;
                 // Keep only what the model needs: the command, success flag and messages.
                 Ok::<_, anyhow::Error>(match serde_json::from_str::<Value>(&out) {
-                    Ok(v) if v.get("messages").is_some() => {
+                    Ok(v) if v["success"].is_boolean() && v.get("messages").is_some() => {
                         json!({"command": text, "success": v["success"], "messages": v["messages"]})
                     }
-                    _ => json!({"command": text, "raw": truncate(out)}),
+                    _ => json!({"command": text, "raw": out}),
                 })
             });
             // Drain every probe before returning an infrastructure error. Ordinary
@@ -441,9 +449,57 @@ impl Tool for LeanCheck {
                 .await
                 .into_iter()
                 .collect::<Result<_>>()?;
-            Ok(truncate(serde_json::to_string(&results)?))
+            Ok(probe_results(results))
         })
     }
+}
+
+// Keep the batch parseable, including a verdict for each probe, when Lean emits
+// a very long diagnostic or the echoed command itself exceeds the reply budget.
+fn probe_results(mut results: Vec<Value>) -> String {
+    let full = serde_json::to_string(&results).expect("serializing probe results");
+    if full.len() <= MAX_OUTPUT {
+        return full;
+    }
+    let per_result = (MAX_OUTPUT - 2) / results.len() - 1; // array brackets and separators
+    for row in &mut results {
+        if row.to_string().len() <= per_result {
+            continue;
+        }
+        let command = json_prefix(row["command"].as_str().unwrap(), per_result / 2);
+        row["command"] = json!(command);
+        row["truncated"] = json!(true);
+        if row.to_string().len() > per_result {
+            let detail = row
+                .get("raw")
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+                .unwrap_or_else(|| row["messages"].to_string());
+            let mut summary = json!({"command": row["command"], "truncated": true, "preview": ""});
+            if let Some(success) = row["success"].as_bool() {
+                summary["success"] = json!(success);
+            }
+            let available = per_result - summary.to_string().len();
+            summary["preview"] = json!(json_prefix(&detail, available));
+            *row = summary;
+        }
+    }
+    Value::Array(results).to_string()
+}
+
+// JSON escaping can expand control characters to six bytes. Measure the encoded
+// prefix so the limit also holds for diagnostics containing quotes and newlines.
+fn json_prefix(text: &str, budget: usize) -> &str {
+    let mut end = text.floor_char_boundary(text.len().min(budget));
+    while serde_json::to_string(&text[..end])
+        .expect("serializing a string")
+        .len()
+        - 2
+        > budget
+    {
+        end = text.floor_char_boundary(end / 2);
+    }
+    &text[..end]
 }
 
 // --- Submit -----------------------------------------------------------------
@@ -554,3 +610,7 @@ impl Tool for ExtraTool {
         })
     }
 }
+
+#[cfg(test)]
+#[path = "../tests/unit/tools.rs"]
+mod tests;

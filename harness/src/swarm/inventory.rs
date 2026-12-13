@@ -107,8 +107,8 @@ mod tests {
     use super::*;
     use std::{fs, process::Command};
 
-    #[test]
-    fn planning_and_source_ranges_use_the_commit_even_if_the_checkout_changes() {
+    #[tokio::test]
+    async fn planning_and_source_ranges_use_the_commit_even_if_the_checkout_changes() {
         let tmp = tempfile::tempdir().unwrap();
         let repo = tmp.path();
         let git = |args: &[&str]| {
@@ -142,15 +142,25 @@ mod tests {
         ]);
         fs::write(repo.join("lib/example.c"), "locally edited\n").unwrap();
         let output = repo.join("plan.json");
-        let make = || Inventory {
-            repo: repo.to_path_buf(),
-            revision: "HEAD".into(),
-            prefix: Some("lib".into()),
-            extension: vec!["c".into()],
-            output: output.clone(),
+        let make = || {
+            crate::dispatch(crate::command().try_get_matches_from([
+                "harness",
+                "swarm",
+                "plan",
+                "--repo",
+                repo.to_str().unwrap(),
+                "--revision",
+                "HEAD",
+                "--prefix",
+                "lib",
+                "--extension",
+                "c",
+                "--output",
+                output.to_str().unwrap(),
+            ]))
         };
-        make().write().unwrap();
-        assert!(make().write().is_err());
+        assert_eq!(make().await.unwrap(), std::process::ExitCode::SUCCESS);
+        assert!(make().await.is_err());
         let (mut plan, _) = Plan::load(&output, repo).unwrap();
         assert_eq!(plan.tasks.len(), 1);
         let s = &mut plan.tasks[0].sources[0];

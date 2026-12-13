@@ -52,6 +52,7 @@ impl Fixture {
             memory_mib: 512,
             cpus: 1.0,
             pids: 64,
+            tools: None,
             env: vec![("HARNESS_TEST_VAR".into(), "visible".into())],
         }
     }

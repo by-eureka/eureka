@@ -1,0 +1,22 @@
+{
+  "version": 1,
+  "before": {
+    "Proofs/Solution.lean": "import Proofs.«Shared Lemma α»\ntheorem second : True := by sorry\n",
+    "Proofs/Shared Lemma α.lean": "import Proofs.Support\ntheorem first : True := by sorry\n"
+  },
+  "arguments": {
+    "patch": "*** Begin Patch\r\n*** Update File: Proofs/Shared Lemma α.lean\r\n@@\r\n-theorem first : True := by sorry\r\n+theorem first : True := by exact EurekaSupport.witness\r\n*** Update File: Proofs/Solution.lean\r\n@@\r\n-theorem second : True := by sorry\r\n+theorem second : True := by exact first\r\n*** End Patch"
+  },
+  "after": {
+    "Proofs/Solution.lean": "import Proofs.«Shared Lemma α»\ntheorem second : True := by exact first\n",
+    "Proofs/Shared Lemma α.lean": "import Proofs.Support\ntheorem first : True := by exact EurekaSupport.witness\n"
+  },
+  "summary": {
+    "paths": [
+      "Proofs/Shared Lemma α.lean",
+      "Proofs/Solution.lean"
+    ],
+    "added": 2,
+    "removed": 2
+  }
+}

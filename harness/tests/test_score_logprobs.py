@@ -7,6 +7,7 @@ from pathlib import Path
 import runpy
 import tempfile
 import unittest
+import urllib.error
 from unittest.mock import patch
 
 
@@ -89,6 +90,68 @@ class ScoreLogprobsTests(unittest.TestCase):
                 with self.assertRaisesRegex(SystemExit, "Scoring failed: Missing"):
                     runpy.run_path(str(SCRIPT), run_name="__main__")
             self.assertFalse(output.exists())
+
+    def test_rejects_ambiguous_sequences_and_invalid_ids(self):
+        for choices in (None, [], [{}, {}]):
+            with self.subTest(choices=choices), self.assertRaisesRegex(ValueError, "one scored sequence"):
+                SCORER["token_scores"]({"choices": choices})
+        for ids in (None, [], [10], [True, 20], [10, -1]):
+            data = response()
+            data["choices"][0]["prompt_token_ids"] = ids
+            with self.subTest(ids=ids), self.assertRaisesRegex(ValueError, "prompt token IDs"):
+                SCORER["token_scores"](data)
+
+    def test_cli_input_errors_and_existing_output_do_not_contact_provider(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            prompt, out = Path(tmp) / "input", Path(tmp) / "scores"
+            for text, flags, reason in (
+                ("abc", [], "Set MODEL"),
+                ("[1,2]", ["--model", "m", "--token-ids", "--continuation", str(prompt)], "whole sequence"),
+                ("[1,-2]", ["--model", "m", "--token-ids"], "nonnegative integers"),
+                ("", ["--model", "m"], "Input is empty"),
+                ("valid", ["--model", "m"], "Output already exists"),
+            ):
+                prompt.write_text(text)
+                if text == "valid":
+                    out.write_text("keep this result")
+                with self.subTest(reason=reason), patch.dict(os.environ, {}, clear=True), \
+                     patch("sys.stderr", new_callable=io.StringIO) as errors, patch("urllib.request.urlopen") as http, \
+                     patch("sys.argv", [str(SCRIPT), str(prompt), "--output", str(out), *flags]):
+                    with self.assertRaises(SystemExit) as error:
+                        SCORER["main"]()
+                    self.assertEqual(error.exception.code, 2)
+                    self.assertIn(reason, errors.getvalue())
+                    http.assert_not_called()
+            self.assertEqual(out.read_text(), "keep this result")
+
+    def test_invalid_provider_metadata_leaves_output_available_for_retry(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            prompt, out = root / "ids.json", root / "scores.json"
+            prompt.write_text("[10,20,30]")
+            malformed = dict(response(), diagnostic=float("nan"))
+            argv = [str(SCRIPT), str(prompt), "--token-ids", "--model", "example", "--output", str(out)]
+            with patch.dict(os.environ, {}, clear=True), patch("sys.argv", argv), \
+                 patch("urllib.request.urlopen", side_effect=[io.BytesIO(json.dumps(data).encode())
+                                                             for data in (malformed, response())]) as send:
+                with self.assertRaisesRegex(SystemExit, "Scoring failed"):
+                    runpy.run_path(str(SCRIPT), run_name="__main__")
+                self.assertEqual(list(root.iterdir()), [prompt])
+                SCORER["main"]()
+                self.assertIsNone(send.call_args.args[0].get_header("Authorization"))
+            self.assertEqual(json.loads(out.read_bytes())["request"]["prompt"], [10, 20, 30])
+
+    def test_http_failure_reports_status_without_echoing_the_response(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            prompt, out = Path(tmp) / "input", Path(tmp) / "scores.json"
+            prompt.write_text("example")
+            error = urllib.error.HTTPError("http://localhost", 503, "Unavailable", {}, io.BytesIO(b"internal body"))
+            argv = [str(SCRIPT), str(prompt), "--output", str(out), "--model", "example"]
+            with patch("sys.argv", argv), patch.dict(os.environ, {}, clear=True), patch("urllib.request.urlopen", side_effect=error):
+                with self.assertRaises(SystemExit) as failure:
+                    runpy.run_path(str(SCRIPT), run_name="__main__")
+            self.assertEqual(str(failure.exception), "Scoring failed: HTTP 503 Unavailable")
+            self.assertFalse(out.exists())
 
 
 if __name__ == "__main__":

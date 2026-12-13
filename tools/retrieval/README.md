@@ -15,7 +15,9 @@ Start a fresh run with the retrieval client and service network selected:
 RETRIEVAL=1 scripts/run.sh examples/core runs/with-search
 ```
 
-If you invoke the harness binary directly, pass `--image eureka-agent:dev --network eureka-dev-agents --mcp tools/retrieval/mcp.json`.
+For local Docker attempts with the harness binary, pass `--image eureka-agent:dev --network eureka-dev-agents --mcp tools/retrieval/mcp.json`.
+
+For [TACC pod attempts](../../harness/deploy/tapis/README.md#search-from-a-pod), keep `--image` set to the versioned pod image and `--network none`. Add `--mcp tools/retrieval/mcp.json --tools-image "$AGENT_IMAGE" --tools-network "$RETRIEVAL_NETWORK"` after sourcing `scripts/env.sh`. These options run all extra MCP servers on the controller. The harness checks that the client image exists locally and that the network is internal before provisioning a pod. Without these options, extra MCP servers still run in the attempt sandbox.
 
 ## Tools
 
@@ -57,7 +59,9 @@ tools/retrieval/.venv/bin/pip install -r tools/retrieval/requirements.txt
 tools/retrieval/.venv/bin/python -m unittest discover -s tools/retrieval/tests -v
 ```
 
-There is also an end-to-end test. With the runtime image built and retrieval running, set `HARNESS_PACKAGES` and `HARNESS_IMAGE` and run:
+The offline suite drives the shipped MCP client over stdio and the HTTP service on loopback. A scripted Loogle process supplies the index responses. CI measures statements and branches across the four retrieval Python modules.
+
+To test against the prepared Mathlib index, run the full sandbox lifecycle. With the runtime image built and retrieval running, set `HARNESS_PACKAGES` and `HARNESS_IMAGE` and run:
 
 ```sh
 HARNESS_RETRIEVAL_IMAGE=eureka-agent:dev python3 harness/tests/lifecycle.py Lifecycle.test_retrieval_in_sandbox -v
@@ -66,3 +70,5 @@ HARNESS_RETRIEVAL_IMAGE=eureka-agent:dev python3 harness/tests/lifecycle.py Life
 It uses scripted model responses and only the local searches, so it costs nothing.
 
 Upstream code and provider attribution are in [NOTICE](NOTICE).
+
+[Prepared Mathlib CI](../../.github/workflows/retrieval-lifecycle.yml) runs the same case on changes to the harness or retrieval service. It checks the published image's Mathlib revision, builds the index, and runs both searches from the sandbox.

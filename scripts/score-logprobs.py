@@ -23,6 +23,7 @@ import math
 import os
 from pathlib import Path
 import sys
+import tempfile
 import urllib.error
 import urllib.request
 
@@ -115,9 +116,14 @@ def main():
         "provenance": "rescored", "scored_at": datetime.now(timezone.utc).isoformat(),
         "endpoint": url, "request": body, "response": response, "tokens": tokens,
     }
-    with args.output.open("x", encoding="utf-8") as output:
-        json.dump(record, output, ensure_ascii=False, allow_nan=False)
-        output.write("\n")
+    # Expose the complete record only after serialization and close succeed.
+    # A second scorer may have finished this same output during our request.
+    with tempfile.TemporaryDirectory(dir=args.output.parent) as tmp:
+        staged = Path(tmp) / "scores.json"
+        with staged.open("w", encoding="utf-8") as output:
+            json.dump(record, output, ensure_ascii=False, allow_nan=False)
+            output.write("\n")
+        os.link(staged, args.output)
     print(f"Saved {sum(t['logprob'] is not None for t in tokens)}/{len(tokens)} token scores to {args.output}")
 
 

@@ -1,0 +1,9 @@
+[run]
+branch = True
+source = tools/retrieval
+omit = */tests/*
+relative_files = True
+
+[report]
+precision = 2
+show_missing = True

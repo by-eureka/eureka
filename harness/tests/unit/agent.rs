@@ -1,16 +1,11 @@
 use super::*;
 use crate::{
-    beam::Beam,
     model_fixture::{Model, Reply, call, message},
-    sandbox::{Sandbox, SandboxSpec},
-    tapis::TapisSpec,
     tools::{Finish, FinishReport, ReadFile, Role, Submit, WriteFile},
-    trace::Trace,
     workflow::Workflow,
 };
-use std::{fs, path::Path, sync::Mutex};
+use std::fs;
 use tempfile::TempDir;
-use worktrees::RelPath;
 
 const TASK: &str = "Prove the equality in Main.lean";
 const RULES: &str = "Preserve the supplied statement.";
@@ -24,54 +19,7 @@ struct Attempt {
 impl Attempt {
     async fn new() -> Self {
         let dir = tempfile::tempdir().unwrap();
-        let root = dir.path().join("project");
-        let artifacts = dir.path().join("capture");
-        fs::create_dir(&root).unwrap();
-        fs::create_dir(&artifacts).unwrap();
-        fs::write(
-            root.join("Main.lean"),
-            "theorem count : 1 + 1 = 2 := by sorry\n",
-        )
-        .unwrap();
-        fs::write(root.join("Helper.lean"), "def helper := 2\n").unwrap();
-        let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
-        let mut command = tokio::process::Command::new("python3");
-        command.arg(fixtures.join("agent_mcp.py"));
-        let beam = Beam::spawn(command, &root).await.unwrap();
-        let sandbox = Sandbox::create(
-            &SandboxSpec {
-                image: "fixture".into(),
-                tapis: Some(TapisSpec {
-                    backend: fixtures.join("agent_files.sh"),
-                    artifacts: dir.path().join("pods"),
-                }),
-                network: "none".into(),
-                packages: root.clone(),
-                run_id: "unit".into(),
-                memory_mib: 64,
-                cpus: 1.0,
-                pids: 16,
-                env: vec![],
-            },
-            "lead",
-            &root,
-        )
-        .await
-        .unwrap();
-        let target = RelPath::new("Main.lean").unwrap();
-        let ctx = Ctx {
-            id: "lead".into(),
-            role: Role::Lead,
-            root,
-            proof_files: vec![target.clone(), RelPath::new("Helper.lean").unwrap()],
-            target,
-            beam: Arc::new(beam),
-            sandbox: Arc::new(sandbox),
-            trace: Arc::new(Trace::open(&dir.path().join("trace.jsonl")).unwrap()),
-            ending: Mutex::new(None),
-            artifacts,
-            stop: Default::default(),
-        };
+        let ctx = crate::tool_fixture::context(dir.path()).await;
         let config = AgentConfig {
             max_turns: 4,
             cache_dir: None,
@@ -146,15 +94,39 @@ async fn tool_calls_preserve_order_errors_usage_and_the_first_terminal_action() 
     }
     assert_eq!(outputs[4]["output"], format!("[end of file]\n{PROOF}"));
     let events = attempt.events();
-    let calls: Vec<_> = events
+    for kind in ["tool_start", "tool"] {
+        let calls: Vec<_> = events
+            .iter()
+            .filter(|e| e["event"] == kind)
+            .map(|e| (e["call_id"].as_str().unwrap(), e["turn"].as_u64()))
+            .collect();
+        assert_eq!(
+            calls,
+            [
+                ("unknown", Some(1)),
+                ("bad-json", Some(1)),
+                ("bad-path", Some(1)),
+                ("write", Some(1)),
+                ("read", Some(1)),
+                ("done", Some(2))
+            ],
+            "{kind}"
+        );
+    }
+    let partial_trace: Vec<Value> = events
         .iter()
-        .filter(|e| e["event"] == "tool")
-        .map(|e| e["call_id"].as_str().unwrap())
+        .filter(|e| matches!(e["event"].as_str(), Some("tool_start" | "tool")))
+        .filter(|e| matches!(e["call_id"].as_str(), Some("read" | "done")))
+        .map(|e| {
+            json!({"event":e["event"], "attempt":e["attempt"], "turn":e["turn"],
+                   "call_id":e["call_id"], "name":e["name"]})
+        })
         .collect();
-    assert_eq!(
-        calls,
-        ["unknown", "bad-json", "bad-path", "write", "read", "done"]
-    );
+    let expected: Vec<Value> = include_str!("../../contracts/v1/tool-turns.jsonl")
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(partial_trace, expected);
 }
 
 #[tokio::test]
@@ -199,9 +171,9 @@ async fn incomplete_plain_text_and_report_continuations_do_not_submit_a_proof() 
     let model = Model::new(
         vec![
             Reply::Terminal(
-                "response.incomplete",
+                "response.completed",
                 vec![message("partial")],
-                json!({"incomplete_details":{"reason":"max_output_tokens"}}),
+                json!({"status":"incomplete","incomplete_details":{"reason":"max_output_tokens"}}),
             ),
             Reply::Items(vec![message("finding")]),
             Reply::Items(vec![call("finish_report", "blank", json!({"note":"  "}))]),
@@ -310,7 +282,7 @@ async fn compaction_preserves_files_task_usage_and_unique_request_numbers() {
     attempt.config.max_turns = 1;
     let model = Model::new(
         vec![
-            Reply::ContextLimit,
+            Reply::Events(vec![json!({"type":"error","code":"context_length_exceeded","message":"history is full"})]),
             Reply::Items(vec![message("Resume at count")]),
             Reply::Items(vec![call("submit", "done", json!({}))]),
         ],

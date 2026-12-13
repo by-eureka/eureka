@@ -17,7 +17,7 @@ use crate::tools::{
     ApplyPatch, BeamTool, Ctx, ExtraTool, Finish, FinishReport, LeanCheck, ReadFile, ReadGuide,
     Role, Shell, Submit, Tool, WriteFile,
 };
-use crate::trace::{Trace, artifact};
+use crate::trace::{Trace, artifact, json_artifact};
 use crate::workflow::{Guides, Workflow};
 use anyhow::{Context, Result, anyhow, bail};
 use futures::future::BoxFuture;
@@ -33,6 +33,15 @@ use worktrees::{Error, Frozen, PublishOutcome, Published, Task, Verified};
 fn source_lines(bytes: &[u8]) -> usize {
     bytes.iter().filter(|&&byte| byte == b'\n').count()
         + usize::from(!bytes.is_empty() && !bytes.ends_with(b"\n"))
+}
+
+fn append_attempt_error(error: &mut Option<String>, detail: String) {
+    if let Some(existing) = error {
+        existing.push('\n');
+        existing.push_str(&detail);
+    } else {
+        *error = Some(detail);
+    }
 }
 
 /// Everything the attempts of one run share. Per-attempt state is in tools::Ctx.
@@ -132,12 +141,15 @@ impl AttemptResult {
         report
     }
 
+    fn save_receipt(&self, report: &Value) -> Result<()> {
+        let path = self.artifacts.join("result.json");
+        artifact(&path, &serde_json::to_vec_pretty(report)?)
+            .with_context(|| format!("write {}", path.display()))
+    }
+
     fn record_end(&self, trace: &Trace) -> Result<()> {
         let report = self.report();
-        artifact(
-            &self.artifacts.join("result.json"),
-            &serde_json::to_vec_pretty(&report)?,
-        )?;
+        self.save_receipt(&report)?;
         trace.event(&self.id, "attempt_end", report);
         trace.check()
     }
@@ -251,11 +263,9 @@ impl Harness {
             } else {
                 &self.client
             };
-            artifact(
+            json_artifact(
                 &artifacts.join("routing.json"),
-                &serde_json::to_vec(
-                    &json!({"model":model.config.model,"role":format!("{role:?}")}),
-                )?,
+                &json!({"model":model.config.model,"role":format!("{role:?}")}),
             )?;
             self.trace.event(
                 &id,
@@ -307,7 +317,7 @@ impl Harness {
             let mut sandbox = None;
             let mut note = None;
             // Errors in here still fall through to the cleanup below.
-            let mut outcome = match async {
+            let (mut outcome, startup_cleanup_failed) = match async {
                 let s = Arc::new(Sandbox::create(&self.sandbox, &id, &root).await?);
                 sandbox = Some(s.clone());
                 if root.join("proof-files.json").is_file() {
@@ -373,7 +383,17 @@ impl Harness {
                     let server = Arc::new(
                         tokio::time::timeout(
                             Duration::from_secs(30),
-                            Beam::connect(s.command(&config.command, &args), None),
+                            Beam::connect(
+                                Sandbox::controller_tool(
+                                    &self.sandbox,
+                                    &id,
+                                    &root,
+                                    &config.command,
+                                    &args,
+                                )?
+                                .unwrap_or_else(|| s.command(&config.command, &args)),
+                                None,
+                            ),
                         )
                         .await
                         .context("extra MCP startup timeout")??,
@@ -409,15 +429,18 @@ impl Harness {
             }
             .await
             {
-                Ok(outcome) => outcome,
-                Err(error) => Outcome {
-                    error: Some(format!("startup: {error:#}")),
-                    termination: "startup_error".into(),
-                    ..Default::default()
-                },
+                Ok(outcome) => (outcome, false),
+                Err(error) => (
+                    Outcome {
+                        error: Some(format!("startup: {error:#}")),
+                        termination: "startup_error".into(),
+                        ..Default::default()
+                    },
+                    error.is::<crate::sandbox::StartupCleanupFailed>(),
+                ),
             };
             if let Err(error) = children.lock().await.close().await {
-                outcome.error = Some(format!("child cleanup: {error:#}"));
+                append_attempt_error(&mut outcome.error, format!("child cleanup: {error:#}"));
             }
             self.usage.lock().unwrap().add(&outcome.usage);
             let mut result = AttemptResult {
@@ -447,29 +470,31 @@ impl Harness {
             } else {
                 Ok(())
             };
-            if let Some(sandbox) = sandbox
-                && let Err(error) = sandbox.close().await
-            {
+            let cleanup_error = match sandbox {
+                Some(sandbox) => sandbox
+                    .close()
+                    .await
+                    .err()
+                    .map(|error| format!("{error:#}")),
+                None if startup_cleanup_failed => outcome.error.take(),
+                None => None,
+            };
+            if let Some(error) = cleanup_error {
                 if self.sandbox.tapis.is_some() {
                     // A pod cannot write the private host copy. Verify the collected files and
                     // let the run's final prune retry deletion, even if verification fails.
-                    self.trace.event(
-                        &id,
-                        "pod_cleanup_deferred",
-                        json!({"error": format!("{error:#}")}),
-                    );
+                    self.trace
+                        .event(&id, "pod_cleanup_deferred", json!({"error": error}));
                 } else {
                     // A live Docker writer may still hold the host bind mount.
                     std::mem::forget(attempt);
-                    result.verdict = Verdict::CleanupFailed {
-                        root: root.clone(),
-                        error: format!("{error:#}"),
-                    };
-                    result.record_end(&self.trace)?;
-                    bail!(
-                        "{id}: cannot stop sandbox; retained {}: {error:#}",
+                    let message = format!(
+                        "{id}: cannot stop sandbox; retained {}: {error}",
                         root.display()
                     );
+                    result.verdict = Verdict::CleanupFailed { root, error };
+                    result.record_end(&self.trace)?;
+                    bail!(message);
                 }
             }
             // Freeze the declared files once the captured host copy has no sandbox writers.
@@ -495,7 +520,7 @@ impl Harness {
             }) {
                 Ok(frozen) => Some(frozen),
                 Err(error) => {
-                    outcome.error = Some(format!("capture: {error:#}"));
+                    append_attempt_error(&mut outcome.error, format!("capture: {error:#}"));
                     None
                 }
             };
@@ -517,10 +542,7 @@ impl Harness {
             // Persist progress before any verifier process can fail.
             let mut pending = result.report();
             pending["status"] = json!(if verify_lead { "verifying" } else { "captured" });
-            artifact(
-                &result.artifacts.join("result.json"),
-                &serde_json::to_vec_pretty(&pending)?,
-            )?;
+            result.save_receipt(&pending)?;
             result.verdict = match (outcome.error, frozen) {
                 // Something broke (model, cleanup, capture). That says nothing
                 // about the proof, so it's Failed rather than Rejected.
@@ -554,6 +576,10 @@ impl Harness {
     pub async fn publish(self: &Arc<Self>, verified: Verified) -> Result<Published> {
         let task = self.task.clone();
         let outcome = tokio::task::spawn_blocking(move || task.publish(verified)).await?;
+        self.record_publication(outcome)
+    }
+
+    fn record_publication(&self, outcome: Result<PublishOutcome, Error>) -> Result<Published> {
         let published = match outcome {
             Ok(PublishOutcome::Committed(p)) | Ok(PublishOutcome::AlreadyWon(p)) => p,
             Err(Error::CommitUncertain { published, source }) => {
@@ -600,7 +626,7 @@ impl Harness {
         }
         let mut winner = None;
         let mut reports = Vec::new();
-        let mut error = None;
+        let mut errors = Vec::new();
         while let Some(joined) = running.join_next().await {
             match joined.map_err(anyhow::Error::from).and_then(|r| r) {
                 Ok(result) => {
@@ -623,29 +649,42 @@ impl Harness {
                         match self.publish(v).await {
                             Ok(p) => winner = Some(p),
                             Err(e) => {
-                                error = Some(e);
+                                errors.push(e);
                                 self.stop.cancel();
                             }
                         }
                     }
                 }
                 Err(e) => {
-                    error = Some(e);
+                    errors.push(e);
                     self.stop.cancel();
                 }
             }
         }
         // Also catches containers left by a panicking task, after every task joins.
-        if let Some(tapis) = &self.sandbox.tapis {
-            tapis.prune().await?;
+        let pruned = if let Some(tapis) = &self.sandbox.tapis {
+            tapis.prune().await
         } else {
-            crate::sandbox::prune(&self.sandbox.run_id).await?;
-        }
+            crate::sandbox::prune(&self.sandbox.run_id)
+                .await
+                .map(|_| ())
+        };
         self.trace.event(
             "harness",
             "run_end",
             json!({"usage": self.usage.lock().unwrap().clone()}),
         );
+        let error = errors
+            .into_iter()
+            .reduce(|first, other| first.context(format!("another lead failed ({other:#})")));
+        if let Err(prune_error) = pruned {
+            return match error {
+                Some(error) => {
+                    Err(error.context(format!("sandbox prune also failed ({prune_error:#})")))
+                }
+                None => Err(prune_error),
+            };
+        }
         if let Some(error) = error {
             return Err(error);
         }
@@ -657,25 +696,38 @@ impl Harness {
 /// Retry only operational verifier failures, once, using the identical saved bytes
 /// in another fresh trusted tree. Both reports survive regardless of the verdict.
 pub async fn verify_candidate(frozen: Frozen, dir: &Path) -> Result<Verified, Error> {
+    let path = dir.join("verification.txt");
     let mut reports = String::new();
-    for round in 1..=2 {
-        // `verify` consumes `frozen`, so keep the bytes for a retry.
-        let frozen = frozen.clone();
-        let result = tokio::task::spawn_blocking(move || frozen.verify())
-            .await
-            .unwrap_or_else(|e| Err(Error::VerifierFailed(std::io::Error::other(e))));
-        let report = match &result {
-            Ok(v) => v.report().to_owned(),
-            Err(e) => e.to_string(),
-        };
-        reports.push_str(&format!("Verification {round}\n{report}\n"));
-        artifact(&dir.join("verification.txt"), reports.as_bytes())
-            .map_err(|e| Error::VerifierFailed(std::io::Error::other(e.to_string())))?;
-        if round == 2 || !matches!(result, Err(Error::VerifierFailed(_))) {
-            return result;
-        }
+    let result = verify_and_record(frozen.clone(), &path, &mut reports, 1).await?;
+    if matches!(result, Err(Error::VerifierFailed(_))) {
+        verify_and_record(frozen, &path, &mut reports, 2).await?
+    } else {
+        result
     }
-    unreachable!()
+}
+
+// Keep report I/O errors separate from verifier failures that can be retried.
+async fn verify_and_record(
+    frozen: Frozen,
+    path: &Path,
+    reports: &mut String,
+    round: usize,
+) -> Result<Result<Verified, Error>, Error> {
+    let result = tokio::task::spawn_blocking(move || frozen.verify())
+        .await
+        .unwrap_or_else(|e| Err(Error::VerifierFailed(std::io::Error::other(e))));
+    let report = match &result {
+        Ok(v) => v.report().to_owned(),
+        Err(e) => e.to_string(),
+    };
+    reports.push_str(&format!("Verification {round}\n{report}\n"));
+    artifact(path, reports.as_bytes()).map_err(|error| {
+        Error::VerifierFailed(std::io::Error::other(format!(
+            "write {}: {error:#}\n{reports}",
+            path.display()
+        )))
+    })?;
+    Ok(result)
 }
 
 struct Subagents {

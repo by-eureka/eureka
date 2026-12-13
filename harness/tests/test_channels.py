@@ -84,6 +84,34 @@ store = Path(sys.argv[sys.argv.index('--store') + 1])
                 self.assertEqual(argv[argv.index('--packages') + 1], str(self.root / 'lean-packages-dev'))
                 self.assertEqual('--mcp' in argv, retrieval == '1')
 
+    def test_pod_search_keeps_the_worker_image_and_network_isolated(self):
+        for mode, backend in [('0', ['--tapis-backend', 'pod.py']),
+                              ('1', ['--tapis-backend', 'pod.py']),
+                              ('1', ['--tapis-backend=pod.py'])]:
+            with self.subTest(mode=mode, backend=backend):
+                run = self.root / f'pods-{mode}-{len(backend)}'
+                result = self.script('run.sh', self.root, run, *backend, RETRIEVAL=mode,
+                                     IMAGE='pod:qualified', AGENT_IMAGE='client:local',
+                                     RETRIEVAL_NETWORK='local-agents')
+                self.assertEqual(result.returncode, 0, result.stderr)
+                saved = run / 'store/argv.json'
+                for _ in range(100):
+                    if saved.exists():
+                        break
+                    time.sleep(0.02)
+                argv = json.loads(saved.read_text())
+                self.assertEqual(argv[argv.index('--image') + 1], 'pod:qualified')
+                self.assertEqual(argv[argv.index('--network') + 1], 'none')
+                for flag in ('--mcp', '--tools-image', '--tools-network'):
+                    self.assertEqual(flag in argv, mode == '1')
+                if mode == '1':
+                    self.assertEqual(argv[argv.index('--tools-image') + 1], 'client:local')
+                    self.assertEqual(argv[argv.index('--tools-network') + 1], 'local-agents')
+        result = self.script('run.sh', self.root, self.root / 'no-image',
+                             '--tapis-backend', 'pod.py', RETRIEVAL='1')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('versioned TACC pod image', result.stderr)
+
     def test_retrieval_setup_and_stop_use_the_dev_project(self):
         for script in ('setup-retrieval.sh', 'stop-services.sh'):
             result = self.script(script)

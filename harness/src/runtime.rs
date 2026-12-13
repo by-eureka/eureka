@@ -63,6 +63,41 @@ pub fn validate_packages(template: &Path, packages: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Resolve controller tools before provisioning pods. Only an internal Docker
+/// network can carry retrieval traffic. Use the inspected IDs for every helper.
+pub async fn controller_tools(
+    image: &str,
+    network: &str,
+    docker: &Path,
+) -> Result<(String, String)> {
+    let image_id = tokio::process::Command::new(docker)
+        .args(["image", "inspect", "--format={{.Id}}", "--", image])
+        .output()
+        .await?;
+    let network_id = tokio::process::Command::new(docker)
+        .args([
+            "network",
+            "inspect",
+            "--format={{if .Internal}}{{.Id}}{{end}}",
+            "--",
+            network,
+        ])
+        .output()
+        .await?;
+    ensure!(
+        image_id.status.success() && !image_id.stdout.trim_ascii().is_empty(),
+        "cannot inspect tools image {image}"
+    );
+    ensure!(
+        network_id.status.success() && !network_id.stdout.trim_ascii().is_empty(),
+        "expected an internal Docker network for controller tools: {network}"
+    );
+    Ok((
+        String::from_utf8(image_id.stdout)?.trim().to_owned(),
+        String::from_utf8(network_id.stdout)?.trim().to_owned(),
+    ))
+}
+
 /// Resolve the image to an immutable ID and compare its compiler to the verifier's.
 /// Called once per run. Verification-only runs never start Docker.
 pub async fn validate_image(image: &str, template: &Path) -> Result<String> {

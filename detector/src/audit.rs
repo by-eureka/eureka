@@ -101,6 +101,7 @@ fn spec(packages: PathBuf, image: &str, root: &Path) -> SandboxSpec {
         image: image.into(),
         packages,
         tapis: None,
+        tools: None,
         network: "none".into(),
         run_id: format!(
             "swarm-audit-{}",

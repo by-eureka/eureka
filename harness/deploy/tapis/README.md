@@ -13,7 +13,7 @@ docker buildx bake -f harness/deploy/tapis/bake.hcl pod --load
 docker push "$IMAGE"
 ```
 
-The build contexts admit only the dev template, the SDK Dockerfile and the pod entrypoint. The worker runs as an unprivileged user and its prepared Lean and Mathlib files are owned by root. Proof commands inherit a syscall filter that prevents opening internet sockets. The optional Docker retrieval network is available with the Docker backend.
+The build contexts admit only the dev template, the SDK Dockerfile and the pod entrypoint. The worker runs as an unprivileged user and its prepared Lean and Mathlib files are owned by root. Proof commands inherit a syscall filter that prevents opening internet sockets. The controller can provide [search tools](#search-from-a-pod) without connecting the pod to a network.
 
 ## Start a remote attempt
 
@@ -27,6 +27,28 @@ export LOGPROBS=false  # DeepSeek can omit probabilities for tool calls
 export TAPIS_SCRATCH_MIB=4096
 scripts/run.sh examples/simple runs/tapis-example \
   --tapis-backend "$PWD/scripts/tapis-pod.py" --cpus 1 --memory-mib 8192
+```
+
+## Search from a pod
+
+Keep `IMAGE` set to the versioned pod image from the previous example. Start [retrieval](../../../tools/retrieval/README.md) on the controller, then enable it for a fresh run.
+
+```bash
+scripts/setup-retrieval.sh
+RETRIEVAL=1 scripts/run.sh examples/simple runs/tapis-search \
+  --tapis-backend "$PWD/scripts/tapis-pod.py" --cpus 1 --memory-mib 8192
+```
+
+Each lead and helper runs Lean and Beam in its own pod. The controller runs the search client in a temporary container on the internal retrieval network. Local search reads the starting project and its prepared packages through read-only mounts. Use Beam's workspace tools to find edits made inside the pod. Loogle uses the local Mathlib index. The other search providers receive the queries sent to them.
+
+For an end-to-end check with a scripted model, use the test environment from [Test a pod deployment](#test-a-pod-deployment) and run the following from the repository root. This allocates one real pod, checks local declaration search and Loogle, then verifies pod cleanup.
+
+```bash
+source scripts/env.sh
+HARNESS_PACKAGES="$PACKAGES" HARNESS_IMAGE="$IMAGE" \
+  HARNESS_RETRIEVAL_IMAGE="$AGENT_IMAGE" HARNESS_RETRIEVAL_NETWORK="$RETRIEVAL_NETWORK" \
+  HARNESS_TAPIS_TEST_BACKEND="$PWD/scripts/tapis-pod.py" \
+  python3 harness/tests/lifecycle.py -v Lifecycle.test_retrieval_for_tapis_pod
 ```
 
 ## Size a run

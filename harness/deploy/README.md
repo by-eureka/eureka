@@ -22,6 +22,8 @@ The default template, image and packages must be upgraded together. Before calli
 
 After setup, look for the printed **Runtime image** and **Prepared packages** paths. [Start a proof run](../../docs/runs.md#start-a-proof-run) using the same checkout.
 
+If Docker startup and cleanup both fail, the attempt's `result.json` records both errors and the path to the retained workspace. The controller retries container removal by run label before exiting.
+
 ### Change the toolchain
 
 Read the template’s `lean-toolchain` and `lake-manifest.json` together. For an upgrade, pin Mathlib, regenerate the manifest, then build into a new image tag and package directory. The setup script reads the compiler from `examples/simple/lean-toolchain`. Add official archive digests for new releases to [lean-releases.json](lean-releases.json). The [native test matrix](../../.github/workflows/test.yml) records the compiler versions exercised by CI.
@@ -82,6 +84,10 @@ scripts/build.sh --detector
 HARNESS_PACKAGES="$PWD/lean-packages-dev" HARNESS_IMAGE=eureka-lean:dev .venv/bin/python harness/tests/lifecycle.py -v
 ```
 
+### Coverage
+
+CI fails when a gated module drops below its threshold. Most controller modules, the verifier, the worktrees library, the Python helpers and retrieval require full line coverage. The CLI, model client and search have slightly lower floors, set in the [workflow](../../.github/workflows/test.yml). The README badge records the combined first-party line coverage of the Rust, Python helper and retrieval reports at commit `dd533f6`: 6,032 of 6,046 lines (99.7%). Update it from the same CI artifacts when the figure changes.
+
 The `rust-unit-coverage` CI job reports lines, functions and regions per source file for the harness library, CLI and worktrees library. It includes in-source test code compiled into those targets. The [workflow](../../.github/workflows/test.yml) pins the coverage tool and records two LLVM JSON reports. To reproduce the reports on Linux with the same `cargo-llvm-cov` and `llvm-tools-preview` installed, run these from the repository root:
 
 ```bash
@@ -89,7 +95,9 @@ cargo llvm-cov --locked --manifest-path harness/Cargo.toml --lib --bins
 cargo llvm-cov --locked --manifest-path worktrees/Cargo.toml --lib
 ```
 
-The lifecycle suite uses scripted HTTP responses with real Docker, Beam and verification. The optional retrieval case runs only when `HARNESS_RETRIEVAL_IMAGE` is set and its service is running. To test a host native Beam installation, set `HARNESS_BEAM_MCP` to its executable and `HARNESS_PACKAGES` to matching dependencies, then run `cargo test --locked --manifest-path harness/Cargo.toml --test beam_surface -- --ignored --nocapture`. Its `lean-toolchain` selector must resolve to that installation through elan.
+On Linux, install the measurement and dashboard dependencies with `python -m pip install coverage==7.13.4 -r harness/requirements.txt` in your test virtual environment. Run `bash harness/tests/python-coverage.sh /tmp/eureka-helper-coverage` with the environment active. The `harness-python-coverage` CI artifact contains `unit.json` for isolated tests and `regression.json` for the full helper suite. Both reports count every tracked Python program in `scripts/` and `harness/` outside the tests. Retrieval has its own report.
+
+The lifecycle suite uses scripted HTTP responses with real Docker, Beam and verification. The prepared Mathlib CI job also runs the model smoke CLI and checks the saved proof for each example. The optional retrieval case runs only when `HARNESS_RETRIEVAL_IMAGE` is set and its service is running. To test a host native Beam installation, set `HARNESS_BEAM_MCP` to its executable and `HARNESS_PACKAGES` to matching dependencies, then run `cargo test --locked --manifest-path harness/Cargo.toml --test beam_surface -- --ignored --nocapture`. Its `lean-toolchain` selector must resolve to that installation through elan.
 
 For a bounded real-model check, set `DEEPSEEK_API_KEY` in the environment and run:
 

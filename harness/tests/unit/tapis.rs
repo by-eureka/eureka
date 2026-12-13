@@ -1,6 +1,6 @@
 use super::*;
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::symlink;
 use tempfile::{TempDir, tempdir};
 
 struct Backend {
@@ -16,37 +16,9 @@ impl Backend {
             artifacts: temp.path().join("run artifacts"),
         };
         fs::create_dir(&spec.artifacts).unwrap();
-        fs::write(
-            &spec.backend,
-            r#"#!/bin/sh
-set -eu
-op=$1
-state=$2
-shift 2
-case "$op" in
-create)
-    mkdir -p "$state"
-    printf '%s\n' "$@" > "$state/create-args"
-    test -d "$1" || { echo 'project missing' >&2; exit 1; }
-    touch "$state/pod.json"
-    cat "$1/startup-reply"
-    ;;
-exec) printf '%s\n' "$@"; cat ;;
-write) cat > "$state/$1" ;;
-read)
-    if test "$1" = failed-transfer; then exec cat "$state/$1" >&2; fi
-    exec cat "$state/$1"
-    ;;
-delete)
-    if test -e "$state/busy"; then echo 'still running' >&2; exit 1; fi
-    test ! -e "$state/deleted"
-    touch "$state/deleted"
-    ;;
-esac
-"#,
-        )
-        .unwrap();
-        fs::set_permissions(&spec.backend, fs::Permissions::from_mode(0o700)).unwrap();
+        // Keep the backend path with spaces while executing a fixture that no test writes.
+        let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/tapis_pod.sh");
+        symlink(fixture, &spec.backend).unwrap();
         Self { temp, spec }
     }
 
@@ -125,21 +97,90 @@ async fn create_exec_and_transfer_use_the_backend_protocol() {
 }
 
 #[tokio::test]
+async fn concurrent_sandbox_cleanup_shares_success_and_retries_failure() {
+    use crate::sandbox::{Sandbox, SandboxSpec};
+    let backend = Backend::new();
+    let root = backend.temp.path();
+    fs::write(root.join("startup-reply"), "pod-one\n").unwrap();
+    let sandbox = Sandbox::create(
+        &SandboxSpec {
+            tapis: Some(backend.spec.clone()),
+            image: "fixture".into(),
+            network: "none".into(),
+            packages: root.into(),
+            run_id: "unit".into(),
+            memory_mib: 128,
+            cpus: 1.0,
+            pids: 16,
+            tools: None,
+            env: vec![],
+        },
+        "lead",
+        root,
+    )
+    .await
+    .unwrap();
+    let state = backend.state("lead");
+    fs::write(state.join("busy"), "").unwrap();
+    let err = sandbox.close().await.unwrap_err();
+    assert!(err.to_string().contains("still running"), "{err:#}");
+    fs::remove_file(state.join("busy")).unwrap();
+
+    let (owner, other) = tokio::join!(sandbox.close(), sandbox.close());
+    owner.unwrap();
+    other.unwrap();
+    sandbox.close().await.unwrap();
+    assert!(state.join("deleted").is_file());
+    assert_eq!(
+        fs::read_to_string(state.join("delete-calls")).unwrap(),
+        "delete\ndelete\n",
+        "one failed delete and one successful retry",
+    );
+}
+
+#[tokio::test]
 async fn startup_requires_a_successful_backend_and_a_pod_identifier() {
     let backend = Backend::new();
     let missing = backend.temp.path().join("missing");
+    let (failed, started) = tokio::join!(
+        backend.spec.create("absent", &missing, "image", 128, 1.0),
+        backend.start(b"pod-one\n"),
+    );
+    let error = failed.err().expect("missing project started a pod");
+    let missing_state = backend.state("absent");
+    assert!(
+        error.to_string().contains("project missing"),
+        "missing-project startup returned {error:#}; backend recorded create arguments: {}",
+        missing_state.join("create-args").is_file()
+    );
+    assert!(!missing_state.join("pod.json").exists());
+    let (id, pod) = started.expect("concurrent valid project should still start");
+    assert_eq!(id, "pod-one");
+    assert!(backend.state("lead").join("pod.json").is_file());
+    pod.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn startup_rejects_invalid_or_blank_pod_identifiers() {
+    let backend = Backend::new();
     let error = backend
-        .spec
-        .create("lead", &missing, "image", 128, 1.0)
+        .start(&[0xff])
         .await
         .err()
-        .unwrap();
-    assert!(error.to_string().contains("project missing"));
-    assert!(backend.start(&[0xff]).await.is_err());
+        .expect("invalid UTF-8 was accepted as a pod identifier");
+    assert!(
+        error.downcast_ref::<std::string::FromUtf8Error>().is_some(),
+        "invalid pod identifier returned {error:#}"
+    );
     for reply in [b"".as_slice(), b" \n "] {
-        assert!(
-            backend.start(reply).await.is_err(),
-            "empty pod identifier was accepted"
+        let error = backend
+            .start(reply)
+            .await
+            .err()
+            .expect("empty pod identifier was accepted");
+        assert_eq!(
+            error.to_string(),
+            "Tapis startup returned an empty pod identifier"
         );
     }
 }

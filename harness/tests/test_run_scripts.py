@@ -112,7 +112,10 @@ class RunScripts(unittest.TestCase):
         args = json.loads((reviewed/'launch.json').read_text())
         self.assertEqual(args[args.index('--workflow') + 1], 'review')
         self.assertIn('Check the bound on n.', args[args.index('--prompt') + 1])
-        (pool / 'workflow.json').write_text(json.dumps({'workflow':'disprove', 'task':'Refute the bound.'}))
+        self.assertFalse(any(arg.startswith('--target') for arg in args))
+        (pool / 'workflow.json').write_text(json.dumps({
+            'workflow': 'disprove', 'task': 'Refute the bound.', 'target': 'Lib/Proof with spaces.lean'
+        }))
 
         paths = ['A.lean', 'Lib/B.lean']
         (pool / 'source' / 'proof-files.json').write_text(json.dumps(paths))
@@ -126,10 +129,22 @@ class RunScripts(unittest.TestCase):
                                 capture_output=True, text=True, timeout=5)
         self.assertEqual(result.returncode, 0, result.stderr)
         metadata = json.loads((new / 'restart.json').read_text())
-        self.assertEqual(json.loads((new / 'launch.json').read_text())[-len(headers):], headers)
+        args = json.loads((new / 'launch.json').read_text())
+        self.assertEqual(args[args.index('--workflow') + 1], 'prove')
+        self.assertIn('--target=Lib/Proof with spaces.lean', args)
+        self.assertEqual(args[-len(headers):], headers)
         self.assertEqual(metadata['seed'], str(bundle))
         self.assertEqual(metadata['seed_files_sha256'], {name: hashlib.sha256(name.encode()).hexdigest()
                                                          for name in paths})
+        for index, override in enumerate([['--target', 'Lib/B.lean'], ['--target=Lib/B.lean']]):
+            with self.subTest(override=override):
+                new = root / f'override-{index}'
+                result = subprocess.run([str(scripts/'restart.sh'), str(self.run), str(new), *override],
+                                        capture_output=True, text=True, timeout=5)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                args = json.loads((new / 'launch.json').read_text())
+                self.assertEqual(args[-len(override):], override)
+                self.assertFalse(any(arg.startswith('--target') for arg in args[:-len(override)]))
 
 
 if __name__ == '__main__':

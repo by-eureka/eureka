@@ -14,9 +14,10 @@ DECL = re.compile(LEAD + rf"(?P<kind>{KINDS})\s+(?P<name>[\w'.]+)")
 
 def qualify(path: Path, wanted: set[int]) -> dict[int, str]:
     scopes, names = [], {}
+    last_line = max(wanted)
     with path.open(errors="replace") as source:
         for line_number, line in enumerate(source, 1):
-            if line_number > max(wanted):
+            if line_number > last_line:
                 break
             stripped = line.strip()
             if match := re.match(r"namespace\s+([\w.']+)", stripped):
@@ -31,6 +32,7 @@ def qualify(path: Path, wanted: set[int]) -> dict[int, str]:
 
 
 async def local_search(root: Path, query: str, limit: int) -> dict:
+    root = root.resolve()
     pattern = LEAD + rf"(?:{KINDS})\s+[\w'.]*{re.escape(query.rsplit('.', 1)[-1])}[\w'.]*(?:\s|:|$)"
     command = [
         "rg",
