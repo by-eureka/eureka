@@ -197,14 +197,7 @@ async fn review_precedes_proof_and_the_release_survives_only_an_unchanged_replay
     );
 
     let mut replies = reviews("faithful");
-    replies.push(Reply::Items(vec![
-        call(
-            "write_file",
-            "proof",
-            json!({"path":"Proofs/Solution.lean","content":SOLUTION}),
-        ),
-        call("submit", "submit", json!({})),
-    ]));
+    replies.push(proof(SOLUTION));
     let model = Model::new(replies, false).await;
     let url = model.client.config.base_url.clone();
     let work = repo.join("work");
@@ -255,5 +248,157 @@ async fn review_precedes_proof_and_the_release_survives_only_an_unchanged_replay
     assert!(String::from_utf8(out.stderr)?.contains("changed, start a new run"));
     assert!(result(&work)?.is_null());
     assert!(exported.join("Proofs/Accepted/question.lean").is_file());
+    Ok(())
+}
+
+fn proof(content: &str) -> Reply {
+    Reply::Items(vec![
+        call(
+            "write_file",
+            "proof",
+            json!({"path":"Proofs/Solution.lean","content":content}),
+        ),
+        call("submit", "submit", json!({})),
+    ])
+}
+
+fn sketch(lemmas: Value, solution: &str) -> Reply {
+    Reply::Items(vec![call(
+        "finish_report",
+        "plan",
+        json!({"lemmas": lemmas, "solution": solution}),
+    )])
+}
+
+#[tokio::test]
+#[ignore = "requires development Docker image, detector and HARNESS_PACKAGES"]
+async fn only_a_checked_reduction_can_send_work_to_peers() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let repo = dir.path();
+    setup(repo)?;
+    let work = repo.join("work");
+    let model = Model::new(reviews("faithful"), false).await;
+    let opts = ["--review-only", "--decompose", "2"];
+    assert!(
+        run_with(repo, &work, &model.client.config.base_url, &opts)
+            .await?
+            .status
+            .success()
+    );
+    assert_eq!(model.finish().await.len(), 3);
+    assert!(!work.join("decomposition").exists());
+
+    let left = "theorem addOne : (1 : Nat) + 1 = Nat.succ 1 := by sorry\n";
+    let right = "theorem succOne : Nat.succ 1 = 2 := by sorry\n";
+    let lemmas = json!([
+        {"id":"left","theorem":"addOne","lean":left},
+        {"id":"right","theorem":"succOne","lean":right},
+    ]);
+    let solution = TARGET.replace("sorry", "exact addOne.trans succOne");
+    let model = Model::new(
+        vec![
+            sketch(lemmas.clone(), &solution),
+            proof(&left.replace("sorry", "rfl")),
+            proof(&right.replace("sorry", "rfl")),
+        ],
+        false,
+    )
+    .await;
+    let url = model.client.config.base_url.clone();
+    let opts = ["--jobs", "1", "--decompose", "2"];
+    assert!(run_with(repo, &work, &url, &opts).await?.status.success());
+    let calls = model.finish().await;
+    assert_eq!(calls.len(), 3);
+    assert_eq!(calls[0]["tools"].as_array().unwrap().len(), 1);
+    let read =
+        |file: &str| -> Result<Value> { Ok(serde_json::from_slice(&fs::read(work.join(file))?)?) };
+    let conditional = read("decomposition/conditional/conditional.json")?;
+    assert_eq!(conditional["status"], "conditional");
+    assert_eq!(conditional["assumed_tasks"], json!(["left", "right"]));
+    let report = read("proof/report.json")?;
+    assert_eq!(report["tasks"].as_object().unwrap().len(), 3);
+    assert!(
+        report["tasks"]["question"]["evidence"]["note"]
+            .as_str()
+            .unwrap()
+            .contains("comparator replay")
+    );
+    let release = result(&work)?;
+    let audit = read(release["audit"].as_str().unwrap())?;
+    assert_eq!(audit["targets"], audit["baseline_targets"]);
+    assert_eq!(audit["open_evidence"], json!([]));
+    assert_eq!(audit["claim_reviews"]["question"]["answer"], "faithful");
+    assert_eq!(audit["plan_sha256"], conditional["plan_sha256"]);
+    assert_eq!(
+        fs::read_to_string(work.join("locked/question.lean"))?,
+        TARGET
+    );
+    // Resume the saved reduction, including when the flag has been omitted.
+    assert!(run(repo, &work, &url).await?.status.success());
+    assert_ne!(result(&work)?["audit"], release["audit"]);
+    fs::write(
+        work.join("decomposition/left.lean"),
+        "theorem addOne : True := by sorry",
+    )?;
+    assert!(!run(repo, &work, &url).await?.status.success());
+    assert_eq!(result(&work)?["status"], "error");
+
+    let decision = work.join("review/decision.json");
+    let opts = ["--decision", decision.to_str().unwrap(), "--decompose", "2"];
+    // This instance changes the meaning of + in the original *unchanged*
+    // root file. A text comparison of that file alone would miss it.
+    let instance = json!([{"id":"left","theorem":"replacement","lean":
+        "instance (priority := high) : HAdd Nat Nat Nat := ⟨fun _ _ => 2⟩\ntheorem replacement : (1 : Nat) + 1 = 2 := by sorry\n"
+    }]);
+    for (name, premises, bad) in [
+        ("open", &lemmas, TARGET),
+        ("changed", &lemmas, "theorem answer : True := by trivial\n"),
+        (
+            "instance",
+            &instance,
+            "theorem answer : (1 : Nat) + 1 = 2 := by exact replacement\n",
+        ),
+        (
+            "broken",
+            &lemmas,
+            "theorem answer : (1 : Nat) + 1 = 2 := by exact addOne.noSuchField\n",
+        ),
+    ] {
+        // The only permitted proof call is a direct attempt on the original
+        // theorem. No task from the rejected plan should ever start.
+        let other = repo.join(name);
+        let model = Model::new(vec![sketch(premises.clone(), bad), proof(SOLUTION)], false).await;
+        assert!(
+            run_with(repo, &other, &model.client.config.base_url, &opts)
+                .await?
+                .status
+                .success()
+        );
+        assert_eq!(model.finish().await.len(), 2);
+        assert!(!other.join("decomposition/conditional").exists());
+        assert!(!other.join("proof/tasks/left.json").exists());
+        assert_eq!(result(&other)?["sha256"], digest(SOLUTION.as_bytes()));
+        if name == "instance" {
+            let planner = fs::read_dir(other)?
+                .flatten()
+                .find(|entry| entry.file_name().to_string_lossy().starts_with("planner-"))
+                .unwrap()
+                .path();
+            let log = fs::read_to_string(planner.join("candidate.log"))?;
+            assert!(log.contains("stale statement"), "{log}");
+        }
+    }
+
+    // A direct proof gets the same comparator replay without a second model call.
+    let direct = repo.join("direct");
+    let model = Model::new(vec![sketch(json!([]), SOLUTION)], false).await;
+    assert!(
+        run_with(repo, &direct, &model.client.config.base_url, &opts)
+            .await?
+            .status
+            .success()
+    );
+    assert_eq!(model.finish().await.len(), 1);
+    assert_eq!(result(&direct)?["sha256"], digest(SOLUTION.as_bytes()));
     Ok(())
 }

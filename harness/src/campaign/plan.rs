@@ -9,7 +9,7 @@ use std::{
 };
 use worktrees::RelPath;
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Plan {
     pub revision: String,
@@ -53,7 +53,7 @@ impl Profile {
         }
     }
 }
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Coverage {
     pub area: String,
@@ -62,7 +62,7 @@ pub struct Coverage {
     #[serde(default)]
     pub obligations: Vec<String>,
 }
-#[derive(Deserialize, Serialize, PartialEq)]
+#[derive(Clone, Deserialize, Serialize, PartialEq)]
 #[serde(rename_all = "snake_case")]
 pub enum Disposition {
     Mapped,
@@ -137,10 +137,15 @@ impl Task {
     }
 
     /// Freeze the draft's advertised targets along with its Lean source.
-    pub fn with_contract(mut self, text: String) -> Self {
+    pub fn with_contract(self, text: String) -> Self {
+        let names = self.targets();
+        self.with_targets(text, names)
+    }
+
+    pub fn with_targets(mut self, text: String, theorems: Vec<String>) -> Self {
         self.contract = Some(Contract {
             file: format!("{}.lean", self.id),
-            theorems: self.targets(),
+            theorems,
             text,
         });
         self

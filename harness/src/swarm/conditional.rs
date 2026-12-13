@@ -151,8 +151,26 @@ pub(super) fn load_seeds(
     run: &Path,
     hash: &str,
     plan: &Plan,
+    draft: Option<(&str, &str)>,
 ) -> Result<BTreeMap<String, PathBuf>> {
     let mut seeds = BTreeMap::new();
+    let mut save = |id: &str, bytes: &[u8], sha: String| -> Result<()> {
+        ensure!(
+            plan.tasks
+                .iter()
+                .any(|t| t.id == id && t.contract.is_some()),
+            "no proof contract for {id}"
+        );
+        let path = PathBuf::from(format!("conditional/{id}/{sha}.lean"));
+        ensure!(
+            seeds.insert(id.to_string(), path.clone()).is_none(),
+            "multiple candidates for {id}"
+        );
+        publish(&run.join(&path), bytes)
+    };
+    if let Some((id, text)) = draft {
+        save(id, text.as_bytes(), digest(text.as_bytes()))?;
+    }
     for dir in dirs {
         let v: Value = serde_json::from_slice(&read_beneath(
             dir,
@@ -161,12 +179,7 @@ pub(super) fn load_seeds(
         )?)?;
         let id = v["task"].as_str().context("missing conditional task")?;
         ensure!(
-            v["status"] == "conditional"
-                && v["plan_sha256"] == hash
-                && plan
-                    .tasks
-                    .iter()
-                    .any(|t| t.id == id && t.contract.is_some()),
+            v["status"] == "conditional" && v["plan_sha256"] == hash,
             "conditional candidate belongs to a different plan or task"
         );
         let bytes = read_beneath(
@@ -179,12 +192,7 @@ pub(super) fn load_seeds(
             v["candidate_sha256"] == sha,
             "conditional candidate digest mismatch"
         );
-        let path = PathBuf::from(format!("conditional/{id}/{sha}.lean"));
-        ensure!(
-            seeds.insert(id.to_string(), path.clone()).is_none(),
-            "multiple conditional candidates for {id}"
-        );
-        publish(&run.join(&path), &bytes)?;
+        save(id, &bytes, sha)?;
     }
     Ok(seeds)
 }

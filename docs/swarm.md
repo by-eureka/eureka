@@ -23,7 +23,7 @@ The batch reserves one slot per active question, up to `--jobs`. With spare capa
 
 Check the quantifier order, the exact hypotheses, and both directions of any equivalence. Look for a concrete object that one reading allows and the other forbids. A `gap` can trigger a new translation with that finding. An `inconclusive` review stops that question. Review-only mode succeeds if all the questions have decisions, including adverse ones. Use the paths in `results.json` to see the selected translations.
 
-To prove the questions judged faithful, repeat the command without `--review-only`.
+To prove the questions judged faithful, repeat the command without `--review-only`. Add `--decompose 4` to [let Flash propose lemmas](#ask-for-a-proof-plan) before proof search.
 
 ~~~bash
 "$HARNESS" swarm latex "${batch[@]}"
@@ -41,7 +41,27 @@ jq -r 'to_entries[] | [.key, .value.status, (.value.project // .value.detail // 
 
 Full mode exits unsuccessfully if any question is unfinished. Keep the whole run private. A retry rebuilds `results.json` as each question finishes. It reuses matching decisions and checked work, then replays the final audit. Previous exports stay in their release directories. `--attempts` limits rounds per phase per invocation. `--seconds` sets the budget from the first start in this directory, including time between invocations. Cancellation stops dispatch and lets active work drain. Use a new run if you change the source, statement or plan.
 
-### Give a hard question a proof plan
+### Ask for a proof plan
+
+Use this in place of the proof command above, before proof search first starts. The number limits how many new tasks the planner may add to each question.
+
+~~~bash
+"$HARNESS" swarm latex "${batch[@]}" --decompose 4
+~~~
+
+The planner sees the original question and the locked Lean files. It can leave the question intact, try a direct proof or propose a list of lemmas and a proof of the question from them. A direct proof goes straight to the comparator. On rejection a prover can repair the saved file with Lean feedback.
+
+For a split, the detector first elaborates the locked statement with the new imports. It checks the existing review against the result because an imported definition or instance can change what a statement means. It then checks the proposed proof, allowing only the named prerequisites to remain open. The planner can use Lean diagnostics to repair a failed split. After `--attempts` rejected splits, the swarm tries the original question directly. A detector failure stops that question.
+
+Look in the translation directory, or the run directory for a supplied plan.
+
+* `planner-*/` holds the proposals, model usage and any Lean errors.
+* `decomposition/plan.json` and `decomposition/conditional/conditional.json` appear for a checked split. The conditional receipt lists the open premises. It is never a proof receipt.
+* `proof/tasks/` tracks the actual proofs. Each lemma has a private workspace. The parent proof goes back through the comparator with the verified imports. A separate release audit checks the entire result.
+
+A restart reuses the selected plan. Use a fresh run to try another decomposition. The same `--jobs` budget covers readers and proof leads across all questions. Planning costs an additional model session and checking the reduction takes two builds. A checked reduction can still leave a false or very difficult lemma.
+
+### Supply a proof plan
 
 Start from the chosen translation's `locked/plan.json` and Lean file. Copy them to a separate directory. Preserve the root theorem and definitions. Add [tasks](#start-with-your-repository) with exact Lean statements for the lemmas. Each task needs a contract. Connect all of them to the root through `imports` and `depends_on`. Keep one full `.tex` source and one advertised theorem at the root. Pass `--plan` and `--task` with the original `--input`, or use `--repo runs/trial/source` for its pinned revision. The [First Proof plans](../examples/firstproof/README.md) show both the decomposition and what was supplied to the workers.
 

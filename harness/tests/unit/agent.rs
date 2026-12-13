@@ -200,6 +200,55 @@ async fn a_reader_can_only_report_and_can_repair_a_malformed_report() -> Result<
 }
 
 #[tokio::test]
+async fn a_planner_can_decline_a_split_without_a_workspace_or_submission() -> Result<()> {
+    struct Planner;
+    impl Report for Planner {
+        fn kind(&self) -> ReportKind {
+            ReportKind::ProofPlan
+        }
+        fn description(&self) -> &str {
+            "Propose useful lemmas."
+        }
+        fn schema(&self) -> Value {
+            json!({"type":"object","required":["lemmas"]})
+        }
+        fn accept(&self, args: Value) -> Result<String> {
+            Ok(args.to_string())
+        }
+    }
+    let dir = tempfile::tempdir()?;
+    let decline = json!({"lemmas":[]});
+    let model = Model::new(
+        vec![Reply::Items(vec![call(
+            "finish_report",
+            "plan",
+            decline.clone(),
+        )])],
+        false,
+    )
+    .await;
+    let note = report(
+        &model.client,
+        1,
+        "Plan",
+        "theorem",
+        &Planner,
+        dir.path(),
+        &CancellationToken::new(),
+    )
+    .await?;
+    let requests = model.finish().await;
+    assert_eq!(requests[0]["tools"].as_array().unwrap().len(), 1);
+    assert_eq!(note, decline.to_string());
+    let route: Value = serde_json::from_slice(&fs::read(dir.path().join("routing.json"))?)?;
+    assert_eq!(route["role"], "Planner");
+    let result: Value = serde_json::from_slice(&fs::read(dir.path().join("result.json"))?)?;
+    assert_eq!(result["workflow"], "decompose");
+    assert_eq!(result["submitted"], false);
+    Ok(())
+}
+
+#[tokio::test]
 async fn the_reader_records_the_route_before_contacting_the_model() -> Result<()> {
     let dir = tempfile::tempdir()?;
     fs::write(dir.path().join("routing.tmp"), "previous writer")?;
@@ -316,6 +365,68 @@ async fn a_clipped_turn_requests_a_small_probe_without_executing_a_partial_call(
     let input = requests[1]["input"].to_string();
     assert!(input.contains("lean_check"));
     assert!(!input.contains("partial"));
+}
+
+#[tokio::test]
+async fn a_text_only_proof_update_prompts_a_saved_lean_step() {
+    let mut attempt = Attempt::new().await;
+    attempt.config.dont_give_up = true;
+    let model = Model::new(
+        vec![
+            Reply::Items(vec![message("Only a lemma is ready.")]),
+            Reply::Items(vec![call("submit", "done", json!({}))]),
+        ],
+        false,
+    )
+    .await;
+    let outcome = attempt
+        .run(&model, &[Arc::new(LeanCheck), Arc::new(Submit)])
+        .await;
+    assert!(outcome.submitted);
+    let requests = model.finish().await;
+    assert!(
+        requests[1]["input"]
+            .to_string()
+            .contains("save it in the Lean file")
+    );
+}
+
+#[tokio::test]
+async fn consecutive_empty_turns_keep_one_continuation_and_all_visible_work() {
+    let attempt = Attempt::new().await;
+    let clipped = |state: &str, text: Option<&str>| {
+        let mut items = vec![json!({"type":"reasoning","id":state})];
+        items.extend(text.map(message));
+        Reply::Terminal(
+            "response.incomplete",
+            items,
+            json!({"incomplete_details":{"reason":"max_output_tokens"}}),
+        )
+    };
+    let model = Model::new(
+        vec![
+            clipped("first", None),
+            clipped("repeat", None),
+            clipped("visible", Some("a partial lemma")),
+            Reply::Items(vec![call("submit", "done", json!({}))]),
+        ],
+        false,
+    )
+    .await;
+    let outcome = attempt
+        .run(&model, &[Arc::new(LeanCheck), Arc::new(Submit)])
+        .await;
+    assert!(outcome.submitted);
+    assert_eq!(outcome.usage.output_tokens, 28);
+    let requests = model.finish().await;
+    let input = requests[3]["input"].as_array().unwrap();
+    let ids: Vec<_> = input.iter().filter_map(|i| i["id"].as_str()).collect();
+    assert_eq!(ids, ["first", "visible"]);
+    assert!(
+        input
+            .iter()
+            .any(|i| i["content"][0]["text"] == "a partial lemma")
+    );
 }
 
 #[tokio::test]

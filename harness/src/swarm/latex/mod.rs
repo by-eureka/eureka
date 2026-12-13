@@ -1,13 +1,15 @@
 //! A problem moves from source to statement review to proof. The ordinary
 //! swarm owns every Lean attempt, its dependencies, retries and publication.
 mod alignment;
+mod decompose;
 mod input;
 mod review;
 mod target;
 
-use super::{Plan, Swarm, Workers, checkpoint, detector, now, schedule};
+use super::{Plan, Reviewed, Swarm, Workers, checkpoint, detector, now, schedule};
 use anyhow::{Context, Result, ensure};
 use clap::Parser;
+use decompose::Strategy;
 use futures::{StreamExt, stream};
 use harness::campaign::Status;
 use harness::campaign::review::{Decision, Verdict};
@@ -48,6 +50,9 @@ pub struct Batch {
     /// Stop after comparing the proposed statement with the question.
     #[arg(long)]
     review_only: bool,
+    /// After review, let a planner propose up to N lemmas and a Lean proof using them.
+    #[arg(long, value_name = "N", default_value_t = 0)]
+    decompose: u8,
     /// Attempts per question in each phase. A failed draft resumes from its saved Lean.
     #[arg(long, default_value_t = 2, value_parser = clap::value_parser!(u8).range(1..))]
     attempts: u8,
@@ -86,7 +91,10 @@ enum Outcome {
 
 impl Batch {
     pub async fn run(mut self, stop: CancellationToken) -> Result<()> {
-        ensure!(self.workers.jobs > 0, "--jobs must be positive");
+        ensure!(
+            (1..=Semaphore::MAX_PERMITS).contains(&self.workers.jobs),
+            "invalid --jobs count"
+        );
         detector::executable()?;
         harness::storage::create_private_dir(&self.run)?;
         self.run = self.run.canonicalize()?;
@@ -148,13 +156,13 @@ impl Batch {
             .map(|path| Inputs::capture(path, &snapshot))
             .transpose()?;
         let repo = self.repo.as_deref().unwrap_or(&snapshot);
-        // Reserve one slot per question before lending idle slots to the
-        // second reader. The proof scheduler owns all slots for a supplied plan.
+        // Reserve one slot per active question. Readers and proof tasks
+        // borrow from the same pool without blocking the other questions.
         let questions = match (&self.plan, &inputs) {
             (None, Some(inputs)) => inputs.names.len(),
             _ => 1,
         };
-        let spare = Semaphore::new(self.workers.jobs.saturating_sub(questions).min(questions));
+        let spare = Semaphore::new(self.workers.jobs.saturating_sub(questions));
         if let Some(file) = &self.plan {
             let id = self.task.clone().context("missing task")?;
             let (plan, _) = Plan::load(file, repo)?;
@@ -200,7 +208,12 @@ impl Batch {
                     }
                 })
                 .buffer_unordered(self.workers.jobs);
+            let mut remaining = questions;
             while let Some((name, outcome)) = running.next().await {
+                remaining -= 1;
+                if remaining < self.workers.jobs {
+                    spare.add_permits(1);
+                }
                 results.insert(name, outcome);
                 if let Err(error) = checkpoint(&report, &results) {
                     stop.cancel();
@@ -302,10 +315,28 @@ impl Batch {
         }
 
         let run = dir.join("proof");
+        let strategy = self.strategy(&claim, dir, target, &decision, &stop).await?;
+        let (selected, draft) = match &strategy {
+            Strategy::Search => (target, None),
+            Strategy::Direct(text) => (target, Some((target.id.as_str(), text.as_str()))),
+            Strategy::Split(expanded, _) => (expanded, None),
+        };
+        let reviewed = Reviewed {
+            plan_sha256: &selected.hash,
+            spare,
+            draft,
+        };
+        let claim = Claim {
+            plan: &selected.plan,
+            ..claim
+        };
         for _ in 0..self.attempts {
             ensure!(!stop.is_cancelled(), "proof interrupted");
-            let args = Swarm::new(repo, &target.plan, &run, &self.workers);
-            let proof = schedule(args, Some(&target.hash), stop.child_token()).await?;
+            let mut args = Swarm::new(repo, &selected.plan, &run, &self.workers);
+            if let Strategy::Split(_, path) = &strategy {
+                args.conditional.push(path.clone());
+            }
+            let proof = schedule(args, Some(&reviewed), stop.child_token()).await?;
             let record = &proof.tasks[&target.id];
             if record.status == Status::Verified {
                 let evidence = record
@@ -318,7 +349,7 @@ impl Batch {
                     .keep();
                 let output = release.join("audit");
                 let audit = claim
-                    .audit(&run, &decision, &output, &target.hash, &evidence.sha256)
+                    .audit(&run, &decision, &output, &selected.hash, &evidence.sha256)
                     .await?;
                 return Ok(Outcome::Verified {
                     decision,

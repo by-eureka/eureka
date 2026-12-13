@@ -63,12 +63,20 @@ pub async fn run(
     attempt(client, config, instructions, prompt, &session).await
 }
 
-/// A packet supplies all the evidence a reader can use. Validation failures
+/// A packet supplies all the evidence the model can use. Validation failures
 /// go back to the model just like compiler diagnostics in a Lean session.
 pub trait Report: Sync {
+    fn kind(&self) -> ReportKind {
+        ReportKind::Reading
+    }
     fn description(&self) -> &str;
     fn schema(&self) -> Value;
     fn accept(&self, args: Value) -> Result<String>;
+}
+
+pub enum ReportKind {
+    Reading,
+    ProofPlan,
 }
 
 enum Tools<'a> {
@@ -88,7 +96,7 @@ struct Session<'a> {
     tools: Tools<'a>,
 }
 
-/// The only action a reader can take is returning a validated report. There
+/// The only action in a packet session is returning a validated report. There
 /// is no workspace, shell, peer, or helper to grant access to by mistake.
 pub async fn report(
     client: &Client,
@@ -116,19 +124,23 @@ pub async fn report(
         ending: &ending,
         tools: Tools::Report(form),
     };
+    let (role, workflow) = match form.kind() {
+        ReportKind::Reading => ("Reader", "review"),
+        ReportKind::ProofPlan => ("Planner", "decompose"),
+    };
     json_artifact(
         &artifacts.join("routing.json"),
-        &json!({"model":client.config.model, "role":"Reader"}),
+        &json!({"model":client.config.model, "role":role}),
     )?;
     trace.event(
         session.id,
         "attempt_start",
-        json!({"role":"Reader","artifacts":artifacts}),
+        json!({"role":role,"artifacts":artifacts}),
     );
     let outcome = attempt(client, &config, instructions, prompt, &session).await;
     let note = ending.lock().unwrap().take().and_then(Ending::note);
     let receipt = json!({
-        "id":session.id, "workflow":"review", "termination":outcome.termination,
+        "id":session.id, "workflow":workflow, "termination":outcome.termination,
         "turns":outcome.turns, "usage":outcome.usage, "submitted":false, "note":note,
         "status":if note.is_some() {"reported"} else {"failed"}, "detail":outcome.error,
         "last_message":outcome.last_message
@@ -187,6 +199,7 @@ async fn run_loop(
     let mut compactions = 0;
     let mut compacted_since_response = false;
     let mut deadline_announced = false;
+    let mut awaiting_action = false;
     let mut inbox = match ctx.tools {
         Tools::Workspace { ctx, .. } => ctx.peer.as_ref().map(crate::mail::Inbox::new),
         Tools::Report(_) => None,
@@ -259,6 +272,7 @@ async fn run_loop(
                                 compactions, config.capture_requests, &mut outcome.usage) => result?,
                         };
                         compacted_since_response = true;
+                        awaiting_action = false;
                         // A rejected request did no proof work. Unique request
                         // numbers retain it without spending the agent's turn budget.
                         outcome.turns -= 1;
@@ -319,8 +333,19 @@ async fn run_loop(
             })
             .collect();
         let incomplete = completion.incomplete.clone();
-        // Function calls have to come before their outputs in the history.
-        items.extend(completion.items);
+        // Keep one continuation of an interrupted thought. Repeated clipped
+        // turns with no message or action can otherwise fill the context
+        // before the worker has made a single observation. Never discard a
+        // visible message, a tool call or its associated provider state.
+        let silent = incomplete.is_some()
+            && completion
+                .items
+                .iter()
+                .all(|i| matches!(i, Item::Reasoning { .. }));
+        if !silent || !awaiting_action {
+            items.extend(completion.items);
+        }
+        awaiting_action = silent;
         if calls.is_empty() {
             if let Some(reason) = incomplete {
                 // Repeating an open-ended request can burn the entire budget
@@ -340,10 +365,14 @@ async fn run_loop(
                 continue;
             }
             if config.dont_give_up {
-                items.push(Item::user(
+                items.push(Item::user(if can_probe {
+                    "Use a tool for the next step. If the full proof is out of reach, check one \
+                    useful lemma and save it in the Lean file for the next attempt. Skip status \
+                    reports. Use the completion tool when your assignment is ready."
+                } else {
                     "Continue the assigned workflow. Use the available completion tool for your role \
-                     when its requested proof, report or handoff is ready.",
-                ));
+                    when its requested proof, report or handoff is ready."
+                }));
                 continue;
             }
             // A reply with no tool calls ends the attempt without a submission.

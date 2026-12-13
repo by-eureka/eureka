@@ -132,7 +132,13 @@ impl Target {
         ))
     }
 }
-fn source_context(repo: &Path, plan: &Plan, task: &Task, name: Option<&str>) -> Result<Value> {
+
+pub(crate) fn source_context(
+    repo: &Path,
+    plan: &Plan,
+    task: &Task,
+    name: Option<&str>,
+) -> Result<Value> {
     let names = task.targets();
     let name = name.or_else(|| (names.len() == 1).then(|| names[0].as_str()));
     let claim = name.and_then(|n| task.claims.iter().find(|c| c.name == n));

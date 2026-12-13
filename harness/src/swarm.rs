@@ -24,7 +24,7 @@ use std::{
     path::PathBuf,
     time::{SystemTime, UNIX_EPOCH},
 };
-use tokio::task::JoinSet;
+use tokio::{sync::Semaphore, task::JoinSet};
 use tokio_util::sync::CancellationToken;
 
 pub fn command() -> clap::Command {
@@ -133,17 +133,25 @@ fn now() -> u64 {
         .as_secs()
 }
 
+/// A question in a batch owns one lead. Idle slots may be borrowed by its
+/// readers or proof tasks. A draft is only a starting point for comparator.
+struct Reviewed<'a> {
+    plan_sha256: &'a str,
+    spare: &'a Semaphore,
+    draft: Option<(&'a str, &'a str)>,
+}
+
 /// A failed obligation is a result. A coordinator failure invalidates the run.
 async fn schedule(
     mut args: Swarm,
-    expected_plan: Option<&str>,
+    reviewed: Option<&Reviewed<'_>>,
     stop: CancellationToken,
 ) -> Result<Report> {
     let mut workers = args.workers;
     ensure!(workers.jobs > 0, "--jobs must be positive");
     let (plan, hash) = Plan::load(&args.plan.canonicalize()?, &args.repo)?;
     ensure!(
-        expected_plan.is_none_or(|expected| expected == hash),
+        reviewed.is_none_or(|r| r.plan_sha256 == hash),
         "locked statement or proof graph changed"
     );
     harness::storage::create_private_dir(&args.run)?;
@@ -157,7 +165,13 @@ async fn schedule(
         .context("another coordinator owns this run")?;
     let path = args.run.join("report.json");
     let mut report = snapshot(&path, &plan, hash)?;
-    let seeds = conditional::load_seeds(&args.conditional, &args.run, &report.plan_sha256, &plan)?;
+    let seeds = conditional::load_seeds(
+        &args.conditional,
+        &args.run,
+        &report.plan_sha256,
+        &plan,
+        reviewed.and_then(|r| r.draft),
+    )?;
     let board = harness::coordination::Board::open(
         &args.run,
         &report.plan_sha256,
@@ -211,12 +225,23 @@ async fn schedule(
     let mut queue = plan::Ready::new(&plan, |id| report.tasks[id].status.complete());
     queue.prioritize(|id| report.tasks[id].attempt.is_some());
     let mut running = JoinSet::new();
+    // Each active question already owns one slot. Only extra leads need
+    // permits. Return one as soon as any lead in this group finishes.
+    let mut borrowed = Vec::new();
     let scheduling = async {
         loop {
             while running.len() < workers.jobs && !stop.is_cancelled() {
+                let extra = match reviewed {
+                    Some(r) if !running.is_empty() => match r.spare.try_acquire() {
+                        Ok(permit) => Some(permit),
+                        Err(_) => break,
+                    },
+                    _ => None,
+                };
                 let Some(task) = queue.pop() else {
                     break;
                 };
+                borrowed.extend(extra);
                 let attempt = tempfile::Builder::new()
                     .prefix(&format!("{}-", task.id))
                     .tempdir_in(&workdir)?
@@ -301,6 +326,7 @@ async fn schedule(
             let Some(done) = running.join_next().await else {
                 break;
             };
+            borrowed.pop();
             let (id, agent, result) = done?;
             let record = report.tasks.get_mut(&id).unwrap();
             record.finished = Some(now());
@@ -432,6 +458,10 @@ impl Job {
             (
                 !self.inputs.is_empty(),
                 "See handoffs.txt for prerequisite results and files.",
+            ),
+            (
+                !self.modules.is_empty(),
+                "Read imported modules at Proofs/Accepted/<id>.lean. Omit Lean's «» around task IDs in file paths.",
             ),
             (
                 !self.statements.is_empty(),

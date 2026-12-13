@@ -86,11 +86,28 @@ fn publish(path: &Path, bytes: &[u8]) -> Result<()> {
     fs::write(path, bytes)?;
     Ok(())
 }
+
+/// Only sandbox diagnostics and declaration checks can be returned to a
+/// planner. Host setup failures and filesystem errors stay with the operator.
+#[derive(Debug)]
+struct Rejection(String);
+
+impl std::fmt::Display for Rejection {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for Rejection {}
+
 async fn checked(spec: &SandboxSpec, root: &Path, label: &str, argv: &[&str]) -> Result<String> {
     let sandbox = Sandbox::create(spec, label, root).await?;
     let result = sandbox.timed_command(argv, Duration::from_secs(600)).await;
     sandbox.close().await?;
     let log = result?;
+    if log.ends_with("--- exit status: 1 ---") {
+        anyhow::bail!(Rejection(format!("{label} failed: {log}")));
+    }
     ensure!(
         log.ends_with("--- exit status: 0 ---"),
         "{label} failed: {log}"
@@ -282,7 +299,9 @@ impl Package {
         let raw = read_beneath(frozen, &RelPath::new("observed.json")?, MAX_OBJECT)
             .context("read kernel observations")?;
         let observed = Observed::from_probe(&raw)?;
-        observed.check_targets(&self.targets)?;
+        observed
+            .check_targets(&self.targets)
+            .map_err(|e| Rejection(e.to_string()))?;
         checkpoint(&frozen.join("observed.json"), &observed)?;
         let receipt = json!({"schema":1,"kernel":success,"image_id":spec.image,"toolchain":TOOLCHAIN.trim(),
             "library_manifest_sha256":digest(plan.profile.manifest().as_bytes()),"checker_sha256":digest(CHECKER.as_bytes()),

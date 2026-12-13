@@ -173,7 +173,7 @@ async fn checked(command: &mut Command) -> Result<()> {
 }
 
 impl Claim<'_> {
-    fn command(&self, action: &str) -> Result<Command> {
+    pub(super) fn command(&self, action: &str) -> Result<Command> {
         let mut cmd = detector_command(action, self.runtime)?;
         cmd.arg("--repo")
             .arg(self.repo)
