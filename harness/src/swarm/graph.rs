@@ -91,6 +91,9 @@ pub struct Revise {
     from_plan: Vec<PathBuf>,
     #[arg(long, required = true)]
     from_run: Vec<PathBuf>,
+    /// Rebuild this task and all of its dependents even if their inputs match.
+    #[arg(long, value_name = "TASK")]
+    redo: Vec<String>,
     #[arg(long)]
     plan: PathBuf,
     #[arg(long, required_unless_present = "dry_run")]
@@ -189,7 +192,8 @@ fn select<'a>(
     let mut ready = super::plan::Ready::new(plan, |_| false);
     while let Some(t) = ready.pop() {
         let eligible = priors.iter().enumerate().filter(|(i, p)| {
-            p.keys.get(&t.id) == keys.get(&t.id)
+            keys.get(&t.id)
+                .is_some_and(|key| p.keys.get(&t.id) == Some(key))
                 && p.artifact(&t.id).is_some()
                 && t.depends_on.iter().all(|id| compatible[id].contains(i))
         });
@@ -219,7 +223,14 @@ impl Revise {
             .zip(&self.from_run)
             .map(|(plan, run)| Prior::open(&self.repo, plan, run))
             .collect::<Result<Vec<_>>>()?;
-        let chosen = select(&new, &keys(&new, &self.repo)?, &priors);
+        let mut reusable = keys(&new, &self.repo)?;
+        for task in &self.redo {
+            ensure!(
+                reusable.remove(task).is_some(),
+                "unknown or repeated task {task}"
+            );
+        }
+        let chosen = select(&new, &reusable, &priors);
         let first = priors.first().context("missing prior run")?;
         let image_id = first.report.image_id.clone();
         ensure!(
@@ -378,6 +389,13 @@ mod tests {
             .unwrap()
             .sha256 = "one".into();
         assert_eq!(select(&plan, &prior_keys, &runs).len(), 4);
+        let mut reusable = prior_keys.clone();
+        reusable.remove("mid");
+        let kept = select(&plan, &reusable, &runs);
+        assert_eq!(
+            kept.keys().map(String::as_str).collect::<Vec<_>>(),
+            ["base", "other"]
+        );
         plan.tasks[2]
             .contract
             .as_mut()
