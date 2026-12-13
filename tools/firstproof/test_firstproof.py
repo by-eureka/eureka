@@ -1,0 +1,129 @@
+import hashlib
+import json
+import sqlite3
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+import audit
+import corpus
+import library
+import package
+import repair
+import research
+
+
+class FirstProof(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.source = self.root / "sample.tex"
+        self.source.write_text("Test problem")
+        self.run = self.root / "run"
+        self.folder = self.run / "sample"
+        self.folder.mkdir(parents=True)
+        self.out = self.root / "export"
+
+    def test_preserve_nested_list(self):
+        question = "\\item Sample\n\\begin{itemize}\n\\item Inner\n\\end{itemize}\n"
+        section = r"\section{The questions}\begin{enumerate}" + "\n"
+        items = corpus.split_first(section + question * 10 + r"\end{enumerate}")
+        self.assertEqual(len(items), 10)
+        self.assertTrue(all(r"\item Inner" in item for item in items))
+        with self.assertRaises(ValueError):
+            corpus.split_first(section + question)
+
+    def test_reject_changed_source_without_download(self):
+        key = "sources/b1.tex"
+        path = self.root / key
+        path.parent.mkdir()
+        path.write_text("changed")
+        with self.assertRaisesRegex(ValueError, "digest"):
+            corpus.fetch(self.root, key)
+
+    def test_restrict_search(self):
+        title = "Conjugate gradients"
+        result = {"url": "https://ar5iv.labs.arxiv.org/html/1912.11496#1", "title": title}
+        self.assertEqual(research.paper(result), "https://arxiv.org/abs/1912.11496v1 " + title)
+        for url in ("https://arxiv.org/abs/2602.05192", "https://arxiv.org.example/abs/1901.12345",
+                    "https://example.org/abs/1912.11496", "https://arxiv.org/pdf/2499.12345"):
+            self.assertIsNone(research.paper(dict(result, url=url)))
+        self.assertIsNone(research.paper(dict(result, title="First Proof solution")))
+
+    def test_library_lookup(self):
+        root = self.root / "Test"
+        root.mkdir()
+        (root / "Clean.lean").write_text("@[simp]\ntheorem geometric_mean : True := by trivial")
+        (root / "Leaked.lean").write_text("/- 1stProof -/\ntheorem geometric_mean : True")
+        db = self.root / "index.db"
+        with patch.object(library.subprocess, "check_output", return_value="abcdef"):
+            library.index(db, [root])
+        with sqlite3.connect(db) as connection:
+            self.assertEqual(library.lookup(connection, 'Mean " OR *'),
+                             ["Test/Clean.lean:2 theorem geometric_mean : True"])
+            self.assertEqual(library.lookup(connection, "?!"), [])
+
+    def candidate(self, text, votes=("ACCEPT", "ACCEPT")):
+        sha = hashlib.sha256(text.encode()).hexdigest()
+        path = self.folder / "r0-draft-0.json"
+        path.write_text(json.dumps({"text": text, "incomplete": None, "sha256": sha}))
+        item = {"id": "r0-draft-0", "sha256": sha, "passed": True, "votes": votes}
+        report = {"input_sha256": hashlib.sha256(self.source.read_bytes()).hexdigest(),
+                  "lanes": [[item], [], []]}
+        (self.folder / "report.json").write_text(json.dumps(report))
+
+    @patch.object(package, "compile_tex", return_value=(1, ""))
+    def test_double_accept_cannot_override_missing_or_disputed_evidence(self, compile_tex):
+        proof = "Assume every hyperfield embeds strongly into a quotient."
+        self.candidate(proof)
+        for name, supported in [("absent", None), ("refuted", False), ("changed", True)]:
+            if supported is not None:
+                with patch.object(audit, "response", return_value=(
+                        "No support.\nUNSUPPORTED", {"status": "completed"})):
+                    result = audit.audit(self.source, proof, "test", False)
+                self.assertFalse(result["supported"])
+                if supported:
+                    result.update(supported=True, sha256="other")
+                (self.folder / "r0-draft-0-audit.json").write_text(json.dumps(result))
+            package.package(self.source, self.run, self.out / name, 1)
+            self.assertEqual((self.out / name / self.source.name).read_text(), package.BLANK)
+        self.assertEqual(compile_tex.call_count, 3)
+
+    @patch.object(package, "compile_tex", return_value=(1, ""))
+    def test_pack_and_reject_changed_candidate(self, _):
+        proof = package.BLANK.replace("No solution claimed.", "A proof.")
+        self.candidate(proof)
+        with patch.object(audit, "response", return_value=(
+                "Checked.\nSUPPORTED", {"status": "completed"})):
+            result = audit.audit(self.source, proof, "test", False)
+        (self.folder / "r0-draft-0-audit.json").write_text(json.dumps(result))
+        package.package(self.source, self.run, self.out, 1)
+        self.assertEqual((self.out / self.source.name).read_text(), proof)
+        (self.folder / "r0-draft-0.json").write_text(json.dumps({"text": "different"}))
+        with self.assertRaisesRegex(ValueError, "Candidate changed"):
+            list(package.candidates(self.folder, self.source))
+        self.source.write_text("different")
+        with self.assertRaisesRegex(ValueError, "Problem changed"):
+            list(package.candidates(self.folder, self.source))
+
+    @patch.object(repair, "compile_tex", return_value=(None, "undefined macro"))
+    def test_use_objections_for_next_run(self, _):
+        self.candidate("draft", ("REPAIR", "ACCEPT"))
+        for i in (1, 2):
+            (self.folder / f"r0-review-{i}-of-0.json").write_text(
+                json.dumps({"text": f"report {i}"}))
+        repair.hints(self.source, self.folder, self.out)
+        text = (self.out / "sample.txt").read_text()
+        for phrase in ("draft", "report 1", "report 2", "undefined macro"):
+            self.assertIn(phrase, text)
+
+    def test_official_baseline_receives_only_question(self):
+        prompt = self.root / "prompt.txt"
+        prompt.write_text("Heading\n\nBefore [Question] After")
+        self.out.mkdir()
+        with patch.object(research, "response", return_value=("proof", {})) as response:
+            research.baseline(self.source, self.out, prompt, "test", "low", 500)
+        response.assert_called_once_with("Before Test problem After", "test", "low", 500)
+        self.assertEqual((self.out / self.source.name).read_text(), "proof")

@@ -598,12 +598,17 @@ impl Agent {
         use std::sync::atomic::{AtomicU64, Ordering};
         static SERIAL: AtomicU64 = AtomicU64::new(0);
         let nonce = format!("legacy.{}", SERIAL.fetch_add(1, Ordering::Relaxed));
+        self.send_once(to, body, &nonce)
+    }
+
+    /// A repeated, identical handoff in this generation is delivered once.
+    pub fn send_once(&self, to: &str, body: &str, nonce: &str) -> Result<()> {
         self.apply(
             Op::Send {
                 to: to.into(),
                 body: body.into(),
             },
-            Some(&nonce),
+            Some(nonce),
             &[],
         )?;
         Ok(())
@@ -627,7 +632,7 @@ impl Agent {
             .collect())
     }
 
-    pub(crate) fn inbox(&self, offset: i64) -> Result<String> {
+    pub fn inbox(&self, offset: i64) -> Result<String> {
         let page = self.apply(Op::Inbox { offset }, None, &[])?;
         let records = page["events"]
             .as_array()

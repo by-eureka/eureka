@@ -17,6 +17,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt
+      - run: python3 -m unittest discover -s tools/firstproof -v
       - run: cargo fmt --manifest-path harness/Cargo.toml --check
       - run: cargo fmt --manifest-path detector/Cargo.toml --check
       - run: cargo fmt --manifest-path worktrees/Cargo.toml --check

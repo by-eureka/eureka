@@ -1,0 +1,66 @@
+{
+  "sources/license1": {
+    "url": "https://raw.githubusercontent.com/1stproof/batch-1/11a4d2cbe41d9ca1a21ec7b99b025a529d206ea4/DATA-LICENSE.md",
+    "sha256": "81ec18f5b037bc769e2749a0845bb10af73923f42b01db3bab984b8fcc4db32c"
+  },
+  "sources/b1.tex": {
+    "url": "https://raw.githubusercontent.com/1stproof/batch-1/11a4d2cbe41d9ca1a21ec7b99b025a529d206ea4/First_Proof.tex",
+    "sha256": "970602fcce08525d2b7580cfb0694252e2af26ba31b91c6aa3ae47e80de158a2"
+  },
+  "sources/license2": {
+    "url": "https://raw.githubusercontent.com/1stproof/batch-2/274625a22e4748d5f9264ba3614353461520bd20/DATA-LICENSE.md",
+    "sha256": "490f68d41af27c506b640277208538e8e2c5a47bd89342087793cb5f62d3269b"
+  },
+  "sources/b2input.json": {
+    "url": "https://raw.githubusercontent.com/1stproof/batch-2/274625a22e4748d5f9264ba3614353461520bd20/batch-2-raw-outputs/Batch2Problems/problems.json",
+    "sha256": "fd35b53ab6c5ca0f40178bc929eff4939a3d03d77bee899315e9663078bf77b0"
+  },
+  "sources/license3": {
+    "url": "https://raw.githubusercontent.com/1stproof/batch-3/5908aab1a1067d0e858294950537d0c471d7bb7f/DATA-LICENSE.md",
+    "sha256": "22ca0ca7ad5b8319d6b0caa18e66604366ed4d2df9614a010d10656f05ba00ca"
+  },
+  "bench/b3-01.tex": {
+    "url": "https://raw.githubusercontent.com/1stproof/batch-3/5908aab1a1067d0e858294950537d0c471d7bb7f/batch-3-problems/problem-01/problem.tex",
+    "sha256": "ca89dfc7903ed2119c5f13424bbcf039bd9ce74f984baa720978b2519a4ac445"
+  },
+  "bench/b3-02.tex": {
+    "url": "https://raw.githubusercontent.com/1stproof/batch-3/5908aab1a1067d0e858294950537d0c471d7bb7f/batch-3-problems/problem-02/problem.tex",
+    "sha256": "0a28765947f9e5ff3533af2487722ccb05addaa3b1e229843b098b15b09db66f"
+  },
+  "bench/b3-03.tex": {
+    "url": "https://raw.githubusercontent.com/1stproof/batch-3/5908aab1a1067d0e858294950537d0c471d7bb7f/batch-3-problems/problem-03/problem.tex",
+    "sha256": "db844a3afd7f4dd802b2f8c2a968fa25b549cf3e50caec3826226467e79837a4"
+  },
+  "bench/b3-04.tex": {
+    "url": "https://raw.githubusercontent.com/1stproof/batch-3/5908aab1a1067d0e858294950537d0c471d7bb7f/batch-3-problems/problem-04/problem.tex",
+    "sha256": "be8c4689fa1cd233147ed1e316e22c8da894f38e764b558fe7b4f7e1c1989b36"
+  },
+  "bench/b3-05.tex": {
+    "url": "https://raw.githubusercontent.com/1stproof/batch-3/5908aab1a1067d0e858294950537d0c471d7bb7f/batch-3-problems/problem-05/problem.tex",
+    "sha256": "f5415a881df7b19752e921a2e66c8c1a40dcc645d02ee7efcea4268902963eca"
+  },
+  "bench/b3-06.tex": {
+    "url": "https://raw.githubusercontent.com/1stproof/batch-3/5908aab1a1067d0e858294950537d0c471d7bb7f/batch-3-problems/problem-06/problem.tex",
+    "sha256": "bb962380085559fe5c5b6edd06aa5d984e08e445fbaaf13b21e86bb0181675cd"
+  },
+  "bench/b3-07.tex": {
+    "url": "https://raw.githubusercontent.com/1stproof/batch-3/5908aab1a1067d0e858294950537d0c471d7bb7f/batch-3-problems/problem-07/problem.tex",
+    "sha256": "af49b7b0f3703edccc4178c2cd5c0d8278bf69d84bd182d4020069ce2a00c236"
+  },
+  "bench/b3-08.tex": {
+    "url": "https://raw.githubusercontent.com/1stproof/batch-3/5908aab1a1067d0e858294950537d0c471d7bb7f/batch-3-problems/problem-08/problem.tex",
+    "sha256": "bfbd563b3cff35cb2bfe31b06d562d4f7b3999a84ca9ce6cb52d2974be93b526"
+  },
+  "bench/b3-09.tex": {
+    "url": "https://raw.githubusercontent.com/1stproof/batch-3/5908aab1a1067d0e858294950537d0c471d7bb7f/batch-3-problems/problem-09/problem.tex",
+    "sha256": "b3e93294c73066cb7e35b10d696e825135fbb9f28ba58027ab2fc424f00f0367"
+  },
+  "bench/b3-10.tex": {
+    "url": "https://raw.githubusercontent.com/1stproof/batch-3/5908aab1a1067d0e858294950537d0c471d7bb7f/batch-3-problems/problem-10/problem.tex",
+    "sha256": "c8f1f1bad72ccf335189e717f2b48cd114988e4f4f6343005657b48b767e6f8f"
+  },
+  "sources/baseline-prompt.txt": {
+    "url": "https://1stproof.org/assets/docs/openai-system-c-prompt.txt",
+    "sha256": "c413599b61a82f0ff12263efdc56b1251ab3dd4aa3dc0f7f4807c0bcc34ea910"
+  }
+}
