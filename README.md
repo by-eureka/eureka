@@ -32,6 +32,23 @@ This guide follows `dev`. For a stable installation, use the [instructions on ma
 
 To have a model **find** a proof, [prepare the Docker runtime](harness/deploy/README.md#setup) and [start a proof run](docs/runs.md#start-a-proof-run). The same independent check decides whether a candidate can be published.
 
+## Start from a question in LaTeX
+
+With the dev runtime ready and `DEEPSEEK_API_KEY` exported, give the swarm one self-contained question per file. For example, try a question whose answer is negative.
+
+~~~bash
+scripts/build.sh --detector
+source scripts/env.sh
+mkdir -p runs/questions
+echo 'If $p$ and $q$ are primes, must $p^2+q^2$ be even?' > runs/questions/primes.tex
+"$HARNESS" swarm latex --input runs/questions/primes.tex --run runs/primes \
+  --packages "$PACKAGES" --image "$BEAM_IMAGE" --model deepseek-flash --effort low --logprobs=false
+~~~
+
+Read `runs/primes/results.json`. A `verified` entry links the statement review, checked Lean project and independent audit. Inspect the review to see **which question** the proof answers. Lean checks the proof against the locked statement. The translation still needs mathematical judgment.
+
+[Review a statement before spending time on proofs](docs/swarm.md#start-from-latex) · [Replay complete First Proof examples without a model](examples/firstproof/README.md)
+
 ## Run a repository swarm
 
 After setting up the [dev runtime](harness/deploy/README.md#setup) and exporting your model key, run the PETSc time-step adaptation example from the repository root.

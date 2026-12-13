@@ -2,6 +2,51 @@
 
 Use the [PETSc example](../README.md#run-a-repository-swarm) to run a group of Lean workers on one host. The coordinator schedules independent tasks up to `--jobs`. Each task has one lead and its own workspace. Each worker uses the CPU, memory and model-turn limits shown by `harness swarm --help`. Source code and peer notes sent to a model go to the configured provider. Docker workers use the dev image with networking disabled.
 
+## Start from LaTeX
+
+Prepare the [dev runtime](../harness/deploy/README.md#setup) and export `DEEPSEEK_API_KEY`. Use one self-contained UTF-8 question per `.tex` file. The controller reads text directly. Include any necessary definitions in the file. It takes only the immediate `.tex` files in a directory, rejects symlinks and pins the bytes in a private Git snapshot. Keep solutions outside the input directory.
+
+~~~bash
+scripts/build.sh --detector
+source scripts/env.sh
+batch=(--input runs/questions --run runs/trial --packages "$PACKAGES" --image "$BEAM_IMAGE"
+       --model deepseek-flash --jobs 3 --effort low --logprobs=false)
+"$HARNESS" swarm latex "${batch[@]}" --review-only
+jq . runs/trial/results.json
+jq -r '.source_reading.statement, .card.readback, .rationale' \
+  runs/trial/p001/translation-1/review/decision.json
+~~~
+
+Each question goes through `autoformalize`. The detector elaborates the proposed theorem and follows the definitions it uses. One reader gets these expressions without the source, comments or draft report. A second gets only the numbered source. A third sees the two originals and both readings and cites source lines and Lean declarations. Readers have separate sessions and a single reporting tool. They can share the same model and make the same mistake.
+
+Check the quantifier order, the exact hypotheses, and both directions of any equivalence. Look for a concrete object that one reading allows and the other forbids. A `gap` can trigger a new translation with that finding. An `inconclusive` review stops that question. Review-only mode succeeds if all the questions have decisions, including adverse ones. Use the paths in `results.json` to see the selected translations.
+
+To prove the questions judged faithful, repeat the command without `--review-only`.
+
+~~~bash
+"$HARNESS" swarm latex "${batch[@]}"
+jq -r 'to_entries[] | [.key, .value.status, (.value.project // .value.detail // "")] | @tsv' \
+  runs/trial/results.json
+~~~
+
+| Status | What to inspect |
+| --- | --- |
+| `untranslated` | The draft report and the last saved Lean file |
+| `reviewed` | The verdict and findings in the decision. No proof is certified |
+| `unproved` | The proof report, failed attempts and blocked dependencies |
+| `verified` | The decision, independent audit, complete Lake project and root candidate digest |
+| `error` | The recorded error and the diagnostic output of the command |
+
+Full mode exits unsuccessfully if any question is unfinished. Keep the whole run private. A retry rebuilds `results.json` as each question finishes. It reuses matching decisions and checked work, then replays the final audit. Previous exports stay in their release directories. `--attempts` limits rounds per phase per invocation. `--seconds` sets the budget from the first start in this directory, including time between invocations. Cancellation stops dispatch and lets active work drain. Use a new run if you change the source, statement or plan.
+
+### Give a hard question a proof plan
+
+Start from the chosen translation's `locked/plan.json` and Lean file. Copy them to a separate directory. Preserve the root theorem and definitions. Add [tasks](#start-with-your-repository) with exact Lean statements for the lemmas. Each task needs a contract. Connect all of them to the root through `imports` and `depends_on`. Keep one full `.tex` source and one advertised theorem at the root. Pass `--plan` and `--task` with the original `--input`, or use `--repo runs/trial/source` for its pinned revision. The [First Proof plans](../examples/firstproof/README.md) show both the decomposition and what was supplied to the workers.
+
+The swarm checks the proposed statement before scheduling `autoprove` on the graph. The reviewer judges the root. Each proof still has to pass Lean's bundled comparator against its contract. The [release audit](#audit-a-release) replays the entire import closure and checks the source decision against the resulting root. Keep the exported `project/` together for multi-module proofs. A root file alone depends on its imports.
+
+To supply your own assessment, [prepare a packet](#check-a-statement-against-its-source) using `--image "$BEAM_IMAGE"` in place of `--run` for both `prepare` and `assess`. Use the reader's card and your written rationale. Pass `--decision path/to/decision.json` with the plan in a fresh run. The command checks both fingerprints before using the judgment. `--accept` requires a completed run.
+
 ## Start with your repository
 
 Generate a plan from a local clone. The planner resolves the revision to a full Git commit ID and assigns one task per matching regular file. This command inventories the seven C files under PETSc's adaptation subtree.
