@@ -225,4 +225,9 @@ fn malformed_and_empty_manifests_do_not_select_the_legacy_default() {
     std::fs::remove_file(&manifest).unwrap();
     std::fs::create_dir(&manifest).unwrap();
     assert!(scope(temp.path(), None, "Ref.lean").is_err());
+    let error = Manifest::Files(vec!["A.lean".into()])
+        .write(temp.path())
+        .unwrap_err();
+    assert!(error.to_string().contains("proof-files.json"));
+    assert!(manifest.is_dir());
 }

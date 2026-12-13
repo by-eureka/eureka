@@ -47,11 +47,9 @@ impl Manifest {
     }
 
     pub fn write(&self, root: &Path) -> Result<()> {
-        std::fs::write(
-            root.join("proof-files.json"),
-            serde_json::to_vec_pretty(self)?,
-        )?;
-        Ok(())
+        let path = root.join("proof-files.json");
+        std::fs::write(&path, serde_json::to_vec_pretty(self)?)
+            .with_context(|| format!("write {}", path.display()))
     }
 
     pub(crate) fn retarget(root: &Path, target: String) -> Result<()> {
