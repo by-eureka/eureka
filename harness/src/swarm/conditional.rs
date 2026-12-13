@@ -1,11 +1,15 @@
 //! Conditional evidence lives outside the run. Only the normal comparator can promote a seed.
 use super::{
-    Evidence, Job, Module, Plan, WorkerOptions, detector, digest, import_header, statement_context,
+    WorkerOptions, detector,
+    job::{Assignment, Job},
 };
 use anyhow::{Context, Result, ensure};
 use clap::Parser;
 use harness::{
-    campaign::closure,
+    campaign::{
+        Evidence, Module, closure, import_header,
+        plan::{Plan, digest},
+    },
     coordination::{Board, Peer},
     runtime,
 };
@@ -113,23 +117,15 @@ impl Speculate {
             });
         }
         let job = Job {
-            conditional: true,
-            seed_as_text: false,
+            assignment: Assignment::conditional(&plan, task, modules),
             seed: None,
             agent,
             helper_budget: 0,
             helper_model: None,
-            modules,
-            profile: plan.profile.clone(),
-            statements: statement_context(task, &plan),
-            catalog: String::new(),
             repo: self.repo,
             root: root.into(),
-            revision: plan.revision.clone(),
             runtime: self.runtime,
-            task: task.clone(),
             attempt,
-            inputs: Vec::new(),
         };
         let (_, evidence) = job.execute(stop).await?;
         let bytes = evidence.read(root)?;

@@ -1,7 +1,7 @@
 //! Seed an editable plan from a subtree without building or checking out its code.
-use super::plan::{Plan, Task, git};
 use anyhow::{Context, Result};
 use clap::Parser;
+use harness::campaign::plan::{Plan, Task, git};
 use std::{
     io::Write,
     path::{Path, PathBuf},

@@ -6,13 +6,13 @@ mod input;
 mod review;
 mod target;
 
-use super::{Plan, Reviewed, Swarm, Workers, checkpoint, detector, now, schedule};
+use super::{Reviewed, Swarm, Workers, detector, now, schedule};
 use anyhow::{Context, Result, ensure};
 use clap::Parser;
 use decompose::Strategy;
 use futures::{StreamExt, stream};
-use harness::campaign::Status;
 use harness::campaign::review::{Decision, Verdict};
+use harness::campaign::{Status, checkpoint, plan::Plan};
 use input::Inputs;
 use review::Claim;
 use serde::Serialize;

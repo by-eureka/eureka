@@ -1,0 +1,444 @@
+//! Run ready obligations and checkpoint the evidence from each lead.
+use super::{
+    Swarm, Workers, conditional,
+    job::{Assignment, Job, Seed},
+    now,
+};
+use anyhow::{Context, Result, ensure};
+use harness::{
+    campaign::{
+        Evidence, Record, Report, Status,
+        attempts::{failed_to_start, retry_candidate},
+        checkpoint,
+        plan::{Plan, Ready, Task},
+        snapshot,
+    },
+    coordination::{Agent, Board, Peer},
+};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs,
+    path::{Path, PathBuf},
+};
+use tokio::{
+    sync::{Semaphore, SemaphorePermit},
+    task::JoinSet,
+};
+use tokio_util::sync::CancellationToken;
+
+/// A draft is only a starting point for Comparator. A batch reserves one
+/// lead per question. Readers and proof tasks can borrow the spare slots.
+pub(super) struct Reviewed<'a> {
+    pub(super) plan_sha256: &'a str,
+    pub(super) spare: &'a Semaphore,
+    pub(super) draft: Option<(&'a str, &'a str)>,
+}
+
+pub(super) async fn schedule(
+    mut args: Swarm,
+    reviewed: Option<&Reviewed<'_>>,
+    stop: CancellationToken,
+) -> Result<Report> {
+    ensure!(args.workers.jobs > 0, "--jobs must be positive");
+    let (plan, hash) = Plan::load(&args.plan.canonicalize()?, &args.repo)?;
+    ensure!(
+        reviewed.is_none_or(|r| r.plan_sha256 == hash),
+        "locked statement or proof graph changed"
+    );
+    harness::storage::create_private_dir(&args.run)?;
+    args.run = args.run.canonicalize()?;
+    let lock = fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(args.run.join("swarm.lock"))?;
+    lock.try_lock()
+        .context("another coordinator owns this run")?;
+    let path = args.run.join("report.json");
+    let mut report = snapshot(&path, &plan, hash)?;
+    let seeds = conditional::load_seeds(
+        &args.conditional,
+        &args.run,
+        &report.plan_sha256,
+        &plan,
+        reviewed.and_then(|r| r.draft),
+    )?;
+    let board = resume(&args.run, &plan, &mut report)?;
+    if !report.tasks.values().all(|r| r.status.complete()) {
+        let runtime = &mut args.workers.runtime;
+        let sdk = tempfile::tempdir_in(&args.run)?;
+        fs::write(
+            sdk.path().join("lean-toolchain"),
+            include_str!("../../../examples/core/lean-toolchain"),
+        )?;
+        let image = report.image_id.as_deref().unwrap_or(&runtime.image);
+        runtime.image = harness::runtime::validate_image(image, sdk.path()).await?;
+        report.image_id = Some(runtime.image.clone());
+        checkpoint(&path, &report)?;
+        fs::create_dir_all(args.run.join("attempts"))?;
+        fs::create_dir_all(args.run.join("tasks"))?;
+
+        let mut run = Run {
+            args: &args,
+            plan: &plan,
+            report: &mut report,
+            board,
+            seeds,
+        };
+        run.drive(reviewed.map(|r| r.spare), stop).await?;
+    }
+    checkpoint(&path, &report)?;
+    println!("swarm report {}", path.display());
+    Ok(report)
+}
+
+fn resume(root: &Path, plan: &Plan, report: &mut Report) -> Result<Board> {
+    let board = Board::open(
+        root,
+        &report.plan_sha256,
+        plan.tasks.iter().map(|t| Peer {
+            id: t.id.clone(),
+            capability: if t.contract.is_some() {
+                "prove"
+            } else {
+                "formalize"
+            },
+            assignment: format!("{} {}", t.statement, t.goal),
+            targets: t.targets(),
+        }),
+    )?;
+    for (id, record) in &mut report.tasks {
+        if record.status.complete() || record.status == Status::Failed {
+            let generation = record
+                .attempt
+                .as_ref()
+                .and_then(|p| p.to_str())
+                .unwrap_or("carried");
+            board.reconcile(
+                id,
+                generation,
+                &format!("{:?}", record.status).to_lowercase(),
+                record.evidence.as_ref().map(|e| e.sha256.as_str()),
+            )?;
+        }
+        if !record.status.complete() {
+            record.status = Status::Pending;
+        }
+    }
+    Ok(board)
+}
+
+struct Run<'a> {
+    args: &'a Swarm,
+    plan: &'a Plan,
+    report: &'a mut Report,
+    board: Board,
+    seeds: BTreeMap<String, PathBuf>,
+}
+
+struct Finished {
+    id: String,
+    agent: Agent,
+    result: Result<(Status, Evidence)>,
+}
+
+impl Run<'_> {
+    async fn drive(&mut self, spare: Option<&Semaphore>, stop: CancellationToken) -> Result<()> {
+        let mut queue = Ready::new(self.plan, |id| self.report.tasks[id].status.complete());
+        queue.prioritize(|id| self.report.tasks[id].attempt.is_some());
+        let mut leads = Leads::new(self.args.workers.jobs, spare);
+        let result = async {
+            while let Some(done) = leads
+                .next(&stop, || {
+                    queue
+                        .pop()
+                        .map(|task| self.start(task, stop.child_token()))
+                        .transpose()
+                })
+                .await?
+            {
+                self.record(done, &mut queue)?;
+            }
+            Ok(())
+        }
+        .await;
+        // A failed obligation is a result. A coordinator error stops every
+        // writer. Keep the run lock until all of them have finished cleanup.
+        if let Err(error) = result {
+            stop.cancel();
+            while leads.running.join_next().await.is_some() {}
+            return Err(error);
+        }
+        if !stop.is_cancelled() {
+            self.block_pending()?;
+        }
+        Ok(())
+    }
+
+    fn start(
+        &mut self,
+        task: &Task,
+        stop: CancellationToken,
+    ) -> Result<impl Future<Output = Finished> + use<>> {
+        let args = self.args;
+        let attempt = tempfile::Builder::new()
+            .prefix(&format!("{}-", task.id))
+            .tempdir_in(args.run.join("attempts"))?
+            .keep();
+        let previous = &self.report.tasks[&task.id];
+        let seed =
+            retry_candidate(&args.run, previous)?.or_else(|| self.seeds.get(&task.id).cloned());
+        let seed_as_text = seed.is_some() && failed_to_start(&args.run, previous)?;
+        let relative = attempt.strip_prefix(&args.run)?.to_owned();
+        let runtime = args.workers.for_task(task, previous.attempt.is_some());
+        let agent = self.board.activate(
+            &task.id,
+            relative.to_str().context("invalid attempt path")?,
+            &task.depends_on,
+        )?;
+        let id = task.id.clone();
+        let record = Record {
+            status: Status::Running,
+            attempt: Some(relative),
+            seed: seed.clone(),
+            model: Some(runtime.model.clone()),
+            started: Some(now()),
+            ..Default::default()
+        };
+        let job = Job {
+            assignment: Assignment::ready(self.plan, task, self.report)?,
+            seed: seed.map(|file| {
+                let path = args.run.join(file);
+                if seed_as_text {
+                    Seed::Reference(path)
+                } else {
+                    Seed::Editable(path)
+                }
+            }),
+            repo: args.repo.clone(),
+            root: args.run.clone(),
+            runtime,
+            agent: agent.clone(),
+            helper_budget: args.workers.helper_budget,
+            helper_model: args.workers.helper_model.clone(),
+            attempt,
+        };
+        checkpoint(&self.receipt(&id), &record)?;
+        self.report.tasks.insert(id.clone(), record);
+        eprintln!("starting {id}");
+        Ok(async move {
+            Finished {
+                id,
+                agent,
+                result: job.execute(stop).await,
+            }
+        })
+    }
+
+    fn receipt(&self, id: &str) -> PathBuf {
+        self.args.run.join("tasks").join(format!("{id}.json"))
+    }
+
+    fn record(&mut self, done: Finished, queue: &mut Ready<'_>) -> Result<()> {
+        let Finished { id, agent, result } = done;
+        let path = self.receipt(&id);
+        let record = self.report.tasks.get_mut(&id).context("missing task")?;
+        record.finished = Some(now());
+        match result {
+            Ok((status, evidence)) => {
+                record.status = status;
+                record.evidence = Some(evidence);
+            }
+            Err(e) => {
+                record.status = Status::Failed;
+                record.detail = Some(format!("{e:#}"));
+            }
+        }
+        checkpoint(&path, record)?;
+        agent.finish(
+            &format!("{:?}", record.status).to_lowercase(),
+            record.status.complete(),
+            record.evidence.as_ref().map(|e| e.sha256.as_str()),
+        )?;
+        if record.status.complete() {
+            queue.complete(&id);
+        }
+        eprintln!(
+            "{id} {:?} {}",
+            record.status,
+            record.detail.as_deref().unwrap_or("")
+        );
+        Ok(())
+    }
+
+    fn block_pending(&mut self) -> Result<()> {
+        let incomplete: BTreeSet<_> = self
+            .report
+            .tasks
+            .iter()
+            .filter(|(_, r)| !r.status.complete())
+            .map(|(id, _)| id.clone())
+            .collect();
+        for t in &self.plan.tasks {
+            let path = self.receipt(&t.id);
+            let record = self.report.tasks.get_mut(&t.id).context("missing task")?;
+            if record.status == Status::Pending {
+                record.status = Status::Blocked;
+                let missing = t
+                    .depends_on
+                    .iter()
+                    .filter(|d| incomplete.contains(*d))
+                    .cloned()
+                    .collect::<Vec<_>>();
+                record.detail = Some(format!("waiting for {}", missing.join(", ")));
+                checkpoint(&path, record)?;
+            }
+        }
+        Ok(())
+    }
+}
+
+impl Workers {
+    fn for_task(&self, task: &Task, retry: bool) -> super::WorkerOptions {
+        let mut runtime = self.runtime.clone();
+        let selected = if task.contract.is_some() {
+            &self.proof_model
+        } else {
+            &self.draft_model
+        };
+        if let Some(model) = self
+            .retry_model
+            .as_ref()
+            .filter(|_| retry)
+            .or(selected.as_ref())
+        {
+            runtime.model.clone_from(model);
+        }
+        runtime
+    }
+}
+
+/// The first active lead occupies the question's reserved slot. Permits
+/// belong to the group, not a particular worker. Whichever lead finishes
+/// first returns one borrowed slot to the other questions.
+struct Leads<'a, T> {
+    running: JoinSet<T>,
+    limit: usize,
+    spare: Option<&'a Semaphore>,
+    borrowed: Vec<SemaphorePermit<'a>>,
+}
+
+impl<'a, T: Send + 'static> Leads<'a, T> {
+    fn new(limit: usize, spare: Option<&'a Semaphore>) -> Self {
+        Self {
+            running: JoinSet::new(),
+            limit,
+            spare,
+            borrowed: Vec::new(),
+        }
+    }
+
+    /// Launch as many ready jobs as capacity allows. While waiting for
+    /// another slot, keep collecting results that could unblock the graph.
+    async fn next<F>(
+        &mut self,
+        stop: &CancellationToken,
+        mut launch: impl FnMut() -> Result<Option<F>>,
+    ) -> Result<Option<T>>
+    where
+        F: Future<Output = T> + Send + 'static,
+    {
+        while !stop.is_cancelled() && self.running.len() < self.limit {
+            let permit = if let Some(spare) = self.spare
+                && !self.running.is_empty()
+            {
+                tokio::select! {
+                    biased;
+                    _ = stop.cancelled() => break,
+                    done = self.running.join_next() => {
+                        self.borrowed.pop();
+                        return Ok(done.transpose()?);
+                    }
+                    permit = spare.acquire() => Some(permit?),
+                }
+            } else {
+                None
+            };
+            let Some(job) = launch()? else { break };
+            self.borrowed.extend(permit);
+            self.running.spawn(job);
+        }
+        let done = self.running.join_next().await;
+        self.borrowed.pop();
+        Ok(done.transpose()?)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Arc;
+    use tokio::sync::Notify;
+
+    #[tokio::test]
+    async fn a_returned_slot_wakes_queued_work_while_the_first_lead_is_busy() -> Result<()> {
+        let spare = Semaphore::new(0);
+        let mut leads = Leads::new(2, Some(&spare));
+        let stop = CancellationToken::new();
+        let gate = Arc::new(Notify::new());
+        let mut count = 0;
+        let mut launch = || {
+            count += 1;
+            let id = count;
+            let gate = gate.clone();
+            Ok(Some(async move {
+                if id == 1 {
+                    gate.notified().await;
+                }
+                id
+            }))
+        };
+        {
+            let next = leads.next(&stop, &mut launch);
+            tokio::pin!(next);
+            assert!(futures::poll!(&mut next).is_pending());
+            spare.add_permits(1);
+            assert_eq!(
+                tokio::time::timeout(std::time::Duration::from_secs(2), next).await??,
+                Some(2)
+            );
+        }
+        assert_eq!(spare.available_permits(), 1);
+        stop.cancel();
+        gate.notify_one();
+        assert_eq!(leads.next(&stop, &mut launch).await?, Some(1));
+        assert_eq!(leads.next(&stop, &mut launch).await?, None);
+        assert_eq!(count, 2);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_group_releases_the_borrowed_slot_when_its_first_lead_finishes() -> Result<()> {
+        let spare = Semaphore::new(1);
+        let mut leads = Leads::new(2, Some(&spare));
+        let stop = CancellationToken::new();
+        let gate = Arc::new(Notify::new());
+        let mut tasks = [1, 2].into_iter();
+        let mut launch = || {
+            let gate = gate.clone();
+            Ok(tasks.next().map(|id| async move {
+                if id == 2 {
+                    gate.notified().await;
+                }
+                id
+            }))
+        };
+        assert_eq!(leads.next(&stop, &mut launch).await?, Some(1));
+        assert_eq!(spare.available_permits(), 1);
+        gate.notify_one();
+        assert_eq!(leads.next(&stop, &mut launch).await?, Some(2));
+        assert_eq!(leads.next(&stop, &mut launch).await?, None);
+        assert_eq!(spare.available_permits(), 1);
+        Ok(())
+    }
+}

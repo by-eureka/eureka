@@ -1,8 +1,11 @@
 //! Turn one complete source into a native proof plan. The lock includes the
 //! whole declaration file, imported contracts and the source revision.
-use super::super::{Plan, Swarm, Task, Workers, plan, schedule};
+use super::super::{Swarm, Workers, schedule};
 use anyhow::{Context, Result, ensure};
-use harness::campaign::{Status, closure};
+use harness::campaign::{
+    Status, closure,
+    plan::{self, Plan, Task},
+};
 use std::{
     fs,
     io::Write,

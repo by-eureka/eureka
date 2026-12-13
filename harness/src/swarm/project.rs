@@ -1,6 +1,10 @@
 //! Construct the same private Lean workspace for every swarm operation.
-use super::{Cli, WorkerOptions, Workflow, import_header, plan::Profile};
+use crate::{Cli, WorkerOptions};
 use anyhow::Result;
+use harness::{
+    campaign::{import_header, plan::Profile},
+    workflow::Workflow,
+};
 use serde_json::json;
 use std::{fs, path::Path};
 

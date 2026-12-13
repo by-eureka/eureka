@@ -1,7 +1,11 @@
 //! Obligation graph, searchable declaration inventory and revision-aware reuse.
-use super::{Plan, Record, Report, Task, checkpoint, digest, snapshot, statement_context};
 use anyhow::{Context, Result, ensure};
 use clap::Parser;
+use harness::campaign::{
+    Record, Report, checkpoint,
+    plan::{Plan, Ready, Task, digest},
+    snapshot, statement_context,
+};
 use harness::storage::StagedDir;
 use serde_json::{Value, json};
 use std::{
@@ -128,7 +132,7 @@ fn local_key(p: &Plan, t: &Task, repo: &Path) -> Result<Value> {
 }
 fn keys(plan: &Plan, repo: &Path) -> Result<BTreeMap<String, String>> {
     let mut keys = BTreeMap::<String, String>::new();
-    let mut ready = super::plan::Ready::new(plan, |_| false);
+    let mut ready = Ready::new(plan, |_| false);
     while let Some(t) = ready.pop() {
         let deps = t
             .depends_on
@@ -188,7 +192,7 @@ fn select<'a>(
 ) -> BTreeMap<String, &'a Prior<'a>> {
     let mut chosen = BTreeMap::new();
     let mut compatible = BTreeMap::<String, BTreeSet<usize>>::new();
-    let mut ready = super::plan::Ready::new(plan, |_| false);
+    let mut ready = Ready::new(plan, |_| false);
     while let Some(t) = ready.pop() {
         let eligible = priors.iter().enumerate().filter(|(i, p)| {
             keys.get(&t.id)
