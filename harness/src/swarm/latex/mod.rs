@@ -22,6 +22,7 @@ use std::{
     time::Duration,
 };
 use target::{Problem, Target, pin};
+use tokio::sync::Semaphore;
 use tokio_util::sync::CancellationToken;
 
 /// Translate LaTeX, review the actual Lean statement, then prove it with the swarm.
@@ -151,6 +152,13 @@ impl Batch {
             .map(|path| Inputs::capture(path, &snapshot))
             .transpose()?;
         let repo = self.repo.as_deref().unwrap_or(&snapshot);
+        // Reserve one slot per question before lending idle slots to the
+        // second reader. The proof scheduler owns all slots for a supplied plan.
+        let questions = match (&self.plan, &inputs) {
+            (None, Some(inputs)) => inputs.names.len(),
+            _ => 1,
+        };
+        let spare = Semaphore::new(self.workers.jobs.saturating_sub(questions).min(questions));
         if let Some(file) = &self.plan {
             let id = self.task.clone().context("missing task")?;
             let (plan, _) = Plan::load(file, repo)?;
@@ -162,7 +170,7 @@ impl Batch {
             );
             let target = Target::lock(repo, &self.run.join("locked"), plan, id.clone())?;
             let outcome = self
-                .solve_locked(repo, &self.run, &target, stop.child_token())
+                .solve_locked(repo, &self.run, &target, &spare, stop.child_token())
                 .await
                 .unwrap_or_else(|e| Outcome::Error {
                     detail: format!("{e:#}"),
@@ -180,14 +188,13 @@ impl Batch {
                     name,
                     id: format!("p{:03}", i + 1),
                 });
-            // Each raw question has one lead at a time. A decomposed plan
-            // gives all slots to the native dependency scheduler.
+            let spare = &spare;
             let mut running = stream::iter(cases)
                 .take_while(|_| std::future::ready(!stop.is_cancelled()))
                 .map(|p| {
                     let stop = stop.child_token();
                     async move {
-                        let result = self.solve(repo, &p, stop).await;
+                        let result = self.solve(repo, &p, spare, stop).await;
                         (
                             p.name,
                             result.unwrap_or_else(|e| Outcome::Error {
@@ -223,6 +230,7 @@ impl Batch {
         &self,
         repo: &Path,
         problem: &Problem,
+        spare: &Semaphore,
         stop: CancellationToken,
     ) -> Result<Outcome> {
         let mut feedback = String::new();
@@ -245,7 +253,7 @@ impl Batch {
                 continue;
             };
             let outcome = self
-                .solve_locked(repo, &dir, &target, stop.child_token())
+                .solve_locked(repo, &dir, &target, spare, stop.child_token())
                 .await?;
             if let Outcome::Reviewed {
                 verdict: Verdict::Gap,
@@ -271,6 +279,7 @@ impl Batch {
         repo: &Path,
         dir: &Path,
         target: &Target,
+        spare: &Semaphore,
         stop: CancellationToken,
     ) -> Result<Outcome> {
         let claim = Claim {
@@ -281,7 +290,12 @@ impl Batch {
         };
         let review_dir = dir.join("review");
         let review = claim
-            .review(&review_dir, self.decision.as_deref(), stop.child_token())
+            .review(
+                &review_dir,
+                self.decision.as_deref(),
+                spare,
+                stop.child_token(),
+            )
             .await?;
         let decision = review_dir.join("decision.json");
         if review.verdict != Verdict::Faithful || self.review_only {

@@ -49,11 +49,22 @@ fn setup(root: &Path) -> Result<()> {
     Ok(())
 }
 
+fn reading(request: &Value) -> Vec<Value> {
+    let input = request["input"].to_string();
+    let text = if input.contains("numbered_question") {
+        assert!(input.contains(SOURCE) && !input.contains("answer"));
+        "The problem asks to show 1+1=2 for natural numbers."
+    } else {
+        assert!(input.contains("answer") && !input.contains(SOURCE));
+        "The declaration asserts 1+1=2 in Nat."
+    };
+    vec![call("finish_report", "note", json!({"note":text}))]
+}
+
 fn reviews(verdict: &str) -> Vec<Reply> {
-    let note = |text| Reply::Items(vec![call("finish_report", "note", json!({"note":text}))]);
     vec![
-        note("The declaration asserts 1+1=2 in Nat."),
-        note("The problem asks to show 1+1=2 for natural numbers."),
+        Reply::ForRequest(reading),
+        Reply::ForRequest(reading),
         Reply::Items(vec![call(
             "finish_report",
             "review",
@@ -109,7 +120,20 @@ async fn review_precedes_proof_and_the_release_survives_only_an_unchanged_replay
     let repo = dir.path();
     setup(repo)?;
     let blocked = repo.join("blocked");
-    let model = Model::new(reviews("inconclusive"), false).await;
+    // One reader exceeds its context window. Its peer can still finish and
+    // checkpoint, but the reviewer and prover must not start.
+    let interrupted =
+        Model::new(vec![Reply::ContextLimit, Reply::ForRequest(reading)], false).await;
+    let out = run(repo, &blocked, &interrupted.client.config.base_url).await?;
+    assert!(!out.status.success());
+    let first = interrupted.finish().await;
+    assert_eq!(first.len(), 2);
+    assert_eq!(result(&blocked)?["status"], "error");
+    assert!(!blocked.join("review/decision.json").exists());
+    assert!(!blocked.join("proof").exists());
+    let mut remaining = reviews("inconclusive");
+    remaining.remove(0);
+    let model = Model::new(remaining, false).await;
     assert!(
         !run(repo, &blocked, &model.client.config.base_url)
             .await?
@@ -117,8 +141,10 @@ async fn review_precedes_proof_and_the_release_survives_only_an_unchanged_replay
             .success()
     );
     let requests = model.finish().await;
-    assert_eq!(requests.len(), 3);
-    for r in &requests {
+    assert_eq!(requests.len(), 2);
+    assert_eq!(requests[0]["input"], first[0]["input"]);
+    assert_ne!(first[0]["input"], first[1]["input"]);
+    for r in first.iter().chain(&requests) {
         assert_eq!(r["tools"].as_array().unwrap().len(), 1);
         assert_eq!(r["tools"][0]["name"], "finish_report");
     }
@@ -133,14 +159,8 @@ async fn review_precedes_proof_and_the_release_survives_only_an_unchanged_replay
             assert!(!path.join("template").exists());
         }
     }
-    assert_eq!(readers, 3);
-    // Neither reader gets the other side, or the proof assignment.
-    let [lean, source, both] = requests.as_slice() else {
-        unreachable!()
-    };
-    assert!(!lean["input"].to_string().contains(SOURCE));
-    assert!(!source["input"].to_string().contains("answer"));
-    assert!(source["input"].to_string().contains(SOURCE));
+    assert_eq!(readers, 4);
+    let both = &requests[1];
     assert!(
         both["input"]
             .to_string()
@@ -188,8 +208,16 @@ async fn review_precedes_proof_and_the_release_survives_only_an_unchanged_replay
     let model = Model::new(replies, false).await;
     let url = model.client.config.base_url.clone();
     let work = repo.join("work");
-    assert!(run(repo, &work, &url).await?.status.success());
-    assert_eq!(model.finish().await.len(), 4);
+    assert!(
+        run_with(repo, &work, &url, &["--jobs", "1"])
+            .await?
+            .status
+            .success()
+    );
+    let requests = model.finish().await;
+    assert_eq!(requests.len(), 4);
+    assert!(requests[0]["input"].to_string().contains("answer"));
+    assert!(requests[1]["input"].to_string().contains(SOURCE));
     let release = result(&work)?;
     assert_eq!(release["status"], "verified");
     assert_eq!(release["sha256"], digest(SOLUTION.as_bytes()));

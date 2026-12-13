@@ -20,7 +20,7 @@ use std::{
     fs,
     path::{Path, PathBuf},
 };
-use tokio::process::Command;
+use tokio::{process::Command, sync::Semaphore};
 use tokio_util::sync::CancellationToken;
 
 const READ_LEAN: &str = "Translate the target into a textbook theorem for a mathematician who \
@@ -210,6 +210,7 @@ impl Claim<'_> {
         &self,
         root: &Path,
         supplied: Option<&Path>,
+        spare: &Semaphore,
         stop: CancellationToken,
     ) -> Result<Decision> {
         fs::create_dir_all(root)?;
@@ -217,7 +218,7 @@ impl Claim<'_> {
         let decision: Decision = if let Some(path) = supplied {
             read(path)?
         } else {
-            self.compare(root, &question, stop).await?
+            self.compare(root, &question, spare, stop).await?
         };
         decision.validate(
             self.id,
@@ -234,14 +235,7 @@ impl Claim<'_> {
         Ok(decision)
     }
 
-    async fn compare(
-        &self,
-        root: &Path,
-        q: &Question,
-        stop: CancellationToken,
-    ) -> Result<Decision> {
-        // Persist each independent reading before asking the next worker.
-        // This also lets a stopped reviewer resume without paying twice.
+    async fn read_lean(&self, root: &Path, q: &Question, stop: CancellationToken) -> Result<Card> {
         let lean = root.join("card.json");
         if !lean.try_exists()? {
             let readback = self
@@ -255,7 +249,7 @@ impl Claim<'_> {
                     })
                     .to_string(),
                     &Readback,
-                    stop.child_token(),
+                    stop,
                 )
                 .await?;
             checkpoint(
@@ -272,7 +266,16 @@ impl Claim<'_> {
             card.statement_sha256 == fingerprint(&q.blind)?,
             "statement packet changed"
         );
+        validate_text(&card.readback)?;
+        Ok(card)
+    }
 
+    async fn read_source(
+        &self,
+        root: &Path,
+        q: &Question,
+        stop: CancellationToken,
+    ) -> Result<SourceReading> {
         let source = root.join("source-reading.json");
         if !source.try_exists()? {
             let statement = self
@@ -286,7 +289,7 @@ impl Claim<'_> {
                     })
                     .to_string(),
                     &Readback,
-                    stop.child_token(),
+                    stop,
                 )
                 .await?;
             checkpoint(
@@ -303,7 +306,26 @@ impl Claim<'_> {
             reading.source_sha256 == q.source_sha256,
             "source packet changed"
         );
+        validate_text(&reading.statement)?;
+        Ok(reading)
+    }
 
+    async fn compare(
+        &self,
+        root: &Path,
+        q: &Question,
+        spare: &Semaphore,
+        stop: CancellationToken,
+    ) -> Result<Decision> {
+        let lean = self.read_lean(root, q, stop.child_token());
+        let source = self.read_source(root, q, stop.child_token());
+        let (card, reading) = if let Ok(_permit) = spare.try_acquire() {
+            // Let a successful reader save its work even when the other fails.
+            let (card, reading) = tokio::join!(lean, source);
+            (card?, reading?)
+        } else {
+            (lean.await?, source.await?)
+        };
         let comparison = root.join("comparison.json");
         if !comparison.try_exists()? {
             let data = json!({

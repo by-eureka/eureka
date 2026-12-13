@@ -19,6 +19,8 @@ jq -r '.source_reading.statement, .card.readback, .rationale' \
 
 Each question goes through `autoformalize`. The detector elaborates the proposed theorem and follows the definitions it uses. One reader gets these expressions without the source, comments or draft report. A second gets only the numbered source. A third sees the two originals and both readings and cites source lines and Lean declarations. All three use separate sessions with just `finish_report`. They have no Lean workspace, peer inbox or shell. An oversized packet fails review so that a summary cannot silently replace part of the question. The readers can share the same model and make the same mistake.
 
+The batch reserves one slot per active question, up to `--jobs`. With spare capacity the two readers for a question run in parallel. Each saves its own result. If one fails, a retry can reuse the other reading after checking its fingerprint. The reviewer waits for both. For example, `--jobs 1` runs the readers in sequence and `--jobs 2` on one question lets them overlap.
+
 Check the quantifier order, the exact hypotheses, and both directions of any equivalence. Look for a concrete object that one reading allows and the other forbids. A `gap` can trigger a new translation with that finding. An `inconclusive` review stops that question. Review-only mode succeeds if all the questions have decisions, including adverse ones. Use the paths in `results.json` to see the selected translations.
 
 To prove the questions judged faithful, repeat the command without `--review-only`.
