@@ -52,7 +52,7 @@ struct Lemma {
 
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-struct Sketch {
+pub(super) struct Sketch {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     reuse: Vec<String>,
     lemmas: Vec<Lemma>,
@@ -230,14 +230,14 @@ impl Planner<'_> {
             packet["background"] = root.observation_context(repo, &plan.revision)?.into();
         }
         if let Some(prior) = self.prior {
-            packet["previous_split"] = prior.feedback(self.root)?;
+            packet["previous_split"] = prior.feedback()?;
         }
         Ok(packet)
     }
 
     /// Reconstruct the plan only by adding edges to the original lock. On
     /// restart every contract and the checked solution must still match.
-    fn prepare(&self, repo: &Path, dir: &Path, sketch: &Sketch) -> Result<Strategy> {
+    fn prepare(&self, repo: &Path, dir: &Path, sketch: Sketch) -> Result<Strategy> {
         ensure!(
             sketch.reuse.is_empty(),
             "unresolved lemma reference in stored sketch"
@@ -245,7 +245,7 @@ impl Planner<'_> {
         if sketch.lemmas.is_empty() && sketch.solution.trim().is_empty() {
             return Ok(Strategy::Search);
         }
-        let (plan, solution) = self.expand(sketch)?;
+        let (plan, solution) = self.expand(&sketch)?;
         if sketch.lemmas.is_empty() {
             return Ok(Strategy::Direct(solution));
         }
@@ -258,8 +258,8 @@ impl Planner<'_> {
         Ok(Strategy::Split {
             target,
             conditional,
-            solution,
             lemmas: sketch.lemmas.iter().map(|l| l.id.clone()).collect(),
+            sketch: Box::new(sketch),
         })
     }
 }
@@ -306,7 +306,7 @@ pub(super) enum Strategy {
     Split {
         target: Target,
         conditional: PathBuf,
-        solution: String,
+        sketch: Box<Sketch>,
         lemmas: BTreeSet<String>,
     },
 }
@@ -360,7 +360,7 @@ impl Batch {
         };
         if resuming {
             let sketch: Sketch = serde_json::from_slice(&fs::read(saved)?)?;
-            return planner.prepare(claim.repo, &dest, &sketch).map(Some);
+            return planner.prepare(claim.repo, &dest, sketch).map(Some);
         }
         if claim.runtime.at_limit() {
             return Err(harness::budget::Exhausted.into());
@@ -495,7 +495,7 @@ impl Batch {
             &serde_json::to_vec(&sketch)?,
         )?;
         stage.publish()?;
-        planner.prepare(claim.repo, &dest, &sketch).map(Some)
+        planner.prepare(claim.repo, &dest, sketch).map(Some)
     }
 }
 
@@ -570,7 +570,7 @@ mod tests {
         ] {
             let sketch = serde_json::from_str(&planner.accept(reply)?)?;
             let dir = tempfile::tempdir()?;
-            let strategy = planner.prepare(dir.path(), dir.path(), &sketch)?;
+            let strategy = planner.prepare(dir.path(), dir.path(), sketch)?;
             assert!(matches!(strategy, Strategy::Direct(_) | Strategy::Search));
             assert_eq!(fs::read_dir(dir.path())?.count(), 0);
         }

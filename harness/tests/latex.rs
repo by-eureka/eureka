@@ -1173,10 +1173,11 @@ async fn a_stalled_proof_can_split_on_restart_and_keep_its_solved_sibling() -> R
     let handoff = "The remaining equality follows by conversion from addOne.";
     let model = Model::new(
         vec![
-            sketch(
-                json!([{"id":"bad","theorem":"successor","lean":step}]),
-                &TARGET.replace("sorry", "exact unknownProof"),
-            ),
+            Reply::Items(vec![call(
+                "finish_report",
+                "try_edit",
+                json!({"amend":[{"id":"step","edits":[{"old":"sorry","new":"exact unknownProof"}]}]}),
+            )]),
             Reply::Items(vec![
                 call(
                     "write_file",
@@ -1198,6 +1199,7 @@ async fn a_stalled_proof_can_split_on_restart_and_keep_its_solved_sibling() -> R
     let calls = model.finish().await;
     assert_eq!(calls.len(), 2);
     assert_eq!(feedback(&calls[0])?["exhausted"], json!(["step"]));
+    assert!(calls[0]["tools"].to_string().contains("\"amend\""));
     let tools = calls[1]["tools"].as_array().unwrap();
     assert!(tools.iter().any(|t| t["name"] == "request_replan"));
     assert!(!tools.iter().any(|t| t["name"] == "finish_report"));
@@ -1212,8 +1214,13 @@ async fn a_stalled_proof_can_split_on_restart_and_keep_its_solved_sibling() -> R
     let model = Model::new(
         vec![Reply::Items(vec![call(
             "finish_report",
-            "use_base",
-            json!({"reuse":["base"],"lemmas":[],"solution":TARGET.replace("sorry","exact addOne")}),
+            "split_step",
+            json!({
+                "amend":[{"id":"step","imports":["base","via"],
+                    "edits":[{"old":"exact unknownProof","new":"exact bridge"}]}],
+                "add":[{"id":"via","theorem":"bridge","lean":
+                    "theorem bridge : Nat.succ 1 = 2 := by rfl\n"}]
+            }),
         )])],
         false,
     )
@@ -1237,6 +1244,15 @@ async fn a_stalled_proof_can_split_on_restart_and_keep_its_solved_sibling() -> R
     let impact: Value =
         serde_json::from_slice(&fs::read(work.join("revision-2/proof/impact.json"))?)?;
     assert_eq!(impact["reused"], json!(["base"]));
+    let new_split = work.join("revision-2/decomposition");
+    assert_eq!(
+        fs::read(new_split.join("conditional/candidate.lean"))?,
+        fs::read(work.join("revision-1/decomposition/conditional/candidate.lean"))?
+    );
+    assert_eq!(
+        fs::read_to_string(new_split.join("step.lean"))?,
+        step.replace("sorry", "exact bridge")
+    );
     assert_eq!(original, fs::read(work.join("proof/report.json"))?);
     // The final graph is replayable without the model or any planning flags.
     assert!(run(repo, &work, &url).await?.status.success());

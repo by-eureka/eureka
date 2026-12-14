@@ -9,7 +9,7 @@ use anyhow::{Context, Result, ensure};
 use harness::campaign::{
     Status,
     attempts::{exhausted_stub, latest},
-    closure, import_header,
+    closure,
     plan::{Plan, Task},
 };
 use serde::Serialize;
@@ -28,7 +28,7 @@ use history::History;
 #[derive(Clone, Copy)]
 pub(super) struct Replan<'a> {
     pub latest: &'a Retired,
-    solution: Option<&'a str>,
+    pub(super) sketch: Option<&'a Sketch>,
     earlier: &'a History,
 }
 
@@ -37,22 +37,11 @@ impl Replan<'_> {
         self.latest.source.reusable(plan, repo)
     }
 
-    pub(super) fn feedback(&self, root: &str) -> Result<Value> {
+    pub(super) fn feedback(&self) -> Result<Value> {
         let mut packet = self.latest.feedback()?;
-        if let Some(solution) = self.solution {
-            // A new split can retire those imports. Show the proof in the
-            // same format the planner must return, without the old header.
-            let plan = &self.latest.source.plan;
-            let task = plan
-                .tasks
-                .iter()
-                .find(|t| t.id == root)
-                .context("missing root")?;
-            let header = import_header(&task.imports);
-            packet["conditional_proof"] = solution
-                .strip_prefix(&header)
-                .context("previous reduction imports changed")?
-                .into();
+        if let Some(sketch) = self.sketch {
+            // Keep the editable proof free of generated import headers.
+            packet["conditional_proof"] = json!(sketch.solution);
         }
         self.earlier.include_in(&mut packet);
         Ok(packet)
@@ -371,10 +360,8 @@ impl Batch {
             // selected revision. The old proof remains resumable.
             let saved = next.join("decomposition/sketch.json").try_exists()?
                 || next_run.join("report.json").try_exists()?;
-            let (lemmas, solution) = match &strategy {
-                Strategy::Split {
-                    lemmas, solution, ..
-                } => (lemmas, Some(solution.as_str())),
+            let (lemmas, sketch) = match &strategy {
+                Strategy::Split { lemmas, sketch, .. } => (lemmas, Some(sketch.as_ref())),
                 _ if self.decompose > 0 || saved => (&BTreeSet::new(), None),
                 _ => return Ok((strategy, run)),
             };
@@ -414,7 +401,7 @@ impl Batch {
 
             let prior = Replan {
                 latest: &previous,
-                solution,
+                sketch,
                 earlier: &earlier,
             };
             let proposal = self
@@ -732,7 +719,7 @@ mod tests {
             limit: 1,
             prior: Some(Replan {
                 latest: &prior,
-                solution: None,
+                sketch: None,
                 earlier: &History::default(),
             }),
         };
@@ -779,7 +766,7 @@ mod tests {
             assert!(planner.accept(request(id)).is_err());
         }
         let unresolved = serde_json::from_value(request("step"))?;
-        assert!(planner.prepare(&repo, dir, &unresolved).is_err());
+        assert!(planner.prepare(&repo, dir, unresolved).is_err());
         let mut duplicate = request("step");
         duplicate["lemmas"] = json!([{"id":"base", "theorem":"changed", "lean":"edited"}]);
         assert!(planner.accept(duplicate).is_err());
@@ -797,7 +784,7 @@ mod tests {
         let next = Planner {
             prior: Some(Replan {
                 latest: &direct,
-                solution: None,
+                sketch: None,
                 earlier: &earlier,
             }),
             ..planner

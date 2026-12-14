@@ -190,6 +190,8 @@ With `--decompose`, a prover working on the root or a planner's lemma can use `r
 
 A later round can try a different split when each failed prover made such a handoff or ran out of turns with the unchanged contract. The planner gets the stalled IDs in `previous_split.exhausted` and can reuse verified siblings. Exhaustion says nothing about whether a lemma is true.
 
+If the reduction still holds, the planner can amend just the stalled step. For example, it can add two smaller lemmas, import them in that step and leave the proof of the question alone. Eureka checks the full revised plan in Lean and carries proofs only when their contracts and dependencies still match. A checked counterexample calls for a new proposal.
+
 Add `--challenge-stalled` to test a planner's lemma when its first prover asks for a new plan or runs out of turns with the original file. This uses one ordinary proof round, including on restart. It leaves the question and operator-supplied tasks alone. Only a checked negation retires the split as refuted.
 
 If the search is inconclusive, the planner still gets the original handoff. Without a handoff the next prover resumes from the positive draft. An infrastructure failure leaves a failed receipt and supplies no mathematical observation.
