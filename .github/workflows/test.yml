@@ -20,7 +20,7 @@ jobs:
       - run: cargo fmt --manifest-path harness/Cargo.toml --check
       - run: cargo fmt --manifest-path detector/Cargo.toml --check
       - run: cargo fmt --manifest-path worktrees/Cargo.toml --check
-      - run: cargo test --locked --manifest-path harness/Cargo.toml --lib --bin harness --test responses --test cli_exit --example firstproof
+      - run: cargo test --locked --manifest-path harness/Cargo.toml --lib --bin harness --test responses --test cli_exit --example firstproof --example compare_plans
       - run: cargo test --locked --manifest-path detector/Cargo.toml --target-dir harness/target
       - run: cargo test --locked --manifest-path worktrees/Cargo.toml
   python-coverage:
