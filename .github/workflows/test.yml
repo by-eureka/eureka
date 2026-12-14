@@ -112,9 +112,9 @@ jobs:
         run: |
           jq '.data[].totals | {lines,functions,regions}' harness-unit.json worktrees-unit.json
           jq -e '
-            [.data[].files[] | select(.filename | test("/harness/src/(agent|beam|compaction|lean_text|prompt|proof_files|runtime|sandbox|tapis|tools|trace|workflow|writeup)[.]rs$"))
+            [.data[].files[] | select(.filename | test("/harness/src/(agent|beam|chat|compaction|converse|lean_text|prompt|proof_files|runtime|sandbox|tapis|tools|trace|workflow|writeup)[.]rs$"))
               | {file: .filename, lines: .summary.lines, functions: .summary.functions}] as $files
-            | if ($files | length == 13 and all(.[]; [.lines, .functions] | all(.[]; .count > 0 and .covered == .count)))
+            | if ($files | length == 15 and all(.[]; [.lines, .functions] | all(.[]; .count > 0 and .covered == .count)))
               then $files[] else error("Incomplete controller coverage: \($files)") end
           ' harness-unit.json
           jq -e '
@@ -159,9 +159,9 @@ jobs:
             done
           } >> "$GITHUB_STEP_SUMMARY"
           jq -e '
-            [.data[].files[] | select(.filename | test("/harness/src/(beam|sandbox|trace|verify|workflow|writeup)[.]rs$"))
+            [.data[].files[] | select(.filename | test("/harness/src/(beam|chat|sandbox|trace|verify|workflow|writeup)[.]rs$"))
               | {file: .filename, branches: .summary.branches}] as $files
-            | if ($files | length == 6 and all(.[]; .branches.count > 0 and .branches.covered == .branches.count))
+            | if ($files | length == 7 and all(.[]; .branches.count > 0 and .branches.covered == .branches.count))
               then $files[] else error("Incomplete branch coverage: \($files)") end
           ' harness-unit.json
           jq -e '
@@ -173,7 +173,7 @@ jobs:
       - name: Identify missing lines when the controller coverage check fails
         if: failure() && hashFiles('harness-unit.lcov') != ''
         run: |
-          awk '/^SF:/ {file=substr($0,4)} /^DA:[0-9]+,0$/ && file ~ /\/harness\/src\/(agent|compaction|lean_text|main|prompt|proof_files|responses|runtime|search|tapis|tools|trace|verify|workflow|writeup)\.rs$/ {print file, $0}' harness-unit.lcov
+          awk '/^SF:/ {file=substr($0,4)} /^DA:[0-9]+,0$/ && file ~ /\/harness\/src\/(agent|chat|compaction|lean_text|main|prompt|proof_files|responses|runtime|search|tapis|tools|trace|verify|workflow|writeup)\.rs$/ {print file, $0}' harness-unit.lcov
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: ${{ !cancelled() }}
         with:

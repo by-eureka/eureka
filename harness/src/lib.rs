@@ -1,4 +1,5 @@
-//! Lean theorem-proving harness: an agent loop over the OpenAI Responses API,
+//! Lean theorem-proving harness: an agent loop over the OpenAI Responses API (or
+//! Chat Completions, or Amazon Bedrock's Converse API),
 //! Lean Beam over MCP, worktrees isolation, and bundled Lean verification.
 //!
 //! The call path is main -> search -> agent -> tools. [`search::Harness`] runs
@@ -16,7 +17,9 @@
 
 pub mod agent;
 pub mod beam;
+mod chat;
 mod compaction;
+mod converse;
 pub mod lean_text;
 pub mod prompt;
 pub mod responses;

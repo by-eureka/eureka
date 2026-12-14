@@ -1,7 +1,7 @@
 //! Real HTTP streaming with a virtual clock. No model or Lean pool is needed.
 //! Run: cargo test --locked --manifest-path harness/Cargo.toml --test responses
 
-use harness::responses::{Client, Completion, ModelConfig};
+use harness::responses::{Client, Completion, ModelConfig, Wire};
 use harness::trace::Trace;
 use serde_json::{Value, json};
 use std::path::PathBuf;
@@ -31,8 +31,10 @@ impl Request {
         std::fs::create_dir(&dir).unwrap();
         let trace = Trace::open(&dir.join("trace.jsonl")).unwrap();
         let client = Client::new(ModelConfig {
+            wire: Wire::Responses,
             base_url: format!("http://{address}/v1"),
             api_key: "local-test-only".into(),
+            api_key_file: None,
             model: "test".into(),
             effort: "high".into(),
             max_output_tokens: 300_000,

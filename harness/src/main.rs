@@ -7,7 +7,7 @@
 use anyhow::{Context, Result};
 use clap::Parser;
 use harness::agent::AgentConfig;
-use harness::responses::{Client, ModelConfig, headers_from_env};
+use harness::responses::{Client, ModelConfig, Wire, headers_from_env, read_key};
 use harness::runtime;
 use harness::sandbox::{Local, SandboxSpec};
 use harness::search::Harness;
@@ -70,9 +70,17 @@ struct Cli {
     base_url: Option<String>,
     #[arg(long, default_value = "deepseek-flash")]
     model: String,
+    /// Provider API: the Responses API, Chat Completions for servers without it, or
+    /// Amazon Bedrock's Converse API (with --base-url https://bedrock-runtime.REGION.amazonaws.com).
+    #[arg(long, value_enum, default_value_t = Wire::Responses)]
+    wire_api: Wire,
     /// Do not send an Authorization: Bearer header to the model provider.
     #[arg(long)]
     no_bearer_auth: bool,
+    /// Read the API key from this file, again before every model request, so a key
+    /// that is replaced during a long run keeps working.
+    #[arg(long, conflicts_with = "no_bearer_auth")]
+    api_key_file: Option<PathBuf>,
     /// Add a model-provider header whose value is read from an environment variable.
     /// Repeat as needed, e.g. --header-env X-Tapis-Token=TAPIS_TOKEN.
     #[arg(
@@ -179,6 +187,10 @@ impl Cli {
                 self.sandbox_user.is_none() || self.sandbox == SandboxKind::Local,
                 "--sandbox-user requires --sandbox local"
             );
+            anyhow::ensure!(
+                !self.logprobs || self.wire_api != Wire::Converse,
+                "the Converse API returns no logprobs; pass --logprobs=false"
+            );
         }
         Ok(())
     }
@@ -186,6 +198,8 @@ impl Cli {
     fn model_client(&self) -> Result<Client> {
         let api_key = if self.no_bearer_auth {
             String::new()
+        } else if let Some(file) = &self.api_key_file {
+            read_key(file)?
         } else {
             std::env::var("DEEPSEEK_API_KEY")
                 .or_else(|_| std::env::var("OPENAI_API_KEY"))
@@ -193,12 +207,14 @@ impl Cli {
         };
         Client::new_with_headers(
             ModelConfig {
+                wire: self.wire_api,
                 base_url: self
                     .base_url
                     .as_deref()
                     .unwrap_or("https://api.deepseek.com")
                     .to_owned(),
                 api_key,
+                api_key_file: self.api_key_file.clone(),
                 model: self.model.clone(),
                 effort: self.effort.clone(),
                 max_output_tokens: self.max_output_tokens,

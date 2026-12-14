@@ -647,26 +647,14 @@ async fn provider_failure_and_unscored_summary_preserve_only_completed_usage() {
 async fn compaction_rejects_missing_tasks_before_allocating_snapshots_or_calling_the_provider() {
     let attempt = Attempt::new().await;
     let model = Model::new(vec![], false).await;
-    for (input, reason) in [
-        (Value::Null, "missing conversation"),
-        (json!([]), "missing initial task"),
-        (json!([{"type":"missing"}]), "decode initial task"),
-    ] {
-        let mut usage = Usage::default();
-        let error = crate::compaction::compact(
-            &model.client,
-            &json!({"input":input}),
-            &attempt.ctx,
-            1,
-            true,
-            &mut usage,
-        )
-        .await
-        .unwrap_err();
-        assert!(error.to_string().contains(reason));
-        assert_eq!(usage.input_tokens, 0);
-        assert!(!attempt.ctx.artifacts.join("compaction-0001").exists());
-    }
+    let mut usage = Usage::default();
+    let error =
+        crate::compaction::compact(&model.client, &[], &[], &attempt.ctx, 1, true, &mut usage)
+            .await
+            .unwrap_err();
+    assert!(error.to_string().contains("missing initial task"));
+    assert_eq!(usage.input_tokens, 0);
+    assert!(!attempt.ctx.artifacts.join("compaction-0001").exists());
     model.finish().await;
 }
 

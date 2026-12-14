@@ -6,8 +6,9 @@
 //! Items we do not interpret (reasoning) are kept verbatim so they can be sent back.
 //!
 //! Only fully received items are kept, and a retry throws away everything from
-//! the broken stream, so a half-streamed function call is never run. The
-//! endpoint must support `/responses`; `/chat/completions` won't work.
+//! the broken stream, so a half-streamed function call is never run. Servers
+//! without `/responses` are reached through [`Wire::Chat`] (see `chat.rs`), and
+//! Amazon Bedrock's Converse API through [`Wire::Converse`] (see `converse.rs`).
 
 use anyhow::{Context, Result, anyhow, bail};
 use eventsource_stream::Eventsource;
@@ -15,6 +16,7 @@ use futures::StreamExt;
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 /// One item of the conversation, in the Responses API wire format.
@@ -258,10 +260,35 @@ pub struct Reasoning<'a> {
     pub effort: &'a str,
 }
 
+/// The provider API that carries the conversation.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, clap::ValueEnum)]
+pub enum Wire {
+    /// `POST /responses`, the OpenAI Responses API.
+    #[default]
+    Responses,
+    /// `POST /chat/completions`, for servers without the Responses API.
+    Chat,
+    /// `POST /model/{model}/converse`, Amazon Bedrock's Converse API.
+    Converse,
+}
+
+impl Wire {
+    fn path(self, model: &str) -> String {
+        match self {
+            Wire::Responses => "responses".into(),
+            Wire::Chat => "chat/completions".into(),
+            Wire::Converse => crate::converse::path(model),
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct ModelConfig {
+    pub wire: Wire,
     pub base_url: String,
     pub api_key: String,
+    /// Read before every request when set. `api_key` is the fallback.
+    pub api_key_file: Option<PathBuf>,
     pub model: String,
     pub effort: String,
     pub max_output_tokens: u32,
@@ -304,7 +331,7 @@ enum Attempt {
 
 /// Retrying the same body cannot fix this. The agent must compact its history.
 #[derive(Debug)]
-pub struct ContextLengthExceeded(String);
+pub struct ContextLengthExceeded(pub(crate) String);
 
 impl std::fmt::Display for ContextLengthExceeded {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -314,12 +341,13 @@ impl std::fmt::Display for ContextLengthExceeded {
 
 impl std::error::Error for ContextLengthExceeded {}
 
+// vLLM-based servers, including Amazon Bedrock's OpenAI-compatible endpoint,
+// report the limit only in the message, sometimes inside a stream error event.
 fn context_length_exceeded(error: &Value) -> bool {
     error["code"].as_str() == Some("context_length_exceeded")
-        || (error["param"].as_str() == Some("input_tokens")
-            && error["message"]
-                .as_str()
-                .is_some_and(|s| s.contains("maximum context length")))
+        || error["message"]
+            .as_str()
+            .is_some_and(|s| s.contains("maximum context length"))
 }
 
 impl Client {
@@ -359,7 +387,14 @@ impl Client {
     fn request(&self, url: &str, body: &Value) -> reqwest::RequestBuilder {
         let mut request = self.http.post(url).json(body);
         if self.bearer_auth {
-            request = request.bearer_auth(&self.config.api_key);
+            // A replaced key file takes effect at the next request. A file that
+            // cannot be read leaves the key read at startup.
+            let key = self
+                .config
+                .api_key_file
+                .as_deref()
+                .and_then(|file| read_key(file).ok());
+            request = request.bearer_auth(key.as_deref().unwrap_or(&self.config.api_key));
         }
         for (name, value) in &self.extra_headers {
             request = request.header(name.clone(), value.clone());
@@ -376,6 +411,30 @@ impl Client {
         tools: &[Value],
         cache_key: Option<&str>,
     ) -> Value {
+        match self.config.wire {
+            Wire::Chat => {
+                return crate::chat::body(
+                    &self.config.model,
+                    &self.config.effort,
+                    self.config.max_output_tokens,
+                    self.config.logprobs,
+                    instructions,
+                    input,
+                    tools,
+                );
+            }
+            Wire::Converse => {
+                return crate::converse::body(
+                    &self.config.model,
+                    &self.config.effort,
+                    self.config.max_output_tokens,
+                    instructions,
+                    input,
+                    tools,
+                );
+            }
+            Wire::Responses => {}
+        }
         // With store=false we resend the whole history each turn, so we ask for
         // the encrypted reasoning to include in it. The model may return several
         // tool calls at once, but agent.rs runs them one at a time.
@@ -403,6 +462,34 @@ impl Client {
                 .push("message.output_text.logprobs".into());
             // Zero alternatives still requests the probability of the emitted token.
             body["top_logprobs"] = 0.into();
+        }
+        body
+    }
+
+    /// The body for a handoff summary: a short answer and no new tool calls. The
+    /// tool definitions stay for the calls already in the history.
+    pub fn summary_body(
+        &self,
+        instructions: &str,
+        input: &[Item],
+        tools: &[Value],
+        cache_key: Option<&str>,
+    ) -> Value {
+        let mut body = self.body(instructions, input, tools, cache_key);
+        let limit = self.config.max_output_tokens.min(8192);
+        match self.config.wire {
+            Wire::Responses => {
+                body["max_output_tokens"] = limit.into();
+                body["tool_choice"] = "none".into();
+            }
+            Wire::Chat => {
+                body["max_tokens"] = limit.into();
+                if body.get("tools").is_some() {
+                    body["tool_choice"] = "none".into();
+                }
+            }
+            // Converse has no choice that forbids tools; the instructions do.
+            Wire::Converse => body["inferenceConfig"]["maxTokens"] = limit.into(),
         }
         body
     }
@@ -461,7 +548,11 @@ impl Client {
         id: &str,
         attempt: u32,
     ) -> Result<Attempt> {
-        let url = format!("{}/responses", self.config.base_url.trim_end_matches('/'));
+        let url = format!(
+            "{}/{}",
+            self.config.base_url.trim_end_matches('/'),
+            self.config.wire.path(&self.config.model)
+        );
         let response = match self.request(&url, body).send().await {
             Ok(r) => r,
             Err(e) => return Ok(Attempt::Retry(format!("transport: {e}"))),
@@ -475,12 +566,15 @@ impl Client {
                 "http_error",
                 serde_json::json!({"try": attempt, "status": status.as_u16(), "body": text}),
             )?;
-            if status.as_u16() == 429 || status.is_server_error() {
+            // Bedrock also reports a model timeout (408) and a model error (424).
+            if matches!(status.as_u16(), 408 | 424 | 429) || status.is_server_error() {
                 return Ok(Attempt::Retry(format!("HTTP {status}: {text}")));
             }
             if status.as_u16() == 400
-                && serde_json::from_str::<Value>(&text)
-                    .is_ok_and(|body| context_length_exceeded(&body["error"]))
+                && serde_json::from_str::<Value>(&text).is_ok_and(|body| {
+                    context_length_exceeded(&body["error"])
+                        || crate::converse::context_length_exceeded(&body)
+                })
             {
                 return Err(ContextLengthExceeded(format!("HTTP {status}: {text}")).into());
             }
@@ -488,13 +582,35 @@ impl Client {
             bail!("HTTP {status}: {text}");
         }
 
+        if self.config.wire == Wire::Converse {
+            let text = match response.text().await {
+                Ok(text) => text,
+                Err(e) => return Ok(Attempt::Retry(format!("reply: {e}"))),
+            };
+            capture_event(
+                capture,
+                id,
+                "reply",
+                serde_json::json!({"try": attempt, "data": text}),
+            )?;
+            let Ok(reply) = serde_json::from_str::<Value>(&text) else {
+                return Ok(Attempt::Retry("the reply is not JSON".into()));
+            };
+            let (items, response, status) = crate::converse::completion(&reply)?;
+            return Completion::from_stream(items, Some(response), status);
+        }
         let mut events = response.bytes_stream().eventsource();
         let mut items = Vec::new();
+        let mut chat = crate::chat::Stream::default();
         let mut failure: Option<String> = None;
         loop {
             let next = tokio::time::timeout(self.config.idle_timeout, events.next()).await;
             let event = match next {
                 Err(_) => return Ok(Attempt::Retry("idle timeout waiting for SSE".into())),
+                Ok(None) if failure.is_none() && chat.finished() => {
+                    let (items, response, status) = chat.finish();
+                    return Completion::from_stream(items, Some(response), status);
+                }
                 Ok(None) => {
                     return Ok(Attempt::Retry(failure.unwrap_or_else(|| {
                         "stream closed before response.completed".into()
@@ -512,9 +628,23 @@ impl Client {
                 "sse",
                 serde_json::json!({"try": attempt, "data": event.data}),
             )?;
-            let event: StreamEvent = match serde_json::from_str(&event.data) {
-                Ok(e) => e,
-                Err(_) => continue,
+            let event: StreamEvent = if self.config.wire == Wire::Chat {
+                match chat.push(&event.data) {
+                    crate::chat::Step::Continue => continue,
+                    crate::chat::Step::Done => {
+                        if let Some(failure) = failure {
+                            return Ok(Attempt::Retry(failure));
+                        }
+                        let (items, response, status) = std::mem::take(&mut chat).finish();
+                        return Completion::from_stream(items, Some(response), status);
+                    }
+                    crate::chat::Step::Error(fields) => StreamEvent::Error { fields },
+                }
+            } else {
+                match serde_json::from_str(&event.data) {
+                    Ok(e) => e,
+                    Err(_) => continue,
+                }
             };
             match event {
                 StreamEvent::Item { item } => {
@@ -626,6 +756,18 @@ fn backoff(attempt: u32) -> Duration {
 }
 
 /// Convenience for callers that need a hard error from a tool-argument string.
+/// The API key in `path`, without surrounding whitespace.
+pub fn read_key(path: &Path) -> Result<String> {
+    let key = std::fs::read_to_string(path)
+        .with_context(|| format!("read the API key from {}", path.display()))?;
+    anyhow::ensure!(
+        !key.trim().is_empty(),
+        "{} holds no API key",
+        path.display()
+    );
+    Ok(key.trim().to_owned())
+}
+
 pub fn parse_arguments(arguments: &str) -> Result<Value> {
     if arguments.trim().is_empty() {
         return Ok(Value::Object(Map::new()));
@@ -652,6 +794,10 @@ mod tests {
         ));
         assert!(context_length_exceeded(&serde_json::json!({
             "code":400, "param":"input_tokens", "message":"This model's maximum context length is 1048576 tokens."
+        })));
+        assert!(context_length_exceeded(&serde_json::json!({
+            "code":"validation_error", "param":null,
+            "message":"ErrorEvent { error: APIError { message: \"This model's maximum context length is 202752 tokens.\" } }"
         })));
         for error in [
             serde_json::json!({"code":400,"param":"model","message":"unknown model"}),
@@ -790,14 +936,46 @@ mod tests {
     }
 
     #[test]
+    fn a_key_file_is_read_again_for_every_request() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("key");
+        let client = Client::new(ModelConfig {
+            wire: Wire::Chat,
+            base_url: "http://example.invalid/v1".into(),
+            api_key: "startup".into(),
+            api_key_file: Some(file.clone()),
+            model: "test".into(),
+            effort: "low".into(),
+            max_output_tokens: 32,
+            logprobs: false,
+            idle_timeout: Duration::from_secs(1),
+            max_attempts: 1,
+        })
+        .unwrap();
+        let sent = |client: &Client| {
+            let request = client.request("http://example.invalid/v1", &Value::Null);
+            request.build().unwrap().headers()["authorization"].clone()
+        };
+        assert_eq!(sent(&client), "Bearer startup");
+        std::fs::write(&file, "rotated\n").unwrap();
+        assert_eq!(sent(&client), "Bearer rotated");
+        std::fs::write(&file, " \n").unwrap();
+        let empty = read_key(&file).unwrap_err().to_string();
+        assert!(empty.ends_with("holds no API key"), "{empty}");
+        assert_eq!(sent(&client), "Bearer startup");
+    }
+
+    #[test]
     fn client_combines_gateway_and_optional_bearer_auth() {
         let mut headers = HeaderMap::new();
         let mut value = HeaderValue::from_static("secret-token");
         value.set_sensitive(true);
         headers.insert(HeaderName::from_static("x-tapis-token"), value);
         let config = ModelConfig {
+            wire: Wire::Responses,
             base_url: "http://example.invalid/v1".into(),
             api_key: "unused".into(),
+            api_key_file: None,
             model: "test".into(),
             effort: "low".into(),
             max_output_tokens: 32,

@@ -131,7 +131,7 @@ async fn run_loop(
                         items = tokio::select! {
                             biased;
                             _ = ctx.stop.cancelled() => { outcome.termination = "cancelled".into(); break; }
-                            result = crate::compaction::compact(client, &body, ctx,
+                            result = crate::compaction::compact(client, &items, &specs, ctx,
                                 compactions, config.capture_requests, &mut outcome.usage) => result?,
                         };
                         compacted_since_response = true;

@@ -32,6 +32,37 @@ fn custom_headers_require_an_explicit_destination() {
     );
 }
 
+#[test]
+fn an_api_key_file_supplies_the_key() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("key");
+    std::fs::write(&file, "from-file\n").unwrap();
+    let cli = |key: &std::path::Path| {
+        Cli::parse_from([
+            "harness",
+            "--template",
+            ".",
+            "--store",
+            ".",
+            "--packages",
+            ".",
+            "--api-key-file",
+            key.to_str().unwrap(),
+        ])
+    };
+    let client = cli(&file).model_client().unwrap();
+    assert_eq!(client.config.api_key, "from-file");
+    assert_eq!(client.config.api_key_file.as_deref(), Some(file.as_path()));
+    let missing = cli(&dir.path().join("missing"))
+        .model_client()
+        .err()
+        .unwrap();
+    assert!(
+        format!("{missing:#}").starts_with("read the API key from"),
+        "{missing:#}"
+    );
+}
+
 #[tokio::test]
 async fn cli_provider_headers_reach_http_without_bearer_auth() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -163,6 +194,10 @@ fn agent_options_are_validated_only_for_agent_runs() {
             &["--sandbox-user", "1001:1001"][..],
             "--sandbox-user requires --sandbox local",
         ),
+        (
+            &["--wire-api", "converse"][..],
+            "the Converse API returns no logprobs; pass --logprobs=false",
+        ),
     ] {
         assert_eq!(
             parse(flags).validate().unwrap_err().to_string(),
@@ -170,6 +205,9 @@ fn agent_options_are_validated_only_for_agent_runs() {
             "{flags:?}"
         );
     }
+    parse(&["--wire-api", "converse", "--logprobs=false"])
+        .validate()
+        .unwrap();
     let local = parse(&["--sandbox", "local", "--sandbox-user", "1001:1002"]);
     local.validate().unwrap();
     assert_eq!(local.sandbox_user, Some((1001, 1002)));

@@ -1,4 +1,4 @@
-use super::responses::{Client, ModelConfig};
+use super::responses::{Client, ModelConfig, Wire};
 use serde_json::{Value, json};
 use std::time::Duration;
 use tokio::{
@@ -119,8 +119,10 @@ impl Model {
             requests
         });
         let client = Client::new(ModelConfig {
+            wire: Wire::Responses,
             base_url: url,
             api_key: "fixture".into(),
+            api_key_file: None,
             model: "proof-model".into(),
             effort: "low".into(),
             max_output_tokens: 16384,
