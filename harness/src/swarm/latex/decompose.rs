@@ -396,19 +396,19 @@ impl Batch {
                 proposal
             } else {
                 let repair;
-                let form: &dyn Report = if let Some(previous) = &rejected {
+                let (form, instructions): (&dyn Report, _) = if let Some(previous) = &rejected {
                     repair = amend::Repair {
                         planner: &planner,
                         previous,
                     };
-                    &repair
+                    (&repair, amend::INSTRUCTIONS)
                 } else {
-                    &planner
+                    (&planner, INSTRUCTIONS)
                 };
                 let report = agent::report(
                     &client,
                     runtime.max_turns,
-                    INSTRUCTIONS,
+                    instructions,
                     &packet.to_string(),
                     form,
                     &attempt,
