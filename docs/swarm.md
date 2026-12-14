@@ -45,7 +45,7 @@ Full mode exits unsuccessfully if any question is unfinished. Keep the whole run
 
 ### Ask for a proof plan
 
-Use this in place of the proof command above, before proof search first starts. The number limits how many new tasks the planner may add to each question.
+Use this in place of the proof command above, before proof search first starts. The number limits how many new lemmas the planner may propose in one split. Reusing a checked lemma takes no new slot.
 
 ~~~bash
 "$HARNESS" swarm latex "${batch[@]}" --decompose 4
@@ -61,7 +61,7 @@ Look in the translation directory, or the run directory for a supplied plan.
 * `decomposition/plan.json` and `decomposition/conditional/conditional.json` appear for a checked split. The conditional receipt lists the open premises. It is never a proof receipt.
 * `proof/tasks/` tracks the actual proofs. Each lemma has a private workspace. The parent proof goes back through the comparator with the verified imports. A separate release audit checks the entire result.
 
-A restart reuses the selected plan. Use a fresh run to try another decomposition. The same `--jobs` budget covers readers and proof leads across all questions. Planning costs an additional model session and checking the reduction takes two builds.
+A restart reuses the selected plan. To replace it by hand, supply the revised plan in a fresh run. The same `--jobs` budget covers readers and proof leads across all questions. Planning costs an additional model session and checking the reduction takes two builds.
 
 ### When a proposed lemma is false
 
@@ -70,8 +70,12 @@ Lean can check a reduction even if one of its premises is false. In the weighted
 If the prover records a concrete concern with `flag_finding` and fails, the next round spends that task's attempt on `disprove`. An isolated worker reads the finding and the prior draft. Lean derives the full negation from the type of the proposed theorem, including its implicit binders. The worker can report that the objection was mistaken. Only a proof of the negation accepted by the comparator can retire the split.
 
 * A `refuted` receipt records the negative proof. Its dependents stay blocked. Inspect `proof/tasks/<id>.json` and the referenced candidate under `proof/`.
-* If the last round refutes a lemma, the question stays `unproved` and `results.json` names the `refuted_lemma`. The next round or restart uses `fallback/` to try the original reviewed plan without the proposed lemmas.
+* If the last round refutes a lemma, the question stays `unproved` and `results.json` names the `refuted_lemma`. The evidence stays in that run.
 * An inconclusive refutation leaves the plan in place. A subsequent prover resumes from the last positive draft. This retry rule applies only to planner-generated lemmas. The original question and operator-supplied contracts stay fixed.
+
+With `--decompose`, the next round or restart gives the planner the reviewed question again, the previous lemma files and statuses, and the checked proof of each negation. The planner may choose another reduction, try a direct proof, or leave the question to an ordinary prover. It can name verified lemmas in `reuse`. The controller restores their exact declarations and prerequisites and checks the new reduction against the original review.
+
+Each replacement goes in `revision-1/`, `revision-2/` and so on. Inspect `proof/impact.json` there to see which proofs carried over under the usual `swarm revise` rules. If you restart without `--decompose` after a refutation, the controller follows any saved revision and tries the original plan in `fallback/` when no replacement exists. It resumes a started fallback even if you later set `--decompose`.
 
 ### When a worker runs out of turns
 

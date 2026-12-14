@@ -7,6 +7,7 @@ mod inventory;
 mod job;
 mod latex;
 mod project;
+mod revision;
 mod scheduler;
 
 use super::WorkerOptions;

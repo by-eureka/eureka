@@ -316,15 +316,11 @@ impl Batch {
             });
         }
 
-        let mut run = dir.join("proof");
-        let mut strategy = self.strategy(&claim, dir, target, &decision, &stop).await?;
-        if let Strategy::Split { target: split, .. } = &strategy
-            && split.refuted(repo, &run)?
-        {
-            strategy = Strategy::Search;
-            run = dir.join("fallback");
-        }
-        for round in 1..=self.attempts {
+        let mut round = 1;
+        let (mut strategy, mut run) = self
+            .proof_route(&claim, dir, target, &decision, &stop)
+            .await?;
+        loop {
             ensure!(!stop.is_cancelled(), "proof interrupted");
             let (selected, draft, proposed) = match &strategy {
                 Strategy::Search => (target, None, None),
@@ -342,7 +338,9 @@ impl Batch {
                 args.conditional.push(conditional.clone());
             }
             let proof = schedule(args, Some(&reviewed), stop.child_token()).await?;
-            if let Some(lemma) = proof.refuted() {
+            let record = &proof.tasks[&target.id];
+            let refuted = proof.refuted();
+            if let Some(lemma) = refuted {
                 ensure!(
                     proposed.is_some_and(|ids| ids.contains(lemma)),
                     "unexpected refutation for {lemma}"
@@ -350,19 +348,7 @@ impl Batch {
                 eprintln!(
                     "{lemma}: verified counterexample to a proposed lemma. Retiring this split."
                 );
-                if round == self.attempts {
-                    return Ok(Outcome::Unproved {
-                        decision,
-                        report: run.join("report.json"),
-                        refuted_lemma: Some(lemma.into()),
-                    });
-                }
-                strategy = Strategy::Search;
-                run = dir.join("fallback");
-                continue;
-            }
-            let record = &proof.tasks[&target.id];
-            if record.status == Status::Verified {
+            } else if record.status == Status::Verified {
                 let claim = Claim {
                     plan: &selected.plan,
                     ..claim
@@ -387,12 +373,20 @@ impl Batch {
                     sha256: evidence.sha256.clone(),
                 });
             }
+            if round == self.attempts {
+                return Ok(Outcome::Unproved {
+                    decision,
+                    report: run.join("report.json"),
+                    refuted_lemma: refuted.map(str::to_owned),
+                });
+            }
+            if refuted.is_some() {
+                (strategy, run) = self
+                    .proof_route(&claim, dir, target, &decision, &stop)
+                    .await?;
+            }
+            round += 1;
         }
-        Ok(Outcome::Unproved {
-            decision,
-            report: run.join("report.json"),
-            refuted_lemma: None,
-        })
     }
 }
 

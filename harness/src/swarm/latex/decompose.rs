@@ -16,6 +16,9 @@ use std::{
 };
 use tokio_util::sync::CancellationToken;
 
+mod replan;
+use replan::Retired;
+
 const INSTRUCTIONS: &str = "Find the simplest useful division of this proof. Give independent \
     workers smaller Lean theorems and prove the original theorem from them. Choose the fewest \
     useful lemmas. Do not delegate the original theorem under another name. For a difficult \
@@ -40,6 +43,8 @@ struct Lemma {
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Sketch {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    reuse: Vec<String>,
     lemmas: Vec<Lemma>,
     #[serde(default)]
     solution: String,
@@ -49,6 +54,7 @@ struct Planner<'a> {
     original: &'a Plan,
     root: &'a str,
     limit: u8,
+    prior: Option<&'a Retired>,
 }
 
 impl Planner<'_> {
@@ -122,15 +128,23 @@ impl Planner<'_> {
                 })
             })
             .collect();
-        Ok(json!({
+        let mut packet = json!({
             "question":root.sources[0].excerpt(repo, &plan.revision)?.0,
             "assignment":root.goal, "root":self.root, "files":files,
-        }))
+        });
+        if let Some(prior) = self.prior {
+            packet["previous_split"] = prior.feedback()?;
+        }
+        Ok(packet)
     }
 
     /// Reconstruct the plan only by adding edges to the original lock. On
     /// restart every contract and the checked solution must still match.
     fn prepare(&self, repo: &Path, dir: &Path, sketch: &Sketch) -> Result<Strategy> {
+        ensure!(
+            sketch.reuse.is_empty(),
+            "unresolved lemma reference in stored sketch"
+        );
         if sketch.lemmas.is_empty() && sketch.solution.trim().is_empty() {
             return Ok(Strategy::Search);
         }
@@ -165,7 +179,7 @@ impl Report for Planner<'_> {
     }
 
     fn schema(&self) -> Value {
-        json!({
+        let mut schema = json!({
             "type":"object", "required":["lemmas"], "additionalProperties":false,
             "properties":{
                 "lemmas":{"type":"array","maxItems":self.limit,"items":{
@@ -179,16 +193,29 @@ impl Report for Planner<'_> {
                     }}},
                 "solution":{"type":"string","description":"Full original file with only the proof filled in. Required for a split. Omit for ordinary proof search."}
             }
-        })
+        });
+        if let Some(prior) = self.prior {
+            let names = prior.available();
+            if !names.is_empty() {
+                schema["properties"]["reuse"] = json!({
+                    "type":"array","items":{"type":"string","enum":names},
+                    "description":"Optional verified lemma IDs. Their prerequisite lemmas are included automatically. Do not redeclare them."
+                });
+            }
+        }
+        schema
     }
 
     fn accept(&self, args: Value) -> Result<String> {
-        let sketch: Sketch = serde_json::from_value(args)?;
+        let mut sketch: Sketch = serde_json::from_value(args)?;
         ensure!(
             sketch.lemmas.len() <= usize::from(self.limit),
             "at most {} lemmas",
             self.limit
         );
+        if !sketch.reuse.is_empty() {
+            self.prior.context("no prior split")?.resolve(&mut sketch)?;
+        }
         if !sketch.lemmas.is_empty() {
             self.expand(&sketch)?;
         }
@@ -254,13 +281,14 @@ impl Claim<'_> {
 }
 
 impl Batch {
-    pub(super) async fn strategy(
+    async fn strategy(
         &self,
         claim: &Claim<'_>,
         dir: &Path,
         target: &Target,
         decision: &Path,
         stop: &CancellationToken,
+        prior: Option<&Retired>,
     ) -> Result<Strategy> {
         let dest = dir.join("decomposition");
         let saved = dest.join("sketch.json");
@@ -274,6 +302,7 @@ impl Batch {
             original: &plan,
             root: &target.id,
             limit: self.decompose,
+            prior,
         };
         if resuming {
             let sketch: Sketch = serde_json::from_slice(&fs::read(saved)?)?;
@@ -350,6 +379,7 @@ mod tests {
             original: &locked,
             root: "root",
             limit: 2,
+            prior: None,
         };
         let lemma = json!({"id":"base","theorem":"aux","lean":"theorem aux : True := by sorry"});
         let dependent = json!({"id":"step","theorem":"nextStep","lean":"theorem nextStep : True := by sorry", "imports":["base"]});

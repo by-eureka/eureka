@@ -503,3 +503,109 @@ async fn a_checked_counterexample_retires_only_the_generated_split() -> Result<(
     assert_eq!(result(&work)?["status"], "error");
     Ok(())
 }
+
+#[tokio::test]
+#[ignore = "requires development Docker image, detector and HARNESS_PACKAGES"]
+async fn a_new_reduction_can_keep_checked_lemmas_but_never_their_refuted_siblings() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let repo = dir.path();
+    setup(repo)?;
+    let work = repo.join("work");
+    let opts = ["--jobs", "1", "--decompose", "2"];
+
+    let good = "theorem addOne : (1 : Nat) + 1 = Nat.succ 1 := by sorry\n";
+    let mut replies = reviews("faithful");
+    replies.push(sketch(json!([
+        {"id":"base", "theorem":"addOne", "lean":good},
+        {"id":"bad", "theorem":"bad", "lean":"theorem bad : False := by sorry\n", "imports":["base"]}
+    ]), &TARGET.replace("sorry", "exact False.elim bad")));
+    replies.push(proof(&good.replace("sorry", "rfl")));
+    replies.push(Reply::Items(vec![
+        call(
+            "flag_finding",
+            "issue",
+            json!({
+                "path":"p.tex", "line":1, "claim":"The proposed premise is False.",
+                "evidence":"Its negation follows by introduction.", "assumptions":"None."
+            }),
+        ),
+        call("submit", "unfinished", json!({})),
+    ]));
+    let model = Model::new(replies, false).await;
+    assert!(
+        !run_with(repo, &work, &model.client.config.base_url, &opts)
+            .await?
+            .status
+            .success()
+    );
+    assert_eq!(model.finish().await.len(), 6);
+
+    let negative = "import Proofs.Challenge\n\ntheorem EurekaRefutation.refutation : ¬ (type_of% @bad) := by exact fun h => h\n";
+    let model = Model::new(
+        vec![Reply::Items(vec![
+            call(
+                "write_file",
+                "write",
+                json!({"path":"Proofs/EurekaRefutationSolution.lean","content":negative}),
+            ),
+            call("submit", "refutation", json!({})),
+        ])],
+        false,
+    )
+    .await;
+    assert!(
+        !run_with(repo, &work, &model.client.config.base_url, &opts)
+            .await?
+            .status
+            .success()
+    );
+    assert_eq!(model.finish().await.len(), 1);
+    assert_eq!(result(&work)?["refuted_lemma"], "bad");
+    assert!(!work.join("revision-1").exists());
+
+    // First ask for an ineligible proof, then use the valid one without
+    // asking a worker to prove it again. The root still goes through comparator.
+    let keep = |id: &str| {
+        Reply::Items(vec![call(
+            "finish_report",
+            id,
+            json!({
+                "reuse":[id],"lemmas":[],"solution":TARGET.replace("sorry","exact addOne")
+            }),
+        )])
+    };
+    let model = Model::new(vec![keep("bad"), keep("base")], false).await;
+    let url = model.client.config.base_url.clone();
+    assert!(run_with(repo, &work, &url, &opts).await?.status.success());
+    let calls = model.finish().await;
+    assert_eq!(calls.len(), 2);
+    let packet: Value =
+        serde_json::from_str(calls[0]["input"][0]["content"][0]["text"].as_str().unwrap())?;
+    assert_eq!(
+        packet["previous_split"]["lemmas"][1]["proof_of_negation"],
+        negative
+    );
+    assert_eq!(packet["previous_split"]["lemmas"][0]["lean"], good);
+    assert!(calls[1]["input"].to_string().contains("cannot reuse bad"));
+    let impact: Value =
+        serde_json::from_slice(&fs::read(work.join("revision-1/proof/impact.json"))?)?;
+    assert_eq!(impact["reused"], json!(["base"]));
+    assert_eq!(impact["pending"], json!(["question"]));
+    let release = result(&work)?;
+    let audit: Value = serde_json::from_slice(&fs::read(release["audit"].as_str().unwrap())?)?;
+    assert_eq!(
+        audit["targets"],
+        json!({"base":["addOne"],"question":["answer"]})
+    );
+    assert_eq!(audit["targets"], audit["baseline_targets"]);
+    assert_eq!(audit["open_evidence"], json!([]));
+
+    // A saved replacement takes precedence over falling back to a direct search.
+    assert!(run(repo, &work, &url).await?.status.success());
+    assert_ne!(release["audit"], result(&work)?["audit"]);
+    assert!(!work.join("fallback").exists());
+    fs::write(work.join("revision-1/proof/carried/base.lean"), TARGET)?;
+    assert!(!run(repo, &work, &url).await?.status.success());
+    assert_eq!(result(&work)?["status"], "error");
+    Ok(())
+}
