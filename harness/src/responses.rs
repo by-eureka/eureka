@@ -72,6 +72,11 @@ pub enum Item {
         call_id: String,
         output: String,
     },
+    /// Executed by the provider. Preserve the action and sources across turns.
+    WebSearchCall {
+        #[serde(flatten)]
+        rest: Map<String, Value>,
+    },
     /// Provider reasoning; passed back untouched on later turns.
     Reasoning {
         #[serde(flatten)]
@@ -82,8 +87,14 @@ pub enum Item {
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Content {
-    InputText { text: String },
-    OutputText { text: String },
+    InputText {
+        text: String,
+    },
+    OutputText {
+        text: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        annotations: Vec<Value>,
+    },
 }
 
 impl Item {
@@ -109,7 +120,9 @@ impl Item {
                 content
                     .iter()
                     .map(|c| match c {
-                        Content::InputText { text } | Content::OutputText { text } => text.as_str(),
+                        Content::InputText { text } | Content::OutputText { text, .. } => {
+                            text.as_str()
+                        }
                     })
                     .collect::<Vec<_>>()
                     .join(""),

@@ -6,6 +6,7 @@ mod graph;
 mod inventory;
 mod job;
 mod latex;
+mod library;
 mod project;
 mod revision;
 mod scheduler;
@@ -24,6 +25,7 @@ pub fn command() -> clap::Command {
     let command = Swarm::command()
         .name("swarm")
         .subcommand(latex::Batch::command().name("latex"))
+        .subcommand(library::Index::command().name("index"))
         .subcommand(conditional::Speculate::command().name("speculate"))
         .subcommand(inventory::Inventory::command().name("plan"))
         .subcommand(graph::Graph::command().name("graph"))
@@ -34,6 +36,9 @@ pub fn command() -> clap::Command {
 }
 
 pub async fn dispatch(args: &clap::ArgMatches, stop: CancellationToken) -> Result<()> {
+    if let Some(m) = args.subcommand_matches("index") {
+        return library::Index::from_arg_matches(m)?.write();
+    }
     if let Some(m) = args.subcommand_matches("latex") {
         let _signals = super::listen_for_shutdown(stop.clone())?;
         return latex::Batch::from_arg_matches(m)?.run(stop).await;

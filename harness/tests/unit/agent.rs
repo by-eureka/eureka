@@ -187,6 +187,7 @@ async fn a_reader_can_only_report_and_can_repair_a_malformed_report() -> Result<
             Reply::Items(vec![
                 call("submit", "submit", json!({})),
                 call("lean_check", "check", json!({})),
+                call("search_library", "lookup", json!({"query":"example"})),
                 call("finish_report", "missing", json!({})),
             ]),
             Reply::Items(vec![call(
@@ -220,7 +221,7 @@ async fn a_reader_can_only_report_and_can_repair_a_malformed_report() -> Result<
     assert_eq!(tools[0]["name"], "finish_report");
     assert_eq!(tools[0]["parameters"], Reading.schema());
     let feedback = requests[1]["input"].to_string();
-    assert_eq!(feedback.matches("unknown tool").count(), 2);
+    assert_eq!(feedback.matches("unknown tool").count(), 3);
     assert!(feedback.contains("missing theorem"));
     let result: Value = serde_json::from_slice(&fs::read(dir.path().join("result.json"))?)?;
     assert_eq!(result["note"], note);
@@ -230,6 +231,136 @@ async fn a_reader_can_only_report_and_can_repair_a_malformed_report() -> Result<
     assert_eq!(fs::read_dir(dir.path())?.count(), 3);
     let route: Value = serde_json::from_slice(&fs::read(dir.path().join("routing.json"))?)?;
     assert_eq!(route, json!({"role":"Reader", "model":"proof-model"}));
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_mathematical_planner_has_bounded_read_only_search_and_keeps_citations() -> Result<()> {
+    struct Plan(Research);
+    impl Report for Plan {
+        fn kind(&self) -> ReportKind {
+            ReportKind::Mathematics(self.0.clone())
+        }
+        fn description(&self) -> &str {
+            "Plan a proof."
+        }
+        fn schema(&self) -> Value {
+            Reading.schema()
+        }
+        fn accept(&self, args: Value) -> Result<String> {
+            Reading.accept(args)
+        }
+    }
+
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("index.sqlite");
+    assert!(research::Library::open(path.clone()).is_err());
+    assert!(!path.exists());
+    rusqlite::Connection::open(&path)?.execute_batch(
+        "CREATE TABLE versions(name, revision);
+         INSERT INTO versions VALUES ('Mathlib','v1'), ('TauCeti','v2');
+         CREATE VIRTUAL TABLE library USING fts5(topic, name, signature, location UNINDEXED);
+         INSERT INTO library VALUES ('nat','sum','theorem nat_sum','Mathlib/Nat.lean:10'),
+                                    ('nat','sum','theorem other','TauCeti/Sum.lean:11');",
+    )?;
+    let library = research::Library::open(path)?;
+    assert_eq!(library.versions()["Mathlib"], "v1");
+    let answer = library
+        .search(json!({"query":"nat partial","library":"TauCeti"}))
+        .await?;
+    let partial: Value = serde_json::from_str(&answer)?;
+    assert_eq!(
+        partial["partial"],
+        json!([{"signature":"theorem other","location":"TauCeti/Sum.lean:11"}])
+    );
+    for args in [
+        json!({"query":"sum","library":"elsewhere"}),
+        json!({"query":"*"}),
+        json!({"query":"x".repeat(257)}),
+        json!({"query":"lemma","path":"/tmp"}),
+    ] {
+        assert!(library.search(args).await.is_err());
+    }
+    let web: research::WebSearch =
+        serde_json::from_value(json!({"max_calls":2,"allowed_domains":["example.org"]}))?;
+    web.validate()?;
+    let plan = Plan(Research {
+        library: Some(library),
+        web_search: Some(web),
+    });
+    let search = json!({"id":"s1","type":"web_search_call","status":"completed","action":{"type":"search","query":"number theory"}});
+    let citation = json!({"type":"url_citation","url":"https://example.org/sum","title":"A sum","start_index":0,"end_index":4});
+    let mut reference = message("See this.");
+    reference["content"][0]["annotations"] = json!([citation]);
+    let first = vec![
+        json!({"type":"reasoning","encrypted_content":"opaque-token"}),
+        search.clone(),
+        call(
+            "search_library",
+            "l1",
+            json!({"query":"Nat.sum","library":"Mathlib"}),
+        ),
+    ];
+    let mut full = search.clone();
+    full["action"]["sources"] = json!([{"type":"url","url":"https://example.org/all"}]);
+    let model = Model::new(vec![
+        Reply::Terminal("response.completed",first,json!({"output":[full]})),
+        Reply::Items(vec![
+            json!({"type":"web_search_call","id":"s2","action":{"type":"open_page","url":"https://example.org/sum"}}),
+            reference.clone(),
+            call("search_library","l2",json!({"query":"nat sum"})),
+        ]),
+        Reply::Items(vec![call("finish_report","ok",json!({"statement":"Use induction."}))])
+    ],false).await;
+    let note = report(
+        &model.client,
+        3,
+        "Plan",
+        TASK,
+        &plan,
+        dir.path(),
+        &CancellationToken::new(),
+    )
+    .await?;
+    assert_eq!(note, "Use induction.");
+    let calls = model.finish().await;
+    assert_eq!(calls[0]["tools"].as_array().unwrap().len(), 3);
+    assert_eq!(calls[0]["tools"][1]["name"], "search_library");
+    assert_eq!(
+        calls[0]["tools"][2],
+        json!({"type":"web_search","filters":{"allowed_domains":["example.org"]}})
+    );
+    assert_eq!(
+        calls[0]["include"],
+        json!([
+            "reasoning.encrypted_content",
+            "web_search_call.action.sources"
+        ])
+    );
+    assert_eq!(calls[0]["store"], false);
+    assert_eq!(calls[0]["max_tool_calls"], 2);
+    assert_eq!(calls[1]["max_tool_calls"], 1);
+    assert_eq!(calls[1]["input"][2], search);
+    let hit = calls[1]["input"][4]["output"].as_str().unwrap();
+    assert!(hit.contains("matches") && !hit.contains("partial"));
+    assert!(hit.contains("nat_sum") && !hit.contains("other"));
+    let last = &calls[2];
+    assert_eq!(last["tools"].as_array().unwrap().len(), 2);
+    assert!(last.get("max_tool_calls").is_none());
+    assert_eq!(last["input"][6], reference);
+    assert!(
+        last["input"][8]["output"]
+            .as_str()
+            .unwrap()
+            .contains("other")
+    );
+    let log = fs::read_to_string(dir.path().join("trace.jsonl"))?;
+    assert!(log.contains("https://example.org/all"));
+    assert!(log.contains("open_page") && log.contains("url_citation"));
+    assert!(!log.contains("opaque-token"));
+    let receipt: Value = serde_json::from_slice(&fs::read(dir.path().join("result.json"))?)?;
+    assert_eq!(receipt["workflow"], "outline");
+    assert_eq!(receipt["submitted"], false);
     Ok(())
 }
 

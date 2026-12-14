@@ -20,6 +20,9 @@ use std::sync::{Arc, Mutex};
 use std::time::Instant;
 use tokio_util::sync::CancellationToken;
 
+pub mod research;
+use research::Research;
+
 #[derive(Clone, Debug)]
 pub struct AgentConfig {
     /// HTTP retries within a turn don't count against this.
@@ -81,7 +84,7 @@ pub async fn run(
     attempt(client, config, instructions, prompt, &session).await
 }
 
-/// A packet supplies all the evidence the model can use. Validation failures
+/// By default the packet supplies all available evidence. Validation failures
 /// go back to the model just like compiler diagnostics in a Lean session.
 pub trait Report: Sync {
     fn kind(&self) -> ReportKind {
@@ -99,6 +102,7 @@ pub trait Report: Sync {
 
 pub enum ReportKind {
     Reading,
+    Mathematics(Research),
     ProofPlan,
     Writeup,
 }
@@ -108,7 +112,7 @@ enum Tools<'a> {
         ctx: &'a Ctx,
         tools: &'a [Arc<dyn Tool>],
     },
-    Report(&'a dyn Report),
+    Report(&'a dyn Report, Option<&'a Research>),
 }
 
 struct Session<'a> {
@@ -120,8 +124,8 @@ struct Session<'a> {
     tools: Tools<'a>,
 }
 
-/// The only action in a packet session is returning a validated report. There
-/// is no workspace, shell, peer, or helper to grant access to by mistake.
+/// No workspace, shell, peer or helper. Only mathematical planning can
+/// request read-only searches. A report is never a proof submission.
 pub async fn report(
     client: &Client,
     max_turns: usize,
@@ -141,18 +145,19 @@ pub async fn report(
         remind_at_limit: false,
     };
     let ending = Mutex::new(None);
+    let (role, workflow, research) = match form.kind() {
+        ReportKind::Reading => ("Reader", "review", None),
+        ReportKind::Mathematics(tools) => ("Mathematician", "outline", Some(tools)),
+        ReportKind::ProofPlan => ("Planner", "decompose", None),
+        ReportKind::Writeup => ("Author", "writeup", None),
+    };
     let session = Session {
         id: "attempt-000001",
         trace: &trace,
         artifacts,
         stop,
         ending: &ending,
-        tools: Tools::Report(form),
-    };
-    let (role, workflow) = match form.kind() {
-        ReportKind::Reading => ("Reader", "review"),
-        ReportKind::ProofPlan => ("Planner", "decompose"),
-        ReportKind::Writeup => ("Author", "writeup"),
+        tools: Tools::Report(form, research.as_ref()),
     };
     json_artifact(
         &artifacts.join("routing.json"),
@@ -219,12 +224,22 @@ async fn run_loop(
 ) -> Result<Termination> {
     let specs: Vec<Value> = match ctx.tools {
         Tools::Workspace { tools, .. } => tools.iter().map(|t| definition(&t.spec())).collect(),
-        Tools::Report(form) => vec![definition(&ToolSpec {
-            name: "finish_report".into(),
-            description: form.description().into(),
-            input_schema: form.schema(),
-            read_only: false,
-        })],
+        Tools::Report(form, research) => {
+            let mut tools = vec![definition(&ToolSpec {
+                name: "finish_report".into(),
+                description: form.description().into(),
+                input_schema: form.schema(),
+                read_only: false,
+            })];
+            if let Some(library) = research.and_then(|r| r.library.as_ref()) {
+                tools.push(definition(&library.spec()));
+            }
+            tools
+        }
+    };
+    let mut web = match ctx.tools {
+        Tools::Report(_, Some(resources)) => resources.web_search.as_ref().map(|s| s.session()),
+        _ => None,
     };
     let accepts_report = specs.iter().any(|tool| tool["name"] == "finish_report");
     let can_probe = specs.iter().any(|tool| tool["name"] == "lean_check");
@@ -236,7 +251,7 @@ async fn run_loop(
     let mut empty_turns = 0;
     let mut inbox = match ctx.tools {
         Tools::Workspace { ctx, .. } => ctx.peer.as_ref().map(crate::mail::Inbox::new),
-        Tools::Report(_) => None,
+        Tools::Report(..) => None,
     };
 
     while outcome.turns < config.max_turns {
@@ -267,7 +282,10 @@ async fn run_loop(
         }
         outcome.turns += 1;
         requests += 1;
-        let body = client.body(instructions, &items, &specs, Some(ctx.id));
+        let mut body = client.body(instructions, &items, &specs, Some(ctx.id));
+        if let Some(web) = &web {
+            web.configure(&mut body);
+        }
         let started = Instant::now();
         let request_file = ctx.artifacts.join(format!("request-{requests:04}.json"));
         if config.capture_requests {
@@ -330,6 +348,9 @@ async fn run_loop(
         };
         compacted_since_response = false;
         outcome.usage.add(&completion.usage);
+        if let Some(web) = &mut web {
+            web.record(&completion, ctx.trace, ctx.id, outcome.turns);
+        }
         let response_file = ctx.artifacts.join(format!("response-{requests:04}.json"));
         if config.capture_requests {
             json_artifact(&response_file, &completion)?;
@@ -414,7 +435,7 @@ async fn run_loop(
                 )));
                 continue;
             }
-            if let Tools::Report(form) = ctx.tools
+            if let Tools::Report(form, _) = ctx.tools
                 && !message.is_empty()
                 && let Some(args) = form.text_args(&message)
             {
@@ -498,7 +519,12 @@ async fn invoke(
                     .with_context(|| format!("unknown tool `{name}`"))?;
                 tool.call(args, ctx).await
             }
-            Tools::Report(form) => {
+            Tools::Report(form, research) => {
+                if name == "search_library"
+                    && let Some(library) = research.and_then(|r| r.library.as_ref())
+                {
+                    return library.search(args).await;
+                }
                 anyhow::ensure!(name == "finish_report", "unknown tool `{name}`");
                 let note = form.accept(args)?;
                 *ctx.ending.lock().unwrap() = Some(Ending::Report(note));
