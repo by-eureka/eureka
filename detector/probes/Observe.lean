@@ -78,6 +78,10 @@ private def eurekaInventory (env : Environment) (modules : List Name) : CommandE
     (fromJson? (α := Array (Array String))))
   let packets ← liftTermElabM do groups.mapM fun names => do eurekaStatement env names
   IO.FS.writeFile "blind.json" (Json.arr packets).compress
+  if ← System.FilePath.pathExists "compact.json" then
+    let #[names] := groups | throwError "a reading needs one target group"
+    let compact ← liftTermElabM <| compactStatement env names
+    IO.FS.writeFile "compact.json" compact.compress
   IO.FS.writeFile "observed.json" (Json.mkObj [
     ("declarations", Json.arr records), ("imports", toJson imports)]).compress
 

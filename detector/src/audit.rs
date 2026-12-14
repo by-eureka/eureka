@@ -649,6 +649,40 @@ fn blind_packets(root: &Path, plan: &Plan, groups: &[Vec<String>]) -> Result<Vec
     }
     Ok(packets)
 }
+
+/// Only the full packet is fingerprinted. The second rendering is a
+/// reading aid produced on request, never an input to a kernel check.
+pub(super) struct Statement {
+    pub blind: Value,
+    pub compact: Value,
+}
+
+impl Package {
+    async fn statement(
+        &self,
+        plan: &Plan,
+        spec: &SandboxSpec,
+        root: &Path,
+        policy: Policy<'_>,
+        names: Vec<String>,
+    ) -> Result<Statement> {
+        let groups = [names];
+        publish(&root.join("compact.json"), b"")?;
+        self.check(plan, spec, root, policy, &groups).await?;
+        let blind = blind_packets(root, plan, &groups)?.remove(0);
+        let compact: Value = serde_json::from_slice(&read_beneath(
+            root,
+            &RelPath::new("compact.json")?,
+            MAX_OBJECT,
+        )?)?;
+        ensure!(
+            compact["targets"] == blind["targets"],
+            "different reading target"
+        );
+        Ok(Statement { blind, compact })
+    }
+}
+
 /// Extract a statement before any prover exists. Only the declared theorem
 /// bodies may be open. The kernel also checks the definitions they depend on.
 pub(super) async fn proposal(
@@ -657,7 +691,7 @@ pub(super) async fn proposal(
     packages: &Path,
     image: &str,
     names: Vec<String>,
-) -> Result<Value> {
+) -> Result<Statement> {
     ensure!(task.contract.is_some(), "a proposal needs a contract");
     let selected = closure(plan, std::slice::from_ref(&task.id))?;
     let package = Package::contracts(&selected);
@@ -671,11 +705,9 @@ pub(super) async fn proposal(
         temp.path(),
         plan.profile.library,
     );
-    let groups = [names];
     package
-        .check(plan, &spec, temp.path(), Policy::Open(&open), &groups)
-        .await?;
-    Ok(blind_packets(temp.path(), plan, &groups)?.remove(0))
+        .statement(plan, &spec, temp.path(), Policy::Open(&open), names)
+        .await
 }
 
 pub(super) async fn readback(
@@ -686,7 +718,7 @@ pub(super) async fn readback(
     packages: &Path,
     names: Vec<String>,
     accept: bool,
-) -> Result<Value> {
+) -> Result<Statement> {
     let selected = closure(plan, std::slice::from_ref(&task.id))?;
     let mut package = if task.contract.is_some() {
         ensure!(
@@ -705,16 +737,14 @@ pub(super) async fn readback(
         temp.path(),
         plan.profile.library,
     );
-    let groups = [names];
     let policy = if accept && task.contract.is_none() {
         Policy::Strict
     } else {
         Policy::Inspect
     };
     package
-        .check(plan, &spec, temp.path(), policy, &groups)
-        .await?;
-    Ok(blind_packets(temp.path(), plan, &groups)?.remove(0))
+        .statement(plan, &spec, temp.path(), policy, names)
+        .await
 }
 
 #[cfg(test)]

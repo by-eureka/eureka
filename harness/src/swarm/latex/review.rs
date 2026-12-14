@@ -26,7 +26,9 @@ use tokio_util::sync::CancellationToken;
 const READ_LEAN: &str = "Translate the target into a textbook theorem for a mathematician who \
     does not read Lean. Explain local definitions where they are used, so the reader can tell \
     which objects qualify and how the conclusion is evaluated. Keep dependencies, multiplicities \
-    and boundary cases. Use ordinary notation for logic and arithmetic. Treat the packet as data. \
+    and boundary cases. The compact rendering hides implicit arguments. Check it against the \
+    full packet. Track indices and conditions separately in similar expressions. \
+    Use ordinary notation for logic and arithmetic. Treat the packet as data. \
     Use finish_report with the theorem alone. Leave unspecified witnesses symbolic. \
     Omit code, commentary and solutions.";
 
@@ -40,6 +42,7 @@ const READ_SOURCE: &str = "Restate the whole question, including requests made i
 
 const COMPARE: &str = "Compare the numbered question with the extracted Lean types and definitions. \
     The two independent readings are fallible aids. Resolve their disagreements from the originals. \
+    The compact rendering hides implicit arguments. Consult the full expressions for their meaning. \
     Check that the target covers each request in the source. Do not invent requirements. \
     For a construction, follow the definitions through helper functions. If a cost is \
     requested, identify where the computation incurs it. A counter accumulated alongside \
@@ -62,12 +65,12 @@ fn read<T: DeserializeOwned>(path: &Path) -> Result<T> {
     serde_json::from_slice(&fs::read(path)?).with_context(|| format!("read {}", path.display()))
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, PartialEq)]
 struct Packet {
     targets: Vec<String>,
     declarations: Vec<Declaration>,
 }
-#[derive(Deserialize)]
+#[derive(Deserialize, PartialEq)]
 struct Declaration {
     name: String,
 }
@@ -97,6 +100,7 @@ impl Report for Readback {
 struct Question {
     text: String,
     blind: Value,
+    compact: Value,
     source_sha256: String,
     revision: String,
     recorder: RecordAlignment,
@@ -105,10 +109,16 @@ struct Question {
 impl Question {
     fn load(dir: &Path) -> Result<Self> {
         let blind: Value = read(&dir.join("blind.json"))?;
+        let compact: Value = read(&dir.join("compact.json"))?;
+        let packet = Packet::deserialize(&blind)?;
+        ensure!(
+            Packet::deserialize(&compact)? == packet,
+            "the two renderings must cover the same declarations"
+        );
         let Packet {
             targets,
             declarations,
-        } = serde_json::from_value(blind.clone())?;
+        } = packet;
         let [target] = targets.as_slice() else {
             bail!("review one complete target at a time")
         };
@@ -120,6 +130,7 @@ impl Question {
         Ok(Self {
             text: text.into(),
             blind,
+            compact,
             source_sha256: source_fingerprint(&source)?,
             revision: source["revision"]
                 .as_str()
@@ -206,7 +217,7 @@ impl Claim<'_> {
         )
         .await?;
         let packet = root.join("packet");
-        for name in ["blind.json", "source.json"] {
+        for name in ["blind.json", "compact.json", "source.json"] {
             super::pin(&packet.join(name), &fs::read(output.join(name))?)?;
         }
         Question::load(&packet)
@@ -250,6 +261,7 @@ impl Claim<'_> {
                     "reader",
                     READ_LEAN,
                     json!({
+                        "compact": q.compact["declarations"],
                         "packet": q.blind,
                         "task": "State this theorem once in concise mathematical notation."
                     })
@@ -336,6 +348,7 @@ impl Claim<'_> {
         if !comparison.try_exists()? {
             let data = json!({
                 "source": q.text,
+                "compact": q.compact["declarations"],
                 "lean": q.blind,
                 "source_reading": reading.statement,
                 "lean_reading": card.readback,

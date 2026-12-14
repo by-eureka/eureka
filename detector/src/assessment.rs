@@ -1,4 +1,5 @@
 //! Separate a reader's account of the Lean statement from a source review.
+use super::audit::Statement;
 use anyhow::{Context, Result, ensure};
 use clap::Parser;
 use harness::campaign::{
@@ -96,7 +97,7 @@ fn create(path: &Path, data: &impl Serialize) -> Result<()> {
     Ok(())
 }
 impl Target {
-    async fn extract(&self, accept: bool) -> Result<(Value, Value)> {
+    async fn extract(&self, accept: bool) -> Result<(Statement, Value)> {
         let (plan, hash) = Plan::load(&self.plan.canonicalize()?, &self.repo)?;
         let task = plan
             .tasks
@@ -112,7 +113,7 @@ impl Target {
             ensure!(names.contains(name), "undeclared review target {name}");
             names = vec![name.clone()];
         }
-        let blind = if let Some(run) = &self.run {
+        let statement = if let Some(run) = &self.run {
             let lock = fs::File::open(run.join("swarm.lock"))?;
             lock.try_lock_shared().context("coordinator active")?;
             let report = snapshot(&run.join("report.json"), &plan, hash)?;
@@ -127,7 +128,7 @@ impl Target {
             super::audit::proposal(&plan, task, &self.packages, image, names).await?
         };
         Ok((
-            blind,
+            statement,
             source_context(&self.repo, &plan, task, self.declaration.as_deref())?,
         ))
     }
@@ -172,9 +173,10 @@ pub(crate) fn source_context(
 
 impl Prepare {
     pub async fn run(self) -> Result<()> {
-        let (blind, context) = self.target.extract(false).await?;
+        let (Statement { blind, compact }, context) = self.target.extract(false).await?;
         let temp = StagedDir::new(&self.output)?;
         checkpoint(&temp.path().join("blind.json"), &blind)?;
+        checkpoint(&temp.path().join("compact.json"), &compact)?;
         checkpoint(&temp.path().join("source.json"), &context)?;
         temp.publish()?;
         println!("blind statement {}", fingerprint(&blind)?);
@@ -203,7 +205,7 @@ impl Readback {
 }
 impl Assess {
     pub async fn run(self) -> Result<()> {
-        let (blind, context) = self.target.extract(self.accept).await?;
+        let (statement, context) = self.target.extract(self.accept).await?;
         let source_sha256 = source_fingerprint(&context)?;
         let decision: Decision = if let Some(check) = &self.check {
             serde_json::from_slice(&fs::read(check)?)?
@@ -233,7 +235,7 @@ impl Assess {
         decision.validate(
             &self.target.task,
             self.target.declaration.as_deref(),
-            &blind,
+            &statement.blind,
             &source_sha256,
             self.accept,
         )?;
