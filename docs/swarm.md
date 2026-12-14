@@ -174,9 +174,11 @@ With `--decompose`, a prover working on the root or a planner's lemma can return
 
 A later round can try a different split when each failed prover made such a handoff or ran out of turns with the unchanged contract. The planner gets the stalled IDs in `previous_split.exhausted` and can reuse verified siblings. Exhaustion says nothing about whether a lemma is true.
 
-Add `--challenge-stalled` to spend the first retry on a counterexample search for a planner's lemma when its prover ran out of turns with the original file. This uses one ordinary proof round, including on restart. It leaves the question and operator-supplied tasks alone. The worker can report an inconclusive search. In that case the next attempt returns to the positive proof. Only a checked negation retires the split as refuted.
+Add `--challenge-stalled` to test a planner's lemma when its first prover asks for a new plan or runs out of turns with the original file. This uses one ordinary proof round, including on restart. It leaves the question and operator-supplied tasks alone. Only a checked negation retires the split as refuted.
 
-An edited seed or candidate without a handoff, a pending counterexample, an unsuccessful `disprove` attempt or an unfinished worker keeps the current plan. So does a failed operator-supplied prerequisite. If Lean rejects every proposed replacement, the workers retry the stalled plan with its verified siblings intact. To give them another round without asking for a new split, resume without `--decompose`. The command follows revisions already saved on disk.
+If the search is inconclusive, the planner still gets the original handoff and a note about the search. If there was no handoff the next prover resumes from the positive draft. A worker trying to disprove a conjecture never overwrites that draft.
+
+An edited seed or candidate without a handoff, a pending counterexample or an unfinished worker keeps the current plan. So does a failed operator-supplied prerequisite. If Lean rejects every proposed replacement, the workers retry the stalled plan with its verified siblings intact. To give them another round without asking for a new split, resume without `--decompose`. The command follows revisions already saved on disk.
 
 A long calculation in `lean_check` can time out independently of the worker. The default is 180 seconds per command. Workers can set `timeout_seconds` from 1 to 1800. A `timed_out` reply gives no mathematical verdict. After the batch of commands finishes, the harness resets that worker's Beam session. Handles expire, completed replies and source edits survive, and the same worker can try a smaller example. If the reset fails, the attempt stops.
 

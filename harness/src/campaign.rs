@@ -61,6 +61,10 @@ pub struct Record {
     /// another attempt to prove the positive statement.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub refuting: bool,
+    /// A challenge may intervene between a prover and the planner. Keep
+    /// the positive draft distinct from the result of the negative attempt.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prior_handoff: Option<Evidence>,
     #[serde(default)]
     pub seed: Option<PathBuf>,
     #[serde(default)]
@@ -77,6 +81,7 @@ impl Default for Record {
             status: Status::Pending,
             attempt: None,
             refuting: false,
+            prior_handoff: None,
             seed: None,
             model: None,
             started: None,
@@ -88,6 +93,14 @@ impl Default for Record {
 }
 
 impl Record {
+    pub fn handoff(&self) -> Option<&Evidence> {
+        match self.status {
+            Status::NeedsPlan => self.evidence.as_ref(),
+            Status::Failed if self.refuting => self.prior_handoff.as_ref(),
+            _ => None,
+        }
+    }
+
     /// Only evidence for the assigned task can release or seed dependents.
     pub fn committed_digest(&self) -> Option<&str> {
         self.evidence
@@ -169,6 +182,13 @@ pub fn snapshot(path: &Path, plan: &Plan, hash: String) -> Result<Report> {
             record.status != Status::Refuted || record.refuting,
             "missing refutation attempt for {id}"
         );
+        if let Some(draft) = &record.prior_handoff {
+            ensure!(
+                record.refuting && record.seed.as_ref() == Some(&draft.candidate),
+                "challenge lost the original draft for {id}"
+            );
+            draft.read(path.parent().unwrap())?;
+        }
         if record.status.complete() || matches!(record.status, Status::Refuted | Status::NeedsPlan)
         {
             let ev = record.evidence.as_ref().context("missing evidence")?;

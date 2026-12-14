@@ -113,17 +113,16 @@ impl Reason {
                 proposed.contains(&task.id)
             };
             if !replaceable
-                || record.refuting
                 || findings::previous(&source.run, record, task, &source.plan.revision)?
                     .and_then(findings::Notes::counterexamples)
                     .is_some()
             {
                 return Ok(None);
             }
-            match record.status {
-                Status::NeedsPlan => {}
-                Status::Failed if exhausted_stub(&source.run, task, record)? => {}
-                _ => return Ok(None),
+            if record.handoff().is_none()
+                && !(record.status == Status::Failed && exhausted_stub(&source.run, task, record)?)
+            {
+                return Ok(None);
             }
             stalled.push(task.id.clone());
         }
@@ -142,7 +141,7 @@ impl Retired {
         };
         ids.iter().any(|id| {
             let record = &self.source.report.tasks[id];
-            record.status == Status::Failed && self.proposed.contains(id) && policy.on_stall(record)
+            self.proposed.contains(id) && policy.on_stall(record)
         })
     }
 
@@ -151,7 +150,7 @@ impl Retired {
             .report
             .tasks
             .values()
-            .any(|r| r.status == Status::NeedsPlan)
+            .any(|r| r.handoff().is_some())
     }
 
     fn open(
@@ -226,10 +225,13 @@ impl Retired {
             {
                 packet["last_attempts"][id] = json!(attempt);
             }
-            if record.status == Status::NeedsPlan {
-                let evidence = record.evidence.as_ref().context("missing partial proof")?;
+            if let Some(evidence) = record.handoff() {
                 let draft = String::from_utf8(evidence.read(&self.source.run)?)?;
                 packet["unverified_handoffs"][id] = json!({"note":evidence.note,"draft":draft});
+                if record.refuting {
+                    packet["unverified_handoffs"][id]["challenge"] =
+                        "The subsequent search for a counterexample was inconclusive.".into();
+                }
             }
         }
         let reason = match &self.reason {
@@ -255,7 +257,7 @@ impl Retired {
             Reason::Stalled(ids) => {
                 let exhausted: Vec<_> = ids
                     .iter()
-                    .filter(|id| self.source.report.tasks[*id].status == Status::Failed)
+                    .filter(|id| self.source.report.tasks[*id].handoff().is_none())
                     .collect();
                 if !exhausted.is_empty() {
                     packet["exhausted"] = json!(exhausted);
@@ -484,15 +486,44 @@ mod tests {
             Retired::open(&repo, &target, &run, &BTreeSet::from(["step".to_owned()]))?.unwrap();
         assert!(previous.has_handoff());
         assert!(previous.available().is_empty());
-        assert!(!previous.needs_challenge(Challenge::OnFirstStall));
+        assert!(previous.needs_challenge(Challenge::OnFirstStall));
+        assert!(!previous.needs_challenge(Challenge::OnFinding));
         let feedback = previous.feedback()?;
         assert_eq!(
             feedback["unverified_handoffs"]["step"],
             json!({"note":note,"draft":text})
         );
         assert!(feedback.get("exhausted").is_none());
+        // The negative attempt is independent of the positive draft. If
+        // inconclusive the same handoff must reach the next planner once.
+        let record = report.tasks.get_mut("step").unwrap();
+        let seed = harness::campaign::attempts::retry_candidate(&run, record)?;
+        *record = Record {
+            status: Status::Failed,
+            refuting: true,
+            prior_handoff: record.handoff().cloned(),
+            seed,
+            ..Record::default()
+        };
+        checkpoint(&path, &report)?;
+        let after =
+            Retired::open(&repo, &target, &run, &BTreeSet::from(["step".to_owned()]))?.unwrap();
+        assert!(after.has_handoff());
+        assert!(!after.needs_challenge(Challenge::OnFirstStall));
+        assert!(after.available().is_empty());
+        let packet = after.feedback()?;
+        assert!(packet.get("exhausted").is_none());
+        let handoff = &packet["unverified_handoffs"]["step"];
+        assert_eq!(handoff["draft"], text);
+        assert_eq!(handoff["note"], note);
+        assert!(handoff["challenge"].is_string());
+        report.tasks.get_mut("step").unwrap().seed = None;
+        checkpoint(&path, &report)?;
+        assert!(snapshot(&path, &plan, target.hash.clone()).is_err());
+        checkpoint(&path, &after.source.report)?;
         fs::write(run.join("draft.lean"), "different")?;
         assert!(previous.feedback().is_err());
+        assert!(after.feedback().is_err());
         assert!(snapshot(&path, &plan, target.hash).is_err());
         Ok(())
     }

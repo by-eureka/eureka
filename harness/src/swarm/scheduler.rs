@@ -257,7 +257,9 @@ impl Run<'_> {
     async fn drive(&mut self, spare: Option<&Semaphore>, stop: CancellationToken) -> Result<()> {
         if !self.args.workers.runtime.at_limit() {
             for record in self.report.tasks.values_mut() {
-                if !record.status.complete() {
+                // Leave the previous verdict intact until a retry starts.
+                // In particular a handoff can request an independent check.
+                if record.status == Status::Running {
                     record.status = Status::Pending;
                 }
             }
@@ -323,6 +325,11 @@ impl Run<'_> {
         let record = Record {
             status: Status::Running,
             refuting,
+            prior_handoff: if refuting {
+                previous.handoff().cloned()
+            } else {
+                None
+            },
             attempt: Some(relative),
             seed: seed.clone(),
             model: Some(runtime.model.clone()),
@@ -388,7 +395,9 @@ impl Run<'_> {
             {
                 return Ok(Kind::Disprove(Some(flags)));
             }
-            if policy.on_stall(previous) && exhausted_stub(run, task, previous)? {
+            if policy.on_stall(previous)
+                && (previous.handoff().is_some() || exhausted_stub(run, task, previous)?)
+            {
                 return Ok(Kind::Disprove(None));
             }
         }

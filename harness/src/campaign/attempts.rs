@@ -122,6 +122,10 @@ pub fn exhausted_stub(run: &Path, task: &Task, record: &Record) -> Result<bool> 
 // Swarm workers have exactly one pool and one lead. A hard interruption may
 // precede pool allocation or candidate capture; fall back to the prior seed.
 pub fn retry_candidate(root: &Path, record: &Record) -> Result<Option<PathBuf>> {
+    if let Some(draft) = record.handoff() {
+        draft.read(root)?;
+        return Ok(Some(draft.candidate.clone()));
+    }
     if record.refuting {
         return Ok(record.seed.clone());
     }

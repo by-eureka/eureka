@@ -74,7 +74,7 @@ pub struct Batch {
     /// Shared worker output tokens per question across proof plans, workers, helpers and retries.
     #[arg(long, value_name = "N", value_parser = clap::value_parser!(u64).range(1..))]
     proof_tokens: Option<u64>,
-    /// Spend a retry testing a planner's lemma if its first prover ran out of turns without an edit.
+    /// Test a proposed lemma if its first prover asks for a new plan or exhausts an unchanged file.
     #[arg(long)]
     challenge_stalled: bool,
     /// Attempts per question in each phase. A failed draft resumes from its saved Lean.
