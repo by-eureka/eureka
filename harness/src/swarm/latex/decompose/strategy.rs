@@ -42,12 +42,26 @@ pub(super) struct Advice {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub proposal: Option<Sketch>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    correspondence: Option<String>,
+    correspondence: Option<Correspondence>,
+}
+
+// Older receipts allowed a free response here, including "None detected".
+// Keep that text available without treating it as a discrepancy.
+#[derive(Deserialize, Serialize)]
+#[serde(untagged, deny_unknown_fields)]
+enum Correspondence {
+    Conflict {
+        source: String,
+        lean: String,
+        difference: String,
+    },
+    Comment(String),
 }
 
 struct Mathematics<'a> {
     tools: Research,
     planner: &'a Planner<'a>,
+    question: &'a str,
 }
 
 impl Report for Mathematics<'_> {
@@ -64,7 +78,15 @@ impl Report for Mathematics<'_> {
         let mut schema = json!({"type":"object","required":["outline"],"additionalProperties":false,
         "properties":{
             "outline":{"type":"string"},
-            "correspondence":{"type":"string","description":"Only if the text and Lean ask different questions. Quote both conflicting passages and explain the difference. Omit for uncertainty about the proof or the answer."}
+            "correspondence":{
+                "type":"object","required":["source","lean","difference"],"additionalProperties":false,
+                "description":"Only if the question and the locked statement disagree. Otherwise omit.",
+                "properties":{
+                    "source":{"type":"string","description":"Exact excerpt of the question"},
+                    "lean":{"type":"string","description":"Exact excerpt of the conflicting Lean file"},
+                    "difference":{"type":"string","description":"What is permitted by one and excluded by the other?"}
+                }
+            }
         }});
         if self.planner.limit > 0 {
             let mut proposal = self.planner.schema();
@@ -88,8 +110,25 @@ impl Report for Mathematics<'_> {
     fn accept(&self, args: Value) -> Result<String> {
         let mut reply: Advice = serde_json::from_value(args)?;
         reply.outline = reply.outline.trim().to_owned();
-        if let Some(concern) = &reply.correspondence {
-            validate_text(concern)?;
+        if let Some(Correspondence::Conflict {
+            source,
+            lean,
+            difference,
+        }) = &reply.correspondence
+        {
+            for field in [source, lean, difference] {
+                validate_text(field)?;
+            }
+            ensure!(self.question.contains(source), "quote the question exactly");
+            ensure!(
+                self.planner
+                    .original
+                    .tasks
+                    .iter()
+                    .filter_map(|t| t.contract.as_ref())
+                    .any(|c| c.text.contains(lean)),
+                "quote the locked Lean file exactly"
+            );
         }
         if let Some(proposal) = &mut reply.proposal {
             ensure!(self.planner.limit > 0, "this session is for advice only");
@@ -187,7 +226,7 @@ impl<'a> Reviewed<'a> {
         if !reply.outline.is_empty() {
             self.outline = Some(reply.outline.clone());
         }
-        if reply.correspondence.is_some() {
+        if matches!(reply.correspondence, Some(Correspondence::Conflict { .. })) {
             self.files.strategy_findings.push(path.join("result.json"));
             eprintln!(
                 "{}: possible source discrepancy in {}",
@@ -271,7 +310,11 @@ impl<'a> Reviewed<'a> {
             settings.max_turns.get(),
             INSTRUCTIONS,
             &prompt,
-            &Mathematics { tools, planner },
+            &Mathematics {
+                tools,
+                planner,
+                question: packet["question"].as_str().context("missing question")?,
+            },
             &path,
             stop,
         )

@@ -87,13 +87,26 @@ fn a_strategy_proposal_must_pass_the_same_checks_as_a_workers_plan() -> Result<(
     let form = Mathematics {
         tools: Research::default(),
         planner: &planner,
+        question: "Show that adding zero changes every natural number.",
     };
     assert!(matches!(form.kind(), ReportKind::Mathematics(_)));
     assert_eq!(form.schema()["required"], json!(["outline"]));
     assert_eq!(
         form.schema()["properties"]["correspondence"]["type"],
-        "string"
+        "object"
     );
+    let mut objection = json!({"outline":"", "correspondence":{
+        "source":"changes every natural number", "lean":"n + 0 = n",
+        "difference":"At n = 0 the proposed equality holds and the requested inequality fails."
+    }});
+    form.accept(objection.clone())?;
+    for field in ["source", "lean", "difference"] {
+        let original = objection["correspondence"][field].take();
+        objection["correspondence"][field] =
+            if field == "difference" { " " } else { "absent" }.into();
+        assert!(form.accept(objection.clone()).is_err());
+        objection["correspondence"][field] = original;
+    }
     assert_eq!(
         form.schema()["properties"]["proposal"]["required"],
         json!(["lemmas", "solution"])
@@ -122,7 +135,7 @@ fn a_strategy_proposal_must_pass_the_same_checks_as_a_workers_plan() -> Result<(
         json!({"outline":prose})
     );
     for bad in [
-        json!({"outline":"","correspondence":"  "}),
+        json!({"outline":"","correspondence":{"source":"zero"}}),
         json!({"outline":"","root":"overwrite"}),
         json!({"outline":"","proposal":{"lemmas":[lemma]}}),
         json!({"outline":"","proposal":{"lemmas":[lemma,lemma],"solution":solution}}),
@@ -137,6 +150,7 @@ fn a_strategy_proposal_must_pass_the_same_checks_as_a_workers_plan() -> Result<(
     let form = Mathematics {
         tools: Research::default(),
         planner: &only_advice,
+        question: form.question,
     };
     assert!(form.schema()["properties"].get("proposal").is_none());
     assert!(form.accept(packet).is_err());
@@ -171,7 +185,15 @@ fn resume_counts_interrupted_consultations_and_preserves_separate_objections() -
     let result = path.join("result.json");
     fs::write(&result, r#"{"status":"failed"}"#)?;
     assert!(reviewed.visit(root)?.is_none());
-    let note = json!({"outline":"Induct on n","correspondence":"The draft drops the endpoint."});
+    let old = json!({"outline":"Induct on n","correspondence":"None detected."});
+    let receipt = json!({"status":"reported","note":old.to_string()});
+    fs::write(&result, serde_json::to_vec(&receipt)?)?;
+    reviewed.visit(root)?;
+    assert_eq!(reviewed.advice(), Some("Induct on n"));
+    assert!(reviewed.files.strategy_findings.is_empty());
+    let note = json!({"outline":"Induct on n","correspondence":{
+        "source":"at most n", "lean":"i < n", "difference":"The draft drops the endpoint."
+    }});
     let receipt = json!({"status":"reported","note":note.to_string()});
     fs::write(&result, serde_json::to_vec(&receipt)?)?;
     for _ in 0..2 {
