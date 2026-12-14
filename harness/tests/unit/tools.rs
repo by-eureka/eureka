@@ -424,6 +424,44 @@ async fn lean_checks_use_the_selected_file_version_and_return_every_verdict_in_o
 }
 
 #[tokio::test]
+async fn a_probe_timeout_discards_stale_handles_but_keeps_completed_replies() -> Result<()> {
+    let a = Attempt::new().await;
+    for timeout in [json!(0), json!("30"), json!(1801)] {
+        assert!(
+            a.call(
+                &LeanCheck,
+                json!({"text":"#eval 0","timeout_seconds":timeout})
+            )
+            .await
+            .is_err()
+        );
+    }
+    let batch = || {
+        vec![
+            ("slow", Ok(Probe::TimedOut)),
+            ("fast", Ok(Probe::Output("done".into()))),
+            ("slower", Ok(Probe::TimedOut)),
+        ]
+    };
+    a.replies(json!([reply(
+        "lean_drop_workspace",
+        json!({}),
+        json!({"dropped":true})
+    )]));
+    let out = finish_probes(&a.ctx, batch()).await?;
+    let results: Vec<Value> = serde_json::from_str(&out)?;
+    assert_eq!(results[0]["timed_out"], true);
+    assert_eq!(results[1], json!({"command":"fast","raw":"done"}));
+    assert_eq!(results[2]["timed_out"], true);
+    assert_eq!(a.log("mcp.jsonl").len(), 1);
+    assert!(!a.ctx.stop.is_cancelled());
+    a.replies(json!([]));
+    assert!(finish_probes(&a.ctx, batch()).await.is_err());
+    assert!(a.ctx.stop.is_cancelled());
+    Ok(())
+}
+
+#[tokio::test]
 async fn large_lean_diagnostics_retain_parseable_ordered_results_in_the_model_budget() {
     let a = Attempt::new().await;
     let diagnostic = "long diagnostic 🧮\n\t\"\\".repeat(4000);

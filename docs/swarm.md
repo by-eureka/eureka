@@ -178,6 +178,8 @@ Add `--challenge-stalled` to spend the first retry on a counterexample search fo
 
 An edited seed or candidate without a handoff, a pending counterexample, an unsuccessful `disprove` attempt or an unfinished worker keeps the current plan. So does a failed operator-supplied prerequisite. If Lean rejects every proposed replacement, the workers retry the stalled plan with its verified siblings intact. To give them another round without asking for a new split, resume without `--decompose`. The command follows revisions already saved on disk.
 
+A long calculation in `lean_check` can time out independently of the worker. The default is 180 seconds per command. Workers can set `timeout_seconds` from 1 to 1800. A `timed_out` reply gives no mathematical verdict. After the batch of commands finishes, the harness resets that worker's Beam session. Handles expire, completed replies and source edits survive, and the same worker can try a smaller example. If the reset fails, the attempt stops.
+
 ### Inspect a library lookup
 
 In a worker's `trace.jsonl`, a broad `lean_workspace_symbols` query returns names in Beam order. The worker can narrow the query or continue with `offset` set to `next_offset`. A search with `locations: true` includes the source ranges. For example, a worker found `SimpleGraph.card_neighborFinset_eq_degree` and used `read_file` with `path` set to `.lake/packages/mathlib/Mathlib/Combinatorics/SimpleGraph/Finite.lean` and `line` set to 243. Both tools use zero-based lines. Docker workers can read the mounted sources. Use `lean_check` to confirm the type with the imports and instances of the target.

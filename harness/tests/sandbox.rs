@@ -152,6 +152,70 @@ async fn mathematical_experiments_share_only_the_call_budget() -> anyhow::Result
 
 #[tokio::test]
 #[ignore = "requires Docker and HARNESS_IMAGE"]
+async fn timed_out_lean_experiment_leaves_the_same_worker_usable() -> anyhow::Result<()> {
+    use harness::{
+        beam::Beam,
+        runtime,
+        tools::{Ctx, LeanCheck, Role, Tool},
+        trace::Trace,
+    };
+    use serde_json::{Value, json};
+    use std::{
+        fs,
+        sync::{Arc, Mutex},
+    };
+    use worktrees::RelPath;
+
+    let fixture = Fixture::new("probe");
+    let root = fixture.dir.join("root");
+    let template = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../examples/core");
+    for name in ["lean-toolchain", "lakefile.toml", "lake-manifest.json"] {
+        fs::copy(template.join(name), root.join(name))?;
+    }
+    let source = "def answer := 37\nexample : answer = 37 := by rfl\n";
+    fs::write(root.join("Main.lean"), source)?;
+    let spec = SandboxSpec {
+        env: runtime::env(),
+        memory_mib: 2048,
+        pids: 256,
+        ..fixture.spec()
+    };
+    let sandbox = Arc::new(Sandbox::create(&spec, "test", &root).await?);
+    let beam = Beam::spawn(runtime::mcp(&sandbox), WORK).await?;
+    let target = RelPath::new("Main.lean")?;
+    let ctx = Ctx {
+        id: "probe".into(),
+        role: Role::Lead,
+        peer: None,
+        root: root.clone(),
+        target: target.clone(),
+        proof_files: vec![target],
+        beam: Arc::new(beam),
+        sandbox: sandbox.clone(),
+        trace: Arc::new(Trace::open(&fixture.dir.join("calls.jsonl"))?),
+        ending: Mutex::new(None),
+        artifacts: fixture.dir.clone(),
+        stop: Default::default(),
+    };
+    let check = |args| LeanCheck.call(args, &ctx);
+    let warm = check(json!({"text":"#eval answer"})).await?;
+    assert!(warm.contains("37"), "{warm}");
+    let slow = check(json!({"text":"#eval IO.sleep 30000","timeout_seconds":1})).await?;
+    assert_eq!(
+        serde_json::from_str::<Value>(&slow)?[0]["timed_out"],
+        true,
+        "{slow}"
+    );
+    assert!(!ctx.stop.is_cancelled());
+    let next = check(json!({"text":"#eval answer + 5"})).await?;
+    assert!(next.contains("42"), "{next}");
+    assert_eq!(fs::read_to_string(root.join("Main.lean"))?, source);
+    drop(ctx);
+    sandbox.close().await
+}
+
+#[tokio::test]
+#[ignore = "requires Docker and HARNESS_IMAGE"]
 async fn sandbox_isolates_the_attempt() {
     let f = Fixture::new("isolation");
     let root = f.dir.join("root");

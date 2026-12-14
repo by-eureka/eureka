@@ -4,7 +4,7 @@
 //!
 //! To add a tool, implement Tool and register it in `Harness::tools`.
 
-use crate::beam::{Beam, ToolSpec};
+use crate::beam::{Beam, Probe, ToolSpec};
 use crate::lean_text::{command_line, tactic_block};
 use crate::sandbox::Sandbox;
 use crate::trace::Trace;
@@ -97,6 +97,19 @@ fn str_arg<'a>(args: &'a Value, key: &str) -> Result<&'a str> {
     args.get(key)
         .and_then(Value::as_str)
         .ok_or_else(|| anyhow!("missing string argument `{key}`"))
+}
+
+fn timeout_arg(args: &Value, default: Duration) -> Result<Duration> {
+    let seconds = match args.get("timeout_seconds") {
+        Some(value) => value
+            .as_u64()
+            .context("timeout_seconds must be an integer in 1..1800")?,
+        None => default.as_secs(),
+    };
+    if !(1..=1800).contains(&seconds) {
+        bail!("timeout_seconds must be 1..1800");
+    }
+    Ok(Duration::from_secs(seconds))
 }
 
 fn truncate(mut text: String) -> String {
@@ -438,17 +451,7 @@ impl Tool for Shell {
     fn call<'a>(&'a self, args: Value, ctx: &'a Ctx) -> BoxFuture<'a, Result<String>> {
         Box::pin(async move {
             let command = str_arg(&args, "command")?;
-            let timeout = match args.get("timeout_seconds") {
-                Some(value) => Duration::from_secs(
-                    value
-                        .as_u64()
-                        .context("timeout_seconds must be an integer in 1..1800")?,
-                ),
-                None => self.timeout,
-            };
-            if !(1..=1800).contains(&timeout.as_secs()) {
-                bail!("timeout_seconds must be 1..1800");
-            }
+            let timeout = timeout_arg(&args, self.timeout)?;
             match ctx.sandbox.shell(command, timeout).await {
                 // A failing command is Ok, with the exit code in the text. Err
                 // means the sandbox itself broke, so the attempt is over.
@@ -470,9 +473,15 @@ impl Tool for LeanCheck {
     fn spec(&self) -> ToolSpec {
         spec(
             "lean_check",
-            "Run Lean commands speculatively in the real context of the target file (same imports and definitions) and return Lean's messages, in milliseconds. Use it to check lemma statements (`#check @Nat.gcd_comm`), search (`exact?` inside an `example`), evaluate (`#eval`), or test a whole `example : ... := by ...`. Each command must be a single top-level command (one `#check` checks one term); pass several in `commands` and they run concurrently. Results follow input order. Oversized results have truncated: true and may carry a diagnostic preview. The command runs just before the last declaration of the file, so every earlier definition and lemma is in scope. Nothing is written to disk. Never create scratch files or run `lake env lean` for this.",
+            "Try a Lean command just before the last declaration in the target file. \
+             Use `#check @Nat.gcd_comm`, `#eval` on small inputs, or an `example` with tactics. \
+             Each entry in `commands` is one top-level command. They run concurrently and \
+             return in order. Long diagnostics may be truncated. A timeout resets the Lean \
+             session and invalidates handles. Your source files stay in place. \
+             Use this tool instead of a scratch file or `lake env lean`.",
             json!({"type": "object", "properties": {
                 "text": {"type": "string", "description": "One top-level Lean command."},
+                "timeout_seconds": {"type": "integer", "minimum": 1, "maximum": 1800, "description":"Per command. Defaults to 180."},
                 "path": {"type": "string", "description": "Declared proof file; defaults to the primary target."},
                 "commands": {"type": "array", "items": {"type": "string"}, "maxItems": 32, "description": "Several independent top-level commands, run concurrently."}
             }, "additionalProperties": false}),
@@ -481,6 +490,7 @@ impl Tool for LeanCheck {
     }
     fn call<'a>(&'a self, args: Value, ctx: &'a Ctx) -> BoxFuture<'a, Result<String>> {
         Box::pin(async move {
+            let timeout = timeout_arg(&args, Duration::from_secs(180))?;
             let mut commands = Vec::new();
             if args.get("text").is_some() {
                 commands.push(str_arg(&args, "text")?);
@@ -514,31 +524,51 @@ impl Tool for LeanCheck {
                 .ok()
                 .and_then(|v| v.get("version")?.as_u64())
                 .ok_or_else(|| anyhow!("lean_update failed: {update}"))?;
-            let probes = commands.iter().map(|text| async move {
-                let out = ctx
-                    .beam
-                    .call("lean_run_at",
-                        &json!({"path": path, "version": version, "line": line, "character": 0, "text": text}),
-                    )
-                    .await
-                    .with_context(|| format!("lean_check command {text:?}"))?;
-                // Keep only what the model needs: the command, success flag and messages.
-                Ok::<_, anyhow::Error>(match serde_json::from_str::<Value>(&out) {
-                    Ok(v) if v["success"].is_boolean() && v.get("messages").is_some() => {
-                        json!({"command": text, "success": v["success"], "messages": v["messages"]})
-                    }
-                    _ => json!({"command": text, "raw": out}),
-                })
+            let probes = commands.into_iter().map(|text| async move {
+                let args = json!({
+                    "path": path, "version": version, "line": line, "character": 0, "text": text
+                });
+                (text, ctx.beam.probe(&args, timeout).await)
             });
-            // Drain every probe before returning an infrastructure error. Ordinary
-            // Lean failures remain `success: false` results for the model to inspect.
-            let results: Vec<Value> = futures::future::join_all(probes)
-                .await
-                .into_iter()
-                .collect::<Result<_>>()?;
-            Ok(probe_results(results))
+            finish_probes(ctx, futures::future::join_all(probes).await).await
         })
     }
+}
+
+// Beam cancellation is cooperative. Wait for the entire batch, then evict
+// this attempt's workspace once to stop a calculation that ignored it.
+async fn finish_probes(ctx: &Ctx, replies: Vec<(&str, Result<Probe>)>) -> Result<String> {
+    if replies
+        .iter()
+        .any(|(_, r)| matches!(r, Ok(Probe::TimedOut)))
+    {
+        let args = json!({});
+        let reset = ctx.beam.call("lean_drop_workspace", &args);
+        if !matches!(
+            tokio::time::timeout(Duration::from_secs(20), reset).await,
+            Ok(Ok(_))
+        ) {
+            ctx.stop.cancel();
+            bail!("could not reset Lean after probe timeout. Stopping attempt");
+        }
+    }
+    let mut results = Vec::with_capacity(replies.len());
+    for (text, reply) in replies {
+        let row = match reply.with_context(|| format!("lean_check command {text:?}"))? {
+            Probe::TimedOut => json!({
+                "command":text,"timed_out":true,
+                "raw":"Probe timed out. Lean session reset. Try a smaller computation or increase timeout_seconds."
+            }),
+            Probe::Output(out) => match serde_json::from_str::<Value>(&out) {
+                Ok(v) if v["success"].is_boolean() && v.get("messages").is_some() => {
+                    json!({"command": text, "success": v["success"], "messages": v["messages"]})
+                }
+                _ => json!({"command": text, "raw": out}),
+            },
+        };
+        results.push(row);
+    }
+    Ok(probe_results(results))
 }
 
 // Keep the batch parseable, including a verdict for each probe, when Lean emits
