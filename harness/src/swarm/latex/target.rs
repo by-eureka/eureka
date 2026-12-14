@@ -26,6 +26,7 @@ fn translation_goal(library: plan::Library) -> String {
          Distinguish at least one witness, exactly one, and a shared witness for all inputs. \
          A yes/no answer can assert the proposition or its full negation. For classification conjecture \
          an explicit answer and state both directions. Define the objects in {imports}. \
+         For a structure you define, include all its laws, even those a proof might never use. \
          Use no new axioms or metaprograms. Check the definitions with Beam as you go. Leave just the \
          target proof open with by sorry. Stop once it elaborates. Omit proof sketches and speculation."
     )
