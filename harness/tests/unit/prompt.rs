@@ -17,9 +17,8 @@ fn every_workflow_uses_its_own_guide_and_completion_instructions() {
         let text =
             instructions(dir.path(), "A.lean, B.lean", "Ref.lean", workflow, &guides).unwrap();
         let task = match workflow {
-            Workflow::Review | Workflow::Learn | Workflow::Diagnose | Workflow::Referee => {
-                "Preserve the source."
-            }
+            Workflow::Review | Workflow::Learn | Workflow::Diagnose => "Preserve the source.",
+            Workflow::Referee => "Referee the write-up in Writeup.tex",
             Workflow::Formalize | Workflow::Autoformalize | Workflow::Draft => {
                 "Develop the proposed declarations"
             }

@@ -2,6 +2,22 @@
 !harness/
 !harness/deploy/
 !harness/deploy/agent.Dockerfile
+# The First Proof image also builds the harness and runs the pipeline.
+!harness/Cargo.toml
+!harness/Cargo.lock
+!harness/src/
+!harness/workflows/
+!harness/contracts/
+!harness/deploy/lean-releases.json
+!harness/deploy/first-proof-entry.sh
+!worktrees/
+!third_party/
+!scripts/
+scripts/*
+!scripts/first-proof.py
+!lean-beam/
+lean-beam/*
+!lean-beam/skills/
 !examples/
 !examples/simple/
 examples/simple/**

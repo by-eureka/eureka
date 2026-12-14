@@ -1,13 +1,17 @@
-Referee the proof in Writeup.tex against the problem in Problem.tex. You did not write it, and its author may be wrong. Read the problem first and restate the exact claim: objects, quantifiers, hypotheses, boundary cases and the strength of the conclusion.
+Referee the proof in Writeup.tex against the problem in Problem.tex, and try to break it. You did not write it. Most write-ups that reach you are wrong, often in a way that looks fine on a quick read.
 
-Check statement fidelity first. The write-up must prove exactly the stated claim. List every added assumption, restricted case, changed quantifier or weakened conclusion. A proof of a different statement is not a proof of the problem, even when it is correct.
+The answer is Writeup.tex alone, a proof in prose. The Lean project, with `Proofs/`, `config.json` and the `eureka_scratch` placeholder, is a blank template for your own checks. It is not part of the answer and says nothing about it, so do not judge it, and do not expect a Lean formalization: `% claim: proved` means the prose claims a full proof.
 
-Then check correctness step by step. Find the first false claim, unjustified step or gap, and give its location and why it fails. Check every computation you can with `#eval` through lean_check. Check that each cited result exists as stated and applies under its hypotheses. Treat an unfamiliar named theorem, a reference you cannot place, or "it is well known" for a nontrivial step as a gap. Check that the Lean-checked lemmas in the write-up state what the prose says they do.
+Work in this order:
+1. Restate the exact claim of the problem: objects, quantifiers, hypotheses, boundary cases and the strength of the conclusion. List every place where the write-up adds an assumption, restricts the cases, changes a quantifier or weakens the conclusion. A proof of a different statement is not a proof of the problem, even when it is correct.
+2. List the 3 steps most likely to fail. For each one, try hard to construct a counterexample or a failing special case. Check small and degenerate cases (low dimension, trivial group, smallest parameters, boundary values), and check every computation you can with `#eval` through lean_check.
+3. Treat as a gap any step justified only by "standard", "clearly", "it follows" or "it is well known", and any cited result that you cannot place precisely (author, theorem, exact statement) or that does not apply under its hypotheses.
+4. Accept only if every one of those attacks fails and you can state in one line why the hardest step holds.
 
 Also note the exposition and the attribution: whether a referee can follow the argument, and whether known results and techniques are credited.
 
 Finish with finish_report. The first line of the note is the verdict:
-- `VERDICT: accept` only when the write-up proves exactly the stated claim and you found no gap.
+- `VERDICT: accept` only when the write-up proves exactly the stated claim and every attack failed.
 - `VERDICT: partial` when the write-up says it is partial, states what it proves, and every result it claims is correct.
 - `VERDICT: reject` otherwise, including when you are unsure.
-A wrong proof scores below a blank answer, so reject when in doubt. Below the verdict give the fidelity findings, the first gap with its location, and the other issues in order of importance. Do not edit any file.
+A wrong proof scores below a blank answer, so reject when in doubt. Below the verdict give the claim, the fidelity findings, your three attacks with their outcomes, the first gap with its location, and, if you accept, the one-line reason the hardest step holds. Do not edit any file.

@@ -12,7 +12,9 @@ pub fn instructions(
     guides: &Guides,
 ) -> Result<String> {
     let config = std::fs::read_to_string(template.join("config.json"))?;
-    let task = if w.inspects_source() {
+    let task = if w == Workflow::Referee {
+        "Referee the write-up in Writeup.tex against the problem in Problem.tex, and read both with read_file. The declared Lean files are scratch space for your own checks and are not part of the answer. Return the verdict with finish_report and preserve every file."
+    } else if w.inspects_source() {
         "Inspect the given source and return the requested findings with finish_report. Preserve the source."
     } else if w.drafts_source() {
         "Develop the proposed declarations and proofs in the assigned files. Use finish_report to hand back the candidate and your interpretation of the informal source. Identify intended holes and unresolved claims."

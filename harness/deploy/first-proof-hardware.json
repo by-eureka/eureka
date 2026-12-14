@@ -1,0 +1,7 @@
+{
+  "instance_type": "r7i.2xlarge",
+  "timeout_minutes": 1440,
+  "storage_gb": 150,
+  "env_vars": true,
+  "rationale": "A CPU-only controller works on 3 problems at a time with 2 research leads or 2 referees each. Every attempt can run a Lean process that loads Mathlib (several GB), so 6 concurrent attempts need the 64 GB of an r7i.2xlarge. The model is called through Amazon Bedrock's OpenAI-compatible API, so no GPU is needed. 150 GB holds the Docker build (Mathlib is copied between build stages, plus TeX Live) and the attempt workspaces and logs."
+}
