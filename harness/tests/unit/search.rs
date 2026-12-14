@@ -14,11 +14,30 @@ const HANDOFF: &str = "theorem helper : True := by trivial\n";
 struct FileVerifier {
     checked: Mutex<Vec<(String, String)>>,
     contenders: OnceLock<Condvar>,
+    fail_after_build: OnceLock<PathBuf>,
 }
 
 impl Verifier for FileVerifier {
     fn policy_id(&self) -> &str {
         "orchestration-test"
+    }
+
+    fn prepare(&self, pool: &Pool) -> std::io::Result<()> {
+        if let Some(build) = self.fail_after_build.get() {
+            assert_eq!(
+                fs::read_to_string(pool.store().join("source/Main.lean"))?,
+                MAIN
+            );
+            let start = std::time::Instant::now();
+            while !build.is_file() {
+                if start.elapsed() > Duration::from_secs(10) {
+                    return Err(std::io::Error::other("workspace did not build"));
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            return Err(std::io::Error::other("invalid reference"));
+        }
+        Ok(())
     }
 
     fn verify(&self, input: &Verification<'_>) -> Result<String, VerifyError> {
@@ -72,6 +91,7 @@ impl Run {
         let verifier = Arc::new(FileVerifier {
             checked: Mutex::new(Vec::new()),
             contenders: OnceLock::new(),
+            fail_after_build: OnceLock::new(),
         });
         let options = Options {
             additional_targets: [RelPath::new("Helper.lean").unwrap()].into(),
@@ -127,6 +147,27 @@ impl Run {
             model,
             verifier,
         }
+    }
+
+    fn enable_swarm(&mut self) {
+        use crate::coordination::{Board, Peer};
+        let board = Board::open(
+            self.dir.path(),
+            "fixture",
+            std::iter::once(Peer {
+                id: "question".into(),
+                capability: "prove",
+                assignment: "prove".into(),
+                targets: vec![],
+            }),
+        )
+        .unwrap();
+        Arc::get_mut(&mut self.h).unwrap().swarm = Some(SwarmTask {
+            agent: board.activate("question", "test", &[]).unwrap(),
+            tools: vec![],
+            helper_budget: 0.into(),
+            helper_model: None,
+        });
     }
 
     fn flag(&self, name: &str) {
@@ -503,8 +544,29 @@ async fn golf_verification_at_the_limit_counts_all_files_and_keeps_the_submissio
 }
 
 #[tokio::test]
+async fn a_failed_reference_joins_the_workspace_build_without_contacting_the_model() {
+    let mut run = Run::new(Workflow::Autoprove, vec![]).await;
+    run.enable_swarm();
+    let build = run.h.artifacts.join("worker/tapis/build.json");
+    run.verifier.fail_after_build.set(build).unwrap();
+    let seed = [(RelPath::new("Main.lean").unwrap(), SHORT.to_owned())].into();
+    let attempt = run.attempt("worker", Role::Lead, Some(seed)).await;
+    let saved = run.saved(&attempt.id);
+    assert_eq!(saved["termination"], "startup_error");
+    assert!(
+        saved["detail"]
+            .as_str()
+            .unwrap()
+            .contains("invalid reference")
+    );
+    assert!(run.events().iter().any(|e| e["event"] == "initial_build"));
+    assert!(attempt.artifacts.join("tapis/deleted").is_file());
+    assert_eq!(attempt.target_text.as_deref(), Some(SHORT));
+    assert!(run.model.finish().await.is_empty());
+}
+
+#[tokio::test]
 async fn only_swarm_proof_leads_get_checked_when_their_turn_budget_runs_out() {
-    use crate::coordination::{Board, Peer};
     use Role::{Lead, Subagent};
     use Workflow::{Autoformalize, Autoprove, Disprove};
     for (workflow, role, end, expected) in [
@@ -523,26 +585,10 @@ async fn only_swarm_proof_leads_get_checked_when_their_turn_budget_runs_out() {
             ));
         }
         let mut run = Run::new(workflow, replies).await;
-        let board = Board::open(
-            run.dir.path(),
-            "fixture",
-            std::iter::once(Peer {
-                id: "question".into(),
-                capability: "prove",
-                assignment: "prove".into(),
-                targets: vec![],
-            }),
-        )
-        .unwrap();
+        run.enable_swarm();
         let h = Arc::get_mut(&mut run.h).unwrap();
         h.agent.max_turns = if end == "empty_turn_limit" { 5 } else { 1 };
         h.agent.max_empty_turns = 1;
-        h.swarm = Some(SwarmTask {
-            agent: board.activate("question", "test", &[]).unwrap(),
-            tools: vec![],
-            helper_budget: 0.into(),
-            helper_model: None,
-        });
         let result = run.attempt("last", role, None).await;
         let saved = run.saved(&result.id);
         assert_eq!(saved["termination"], end);

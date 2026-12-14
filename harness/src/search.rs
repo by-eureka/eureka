@@ -184,7 +184,38 @@ impl Children {
     }
 }
 
+/// Export can invoke Lake on a large import graph. Keep the runtime free to
+/// service other workers' streams and cancellation while it runs.
+pub async fn prepare_verifier(task: &Task) -> Result<()> {
+    let task = task.clone();
+    tokio::task::spawn_blocking(move || task.prepare_verifier())
+        .await?
+        .context("prepare trusted reference")
+}
+
 impl Harness {
+    async fn build_workspace(&self, sandbox: &Sandbox, root: &Path, id: &str) -> Result<()> {
+        if !root.join("proof-files.json").is_file() {
+            return Ok(());
+        }
+        // Cold workspaces have no local .oleans for Beam to import.
+        // A seed with a proof error can still be repaired by the model.
+        let modules: Vec<_> = self
+            .task
+            .targets()
+            .map(|p| {
+                let name = p.as_str().strip_suffix(".lean").unwrap_or(p.as_str());
+                format!("+{}", name.replace('/', "."))
+            })
+            .collect();
+        let mut args = vec!["lake", "build"];
+        args.extend(modules.iter().map(String::as_str));
+        let build = sandbox.timed_command(&args, self.shell_timeout).await?;
+        self.trace
+            .event(id, "initial_build", json!({"output": build}));
+        Ok(())
+    }
+
     fn id(&self) -> String {
         // Unique within the run; labels come from the model and can repeat.
         format!(
@@ -335,27 +366,15 @@ impl Harness {
             let (mut outcome, startup_cleanup_failed) = match async {
                 let s = Arc::new(Sandbox::create(&self.sandbox, &id, &root).await?);
                 sandbox = Some(s.clone());
-                if root.join("proof-files.json").is_file() {
-                    // Cold workspaces have no local .oleans for Beam to import.
-                    // A seed with a proof error can still be repaired by the model.
-                    let modules: Vec<_> = self
-                        .task
-                        .targets()
-                        .map(|p| {
-                            format!(
-                                "+{}",
-                                p.as_str()
-                                    .strip_suffix(".lean")
-                                    .unwrap_or(p.as_str())
-                                    .replace('/', ".")
-                            )
-                        })
-                        .collect();
-                    let mut args = vec!["lake", "build"];
-                    args.extend(modules.iter().map(String::as_str));
-                    let build = s.timed_command(&args, self.shell_timeout).await?;
-                    self.trace
-                        .event(&id, "initial_build", json!({"output": build}));
+                let build = self.build_workspace(&s, &root, &id);
+                if self.swarm.is_some() && role == Role::Lead && self.workflow.accepts_proof() {
+                    // The trusted export uses the original contracts. The
+                    // workspace uses verified proofs. Join both even on error.
+                    let (reference, workspace) = tokio::join!(prepare_verifier(&self.task), build);
+                    reference?;
+                    workspace?;
+                } else {
+                    build.await?;
                 }
                 let beam = tokio::time::timeout(
                     Duration::from_secs(30),

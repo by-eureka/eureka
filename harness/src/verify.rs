@@ -399,6 +399,10 @@ impl Verifier for LeanVerifier {
         &self.policy
     }
 
+    fn prepare(&self, pool: &Pool) -> std::io::Result<()> {
+        LeanVerifier::prepare(self, pool)
+    }
+
     fn verify(&self, input: &Verification<'_>) -> Result<String, VerifyError> {
         let path = std::env::var("PATH").unwrap_or_default();
         let mut command = Command::new(&self.systemd_run);

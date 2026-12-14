@@ -298,13 +298,13 @@ async fn run_worker(
     // Beam keeps per-attempt session state in .beam; it isn't part of the project.
     options.excluded_names.insert(".beam".into());
     let verifier = Arc::new(verifier);
-    let pool = Pool::create(&template, &cli.store, options, verifier.clone())?;
-    if cli.workflow.accepts_proof() || cli.verify_only.is_some() {
-        verifier
-            .prepare(&pool)
-            .context("prepare trusted reference before starting attempts")?;
-    }
+    let pool = Pool::create(&template, &cli.store, options, verifier)?;
     let task = pool.task(primary)?;
+    // A swarm lead builds the reference alongside its private workspace.
+    // A replay has no worker. Standalone runs share one export across leads.
+    if cli.verify_only.is_some() || (swarm.is_none() && cli.workflow.accepts_proof()) {
+        harness::search::prepare_verifier(&task).await?;
+    }
     let run_id = pool
         .store()
         .file_name()
