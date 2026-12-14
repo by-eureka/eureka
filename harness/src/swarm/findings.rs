@@ -3,11 +3,16 @@ use anyhow::{Result, ensure};
 use futures::future::BoxFuture;
 use harness::{
     beam::ToolSpec,
+    campaign::{Record, plan::Task},
     tools::{Ctx, Tool},
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::{path::PathBuf, sync::Mutex};
+use std::{
+    path::{Path, PathBuf},
+    sync::Mutex,
+};
+use worktrees::{RelPath, read_beneath};
 
 #[derive(Deserialize, Serialize, PartialEq)]
 #[serde(deny_unknown_fields)]
@@ -17,6 +22,38 @@ struct Flag {
     claim: String,
     evidence: String,
     assumptions: String,
+}
+
+/// A previous worker can suggest a counterexample. Only the independently
+/// checked negation can establish one. Never send a host error to a worker.
+pub(super) fn previous(
+    run: &Path,
+    record: &Record,
+    task: &Task,
+    revision: &str,
+) -> Result<Option<String>> {
+    let Some(attempt) = &record.attempt else {
+        return Ok(None);
+    };
+    let file = attempt.join("findings.json");
+    if !run.join(&file).try_exists()? {
+        return Ok(None);
+    }
+    let path = RelPath::new(
+        file.to_str()
+            .ok_or_else(|| anyhow::anyhow!("invalid findings path"))?,
+    )?;
+    let bytes = read_beneath(run, &path, 1 << 20)?;
+    let issue: Value = serde_json::from_slice(&bytes)?;
+    ensure!(
+        issue["task"] == task.id
+            && issue["revision"] == revision
+            && issue["status"] == "needs_review",
+        "finding does not match the assigned task"
+    );
+    let flags: Vec<Flag> = serde_json::from_value(issue["findings"].clone())?;
+    ensure!(!flags.is_empty(), "empty findings");
+    Ok(Some(serde_json::to_string_pretty(&flags)?))
 }
 
 pub struct Findings {

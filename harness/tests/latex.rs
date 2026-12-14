@@ -402,3 +402,104 @@ async fn only_a_checked_reduction_can_send_work_to_peers() -> Result<()> {
     assert_eq!(result(&direct)?["sha256"], digest(SOLUTION.as_bytes()));
     Ok(())
 }
+
+#[tokio::test]
+#[ignore = "requires development Docker image, detector and HARNESS_PACKAGES"]
+async fn a_checked_counterexample_retires_only_the_generated_split() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let repo = dir.path();
+    setup(repo)?;
+    let work = repo.join("work");
+    let receipt = |id: &str| -> Result<Value> {
+        Ok(serde_json::from_slice(&fs::read(
+            work.join(format!("proof/tasks/{id}.json")),
+        )?)?)
+    };
+
+    // A valid conditional proof can have an impossible premise. A worker's
+    // objection alone is not evidence for or against that premise.
+    let mut replies = reviews("faithful");
+    replies.push(sketch(
+        json!([{"id":"wrong","theorem":"wrong","lean":"theorem wrong : False := by sorry\n"}]),
+        &TARGET.replace("sorry", "exact False.elim wrong"),
+    ));
+    replies.push(Reply::Items(vec![
+        call(
+            "flag_finding",
+            "objection",
+            json!({
+                "path":"p.tex","line":1,"claim":"The added lemma claims False.",
+                "evidence":"The identity function proves its negation.",
+                "assumptions":"No hypotheses are needed."
+            }),
+        ),
+        call("submit", "incomplete", json!({})),
+    ]));
+    let model = Model::new(replies, false).await;
+    let opts = ["--jobs", "1", "--decompose", "1"];
+    assert!(
+        !run_with(repo, &work, &model.client.config.base_url, &opts)
+            .await?
+            .status
+            .success()
+    );
+    assert_eq!(model.finish().await.len(), 5);
+    assert_eq!(receipt("wrong")?["status"], "failed");
+    assert_eq!(receipt("question")?["status"], "blocked");
+    assert!(!work.join("fallback").exists());
+    let decision = fs::read(work.join("review/decision.json"))?;
+
+    // The next attempt checks the full negation. The conditional proof
+    // must stay blocked even after this separate comparator success.
+    let negative = "import Proofs.Challenge\n\ntheorem EurekaRefutation.refutation : ¬ (type_of% @wrong) := by exact fun h => h\n";
+    let model = Model::new(
+        vec![Reply::Items(vec![
+            call(
+                "write_file",
+                "write",
+                json!({"path":"Proofs/EurekaRefutationSolution.lean","content":negative}),
+            ),
+            call("submit", "refutation", json!({})),
+        ])],
+        false,
+    )
+    .await;
+    assert!(
+        !run(repo, &work, &model.client.config.base_url)
+            .await?
+            .status
+            .success()
+    );
+    let calls = model.finish().await;
+    assert_eq!(calls.len(), 1);
+    assert!(calls[0]["input"].to_string().contains("concern.json"));
+    let evidence = receipt("wrong")?;
+    assert_eq!(evidence["status"], "refuted");
+    assert_eq!(evidence["evidence"]["sha256"], digest(negative.as_bytes()));
+    assert_eq!(receipt("question")?["status"], "blocked");
+    assert_eq!(result(&work)?["status"], "unproved");
+    assert_eq!(result(&work)?["refuted_lemma"], "wrong");
+    assert!(!work.join("fallback").exists());
+
+    // Only the original statement is released. The checks run again on
+    // resume, including the rejected plan's evidence.
+    let model = Model::new(vec![proof(SOLUTION)], false).await;
+    let url = model.client.config.base_url.clone();
+    assert!(run(repo, &work, &url).await?.status.success());
+    assert_eq!(model.finish().await.len(), 1);
+    let release = result(&work)?;
+    assert_eq!(release["sha256"], digest(SOLUTION.as_bytes()));
+    assert_eq!(fs::read(work.join("review/decision.json"))?, decision);
+    let modules = Path::new(release["project"].as_str().unwrap()).join("Proofs/Accepted");
+    assert_eq!(fs::read_dir(&modules)?.count(), 1);
+    assert_eq!(fs::read_to_string(modules.join("question.lean"))?, SOLUTION);
+    assert!(work.join("fallback/tasks/question.json").is_file());
+    assert!(run(repo, &work, &url).await?.status.success());
+    let path = work
+        .join("proof")
+        .join(evidence["evidence"]["candidate"].as_str().unwrap());
+    fs::write(path, SOLUTION)?;
+    assert!(!run(repo, &work, &url).await?.status.success());
+    assert_eq!(result(&work)?["status"], "error");
+    Ok(())
+}

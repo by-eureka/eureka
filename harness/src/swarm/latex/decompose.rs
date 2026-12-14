@@ -144,7 +144,11 @@ impl Planner<'_> {
             fs::read(conditional.join("candidate.lean"))? == solution.as_bytes(),
             "stored reduction changed"
         );
-        Ok(Strategy::Split(target, conditional))
+        Ok(Strategy::Split {
+            target,
+            conditional,
+            lemmas: sketch.lemmas.iter().map(|l| l.id.clone()).collect(),
+        })
     }
 }
 
@@ -195,7 +199,11 @@ impl Report for Planner<'_> {
 pub(super) enum Strategy {
     Search,
     Direct(String),
-    Split(Target, PathBuf),
+    Split {
+        target: Target,
+        conditional: PathBuf,
+        lemmas: BTreeSet<String>,
+    },
 }
 
 #[derive(Deserialize)]

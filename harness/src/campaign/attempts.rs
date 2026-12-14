@@ -62,20 +62,39 @@ pub fn failed_to_start(run: &Path, record: &Record) -> Result<bool> {
 // Swarm workers have exactly one pool and one lead. A hard interruption may
 // precede pool allocation or candidate capture; fall back to the prior seed.
 pub fn retry_candidate(root: &Path, record: &Record) -> Result<Option<PathBuf>> {
-    if let Some(previous) = &record.attempt {
-        let store = root.join(previous).join("store");
-        if store.try_exists()? {
-            for entry in fs::read_dir(store)? {
-                let pool = entry?;
-                if !pool.file_name().to_string_lossy().starts_with("pool-") {
-                    continue;
-                }
-                let file = pool.path().join("attempts/attempt-000001/candidate.lean");
-                if file.try_exists()? {
-                    return Ok(Some(file.strip_prefix(root)?.to_owned()));
-                }
-            }
+    if record.refuting {
+        return Ok(record.seed.clone());
+    }
+    if let Some(previous) = &record.attempt
+        && let Some(workers) = worker_dir(&root.join(previous), "store")?
+    {
+        let file = workers.join("attempt-000001/candidate.lean");
+        if file.try_exists()? {
+            return Ok(Some(file.strip_prefix(root)?.to_owned()));
         }
     }
     Ok(record.seed.clone())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_inconclusive_negation_never_replaces_the_proof_draft() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let saved = PathBuf::from("run/store/pool-1/attempts/attempt-000001/candidate.lean");
+        fs::create_dir_all(dir.path().join(saved.parent().unwrap()))?;
+        fs::write(dir.path().join(&saved), "negation")?;
+        let mut previous = Record {
+            attempt: Some("run".into()),
+            seed: Some("original.lean".into()),
+            refuting: true,
+            ..Default::default()
+        };
+        assert_eq!(retry_candidate(dir.path(), &previous)?, previous.seed);
+        previous.refuting = false;
+        assert_eq!(retry_candidate(dir.path(), &previous)?, Some(saved));
+        Ok(())
+    }
 }

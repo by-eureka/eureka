@@ -1,6 +1,6 @@
 //! Run ready obligations and checkpoint the evidence from each lead.
 use super::{
-    Swarm, Workers, conditional,
+    Swarm, Workers, conditional, findings,
     job::{Assignment, Job, Seed},
     now,
 };
@@ -32,6 +32,7 @@ pub(super) struct Reviewed<'a> {
     pub(super) plan_sha256: &'a str,
     pub(super) spare: &'a Semaphore,
     pub(super) draft: Option<(&'a str, &'a str)>,
+    pub(super) proposed: Option<&'a BTreeSet<String>>,
 }
 
 pub(super) async fn schedule(
@@ -64,7 +65,7 @@ pub(super) async fn schedule(
         reviewed.and_then(|r| r.draft),
     )?;
     let board = resume(&args.run, &plan, &mut report)?;
-    if !report.tasks.values().all(|r| r.status.complete()) {
+    if report.refuted().is_none() && !report.tasks.values().all(|r| r.status.complete()) {
         let runtime = &mut args.workers.runtime;
         let sdk = tempfile::tempdir_in(&args.run)?;
         fs::write(
@@ -84,6 +85,7 @@ pub(super) async fn schedule(
             report: &mut report,
             board,
             seeds,
+            proposed: reviewed.and_then(|r| r.proposed),
         };
         run.drive(reviewed.map(|r| r.spare), stop).await?;
     }
@@ -108,7 +110,7 @@ fn resume(root: &Path, plan: &Plan, report: &mut Report) -> Result<Board> {
         }),
     )?;
     for (id, record) in &mut report.tasks {
-        if record.status.complete() || record.status == Status::Failed {
+        if record.status.complete() || matches!(record.status, Status::Failed | Status::Refuted) {
             let generation = record
                 .attempt
                 .as_ref()
@@ -118,10 +120,10 @@ fn resume(root: &Path, plan: &Plan, report: &mut Report) -> Result<Board> {
                 id,
                 generation,
                 &format!("{:?}", record.status).to_lowercase(),
-                record.evidence.as_ref().map(|e| e.sha256.as_str()),
+                record.committed_digest(),
             )?;
         }
-        if !record.status.complete() {
+        if !record.status.complete() && record.status != Status::Refuted {
             record.status = Status::Pending;
         }
     }
@@ -134,6 +136,7 @@ struct Run<'a> {
     report: &'a mut Report,
     board: Board,
     seeds: BTreeMap<String, PathBuf>,
+    proposed: Option<&'a BTreeSet<String>>,
 }
 
 struct Finished {
@@ -188,7 +191,14 @@ impl Run<'_> {
         let previous = &self.report.tasks[&task.id];
         let seed =
             retry_candidate(&args.run, previous)?.or_else(|| self.seeds.get(&task.id).cloned());
-        let seed_as_text = seed.is_some() && failed_to_start(&args.run, previous)?;
+        let issue = if self.proposed.is_some_and(|ids| ids.contains(&task.id)) && !previous.refuting
+        {
+            findings::previous(&args.run, previous, task, &self.plan.revision)?
+        } else {
+            None
+        };
+        let seed_as_text = issue.is_some()
+            || seed.is_some() && !previous.refuting && failed_to_start(&args.run, previous)?;
         let relative = attempt.strip_prefix(&args.run)?.to_owned();
         let runtime = args.workers.for_task(task, previous.attempt.is_some());
         let agent = self.board.activate(
@@ -199,6 +209,7 @@ impl Run<'_> {
         let id = task.id.clone();
         let record = Record {
             status: Status::Running,
+            refuting: issue.is_some(),
             attempt: Some(relative),
             seed: seed.clone(),
             model: Some(runtime.model.clone()),
@@ -206,14 +217,11 @@ impl Run<'_> {
             ..Default::default()
         };
         let job = Job {
-            assignment: Assignment::ready(self.plan, task, self.report)?,
-            seed: seed.map(|file| {
-                let path = args.run.join(file);
-                if seed_as_text {
-                    Seed::Reference(path)
-                } else {
-                    Seed::Editable(path)
-                }
+            assignment: Assignment::ready(self.plan, task, self.report, issue)?,
+            seed: seed.map(if seed_as_text {
+                Seed::Reference
+            } else {
+                Seed::Editable
             }),
             repo: args.repo.clone(),
             root: args.run.clone(),
@@ -258,7 +266,7 @@ impl Run<'_> {
         agent.finish(
             &format!("{:?}", record.status).to_lowercase(),
             record.status.complete(),
-            record.evidence.as_ref().map(|e| e.sha256.as_str()),
+            record.committed_digest(),
         )?;
         if record.status.complete() {
             queue.complete(&id);

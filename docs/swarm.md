@@ -59,7 +59,19 @@ Look in the translation directory, or the run directory for a supplied plan.
 * `decomposition/plan.json` and `decomposition/conditional/conditional.json` appear for a checked split. The conditional receipt lists the open premises. It is never a proof receipt.
 * `proof/tasks/` tracks the actual proofs. Each lemma has a private workspace. The parent proof goes back through the comparator with the verified imports. A separate release audit checks the entire result.
 
-A restart reuses the selected plan. Use a fresh run to try another decomposition. The same `--jobs` budget covers readers and proof leads across all questions. Planning costs an additional model session and checking the reduction takes two builds. A checked reduction can still leave a false or very difficult lemma.
+A restart reuses the selected plan. Use a fresh run to try another decomposition. The same `--jobs` budget covers readers and proof leads across all questions. Planning costs an additional model session and checking the reduction takes two builds.
+
+### When a proposed lemma is false
+
+Lean can check a reduction even if one of its premises is false. In the weighted tree example a planner tried to prove that **every** vertex of weight at least its degree was irreducible. The question needs **one** irreducible vertex. On a single edge with weights 1 and 2 the second vertex splits as `(-e₁) + (e₁ + e₂)`. The summands are nonzero and orthogonal.
+
+If the prover records a concrete concern with `flag_finding` and fails, the next round spends that task's attempt on `disprove`. An isolated worker reads the finding and the prior draft. Lean derives the full negation from the type of the proposed theorem, including its implicit binders. The worker can report that the objection was mistaken. Only a proof of the negation accepted by the comparator can retire the split.
+
+* A `refuted` receipt records the negative proof. Its dependents stay blocked. Inspect `proof/tasks/<id>.json` and the referenced candidate under `proof/`.
+* If the last round refutes a lemma, the question stays `unproved` and `results.json` names the `refuted_lemma`. The next round or restart uses `fallback/` to try the original reviewed plan without the proposed lemmas.
+* An inconclusive refutation leaves the plan in place. A subsequent prover resumes from the last positive draft. This retry rule applies only to planner-generated lemmas. The original question and operator-supplied contracts stay fixed.
+
+For a swarm proof or refutation, a lead can spend its final model turn on an edit. The controller checks the frozen file even if the lead ran out of turns before calling `submit`. The receipt keeps `termination: turn_limit` and the independent verifier's verdict. This does not publish a helper's draft or count a report as a proof.
 
 ### Supply a proof plan
 

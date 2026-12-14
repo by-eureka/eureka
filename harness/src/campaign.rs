@@ -19,6 +19,8 @@ pub enum Status {
     Running,
     Reported,
     Verified,
+    /// Comparator accepted the negation. This cannot discharge a dependency.
+    Refuted,
     Failed,
     Blocked,
 }
@@ -53,6 +55,10 @@ impl Evidence {
 pub struct Record {
     pub status: Status,
     pub attempt: Option<PathBuf>,
+    /// A negative attempt has a different target. Its draft can never seed
+    /// another attempt to prove the positive statement.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub refuting: bool,
     #[serde(default)]
     pub seed: Option<PathBuf>,
     #[serde(default)]
@@ -68,6 +74,7 @@ impl Default for Record {
         Self {
             status: Status::Pending,
             attempt: None,
+            refuting: false,
             seed: None,
             model: None,
             started: None,
@@ -78,6 +85,16 @@ impl Default for Record {
     }
 }
 
+impl Record {
+    /// Only evidence for the assigned task can release or seed dependents.
+    pub fn committed_digest(&self) -> Option<&str> {
+        self.evidence
+            .as_ref()
+            .filter(|_| self.status.complete() && !self.refuting)
+            .map(|e| e.sha256.as_str())
+    }
+}
+
 #[derive(Serialize, Deserialize)]
 pub struct Report {
     pub plan_sha256: String,
@@ -85,6 +102,15 @@ pub struct Report {
     #[serde(default)]
     pub image_id: Option<String>,
     pub tasks: BTreeMap<String, Record>,
+}
+
+impl Report {
+    pub fn refuted(&self) -> Option<&str> {
+        self.tasks
+            .iter()
+            .find(|(_, r)| r.status == Status::Refuted)
+            .map(|(id, _)| id.as_str())
+    }
 }
 
 pub fn checkpoint(path: &Path, report: &impl Serialize) -> Result<()> {
@@ -129,7 +155,15 @@ pub fn snapshot(path: &Path, plan: &Plan, hash: String) -> Result<Report> {
             *record = serde_json::from_slice(&fs::read(receipt)?)?;
         }
 
-        if record.status.complete() {
+        ensure!(
+            !record.refuting || !record.status.complete(),
+            "refutation cannot discharge {id}"
+        );
+        ensure!(
+            record.status != Status::Refuted || record.refuting,
+            "missing refutation attempt for {id}"
+        );
+        if record.status.complete() || record.status == Status::Refuted {
             let ev = record.evidence.as_ref().context("missing evidence")?;
             ev.read(path.parent().unwrap())
                 .with_context(|| format!("task {id}"))?;

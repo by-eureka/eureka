@@ -53,6 +53,20 @@ pub(super) struct Target {
 }
 
 impl Target {
+    /// A previous proof of a negation retires just its proposed split. Check
+    /// the receipt and all saved evidence before resuming the original plan.
+    pub fn refuted(&self, repo: &Path, run: &Path) -> Result<bool> {
+        let path = run.join("report.json");
+        if !path.try_exists()? {
+            return Ok(false);
+        }
+        let (plan, hash) = Plan::load(&self.plan, repo)?;
+        ensure!(hash == self.hash, "proof graph changed");
+        Ok(harness::campaign::snapshot(&path, &plan, hash)?
+            .refuted()
+            .is_some())
+    }
+
     /// A supplied decomposition may contain many helpers. Only the root
     /// theorem represents the question, and all work must lead to that root.
     pub fn lock(repo: &Path, dir: &Path, mut plan: Plan, id: String) -> Result<Self> {

@@ -76,6 +76,8 @@ enum Outcome {
     Unproved {
         decision: PathBuf,
         report: PathBuf,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        refuted_lemma: Option<String>,
     },
     Verified {
         decision: PathBuf,
@@ -314,31 +316,57 @@ impl Batch {
             });
         }
 
-        let run = dir.join("proof");
-        let strategy = self.strategy(&claim, dir, target, &decision, &stop).await?;
-        let (selected, draft) = match &strategy {
-            Strategy::Search => (target, None),
-            Strategy::Direct(text) => (target, Some((target.id.as_str(), text.as_str()))),
-            Strategy::Split(expanded, _) => (expanded, None),
-        };
-        let reviewed = Reviewed {
-            plan_sha256: &selected.hash,
-            spare,
-            draft,
-        };
-        let claim = Claim {
-            plan: &selected.plan,
-            ..claim
-        };
-        for _ in 0..self.attempts {
+        let mut run = dir.join("proof");
+        let mut strategy = self.strategy(&claim, dir, target, &decision, &stop).await?;
+        if let Strategy::Split { target: split, .. } = &strategy
+            && split.refuted(repo, &run)?
+        {
+            strategy = Strategy::Search;
+            run = dir.join("fallback");
+        }
+        for round in 1..=self.attempts {
             ensure!(!stop.is_cancelled(), "proof interrupted");
+            let (selected, draft, proposed) = match &strategy {
+                Strategy::Search => (target, None, None),
+                Strategy::Direct(text) => (target, Some((target.id.as_str(), text.as_str())), None),
+                Strategy::Split { target, lemmas, .. } => (target, None, Some(lemmas)),
+            };
+            let reviewed = Reviewed {
+                plan_sha256: &selected.hash,
+                spare,
+                draft,
+                proposed,
+            };
             let mut args = Swarm::new(repo, &selected.plan, &run, &self.workers);
-            if let Strategy::Split(_, path) = &strategy {
-                args.conditional.push(path.clone());
+            if let Strategy::Split { conditional, .. } = &strategy {
+                args.conditional.push(conditional.clone());
             }
             let proof = schedule(args, Some(&reviewed), stop.child_token()).await?;
+            if let Some(lemma) = proof.refuted() {
+                ensure!(
+                    proposed.is_some_and(|ids| ids.contains(lemma)),
+                    "unexpected refutation for {lemma}"
+                );
+                eprintln!(
+                    "{lemma}: verified counterexample to a proposed lemma. Retiring this split."
+                );
+                if round == self.attempts {
+                    return Ok(Outcome::Unproved {
+                        decision,
+                        report: run.join("report.json"),
+                        refuted_lemma: Some(lemma.into()),
+                    });
+                }
+                strategy = Strategy::Search;
+                run = dir.join("fallback");
+                continue;
+            }
             let record = &proof.tasks[&target.id];
             if record.status == Status::Verified {
+                let claim = Claim {
+                    plan: &selected.plan,
+                    ..claim
+                };
                 let evidence = record
                     .evidence
                     .as_ref()
@@ -363,6 +391,7 @@ impl Batch {
         Ok(Outcome::Unproved {
             decision,
             report: run.join("report.json"),
+            refuted_lemma: None,
         })
     }
 }

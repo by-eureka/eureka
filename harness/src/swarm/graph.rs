@@ -175,11 +175,7 @@ impl<'a> Prior<'a> {
     }
 
     fn artifact(&self, id: &str) -> Option<&str> {
-        let record = self.report.tasks.get(id)?;
-        record
-            .status
-            .complete()
-            .then_some(record.evidence.as_ref()?.sha256.as_str())
+        self.report.tasks.get(id)?.committed_digest()
     }
 }
 
@@ -385,6 +381,13 @@ mod tests {
             .unwrap()
             .sha256 = "one".into();
         assert_eq!(select(&plan, &prior_keys, &runs).len(), 4);
+        let other = runs[1].report.tasks.get_mut("other").unwrap();
+        other.status = Status::Refuted;
+        other.refuting = true;
+        assert!(!select(&plan, &prior_keys, &runs).contains_key("other"));
+        let other = runs[1].report.tasks.get_mut("other").unwrap();
+        other.status = Status::Verified;
+        other.refuting = false;
         let mut reusable = prior_keys.clone();
         reusable.remove("mid");
         let kept = select(&plan, &reusable, &runs);
