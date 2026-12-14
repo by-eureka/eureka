@@ -173,6 +173,12 @@ fn resume_counts_interrupted_consultations_and_preserves_separate_objections() -
         }
         reviewed.visit(&next)?;
         assert_eq!(reviewed.used, 2);
+        assert_eq!(reviewed.retire_outline().as_deref(), Some("Induct on n"));
+        assert!(reviewed.advice().is_none());
+        assert_eq!(
+            reviewed.files.strategy_findings,
+            std::slice::from_ref(&result)
+        );
     }
     fs::write(path.join("packet.json"), "different")?;
     assert!(reviewed.visit(root).is_err());

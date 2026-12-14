@@ -992,14 +992,26 @@ async fn a_stalled_proof_can_split_on_restart_and_keep_its_solved_sibling() -> R
     assert_eq!(receipt()?["seed"], challenge["seed"]);
 
     // A rejected repair does not retire the previous reduction. The
-    // second reply has to go to the step worker, with base already solved.
+    // step worker can ask for a different split without losing its draft.
+    let draft = format!(
+        "import Proofs.Accepted.«base»\n{}",
+        step.replace("sorry", "have h := addOne; sorry")
+    );
+    let handoff = "The remaining equality follows by conversion from addOne.";
     let model = Model::new(
         vec![
             sketch(
                 json!([{"id":"bad","theorem":"successor","lean":step}]),
                 &TARGET.replace("sorry", "exact unknownProof"),
             ),
-            clipped(),
+            Reply::Items(vec![
+                call(
+                    "write_file",
+                    "save",
+                    json!({"path":"Proofs/Solution.lean","content":draft}),
+                ),
+                call("finish_report", "handoff", json!({"note":handoff})),
+            ]),
         ],
         false,
     )
@@ -1012,6 +1024,8 @@ async fn a_stalled_proof_can_split_on_restart_and_keep_its_solved_sibling() -> R
     );
     let calls = model.finish().await;
     assert_eq!(calls.len(), 2);
+    assert_eq!(feedback(&calls[0])?["exhausted"], json!(["step"]));
+    assert_eq!(receipt()?["status"], "needs_plan");
     assert_eq!(result(&work)?["report"], failed["report"]);
     assert!(!work.join("revision-2/proof").exists());
 
@@ -1029,7 +1043,11 @@ async fn a_stalled_proof_can_split_on_restart_and_keep_its_solved_sibling() -> R
     let calls = model.finish().await;
     assert_eq!(calls.len(), 1);
     let prior = feedback(&calls[0])?;
-    assert_eq!(prior["exhausted"], json!(["step"]));
+    assert!(prior.get("exhausted").is_none());
+    assert_eq!(
+        prior["unverified_handoffs"]["step"],
+        json!({"note":handoff,"draft":draft})
+    );
     assert_eq!(
         prior["conditional_proof"],
         format!(

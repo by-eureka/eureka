@@ -304,6 +304,14 @@ impl Batch {
         stop: &CancellationToken,
         prior: Option<Replan<'_>>,
     ) -> Result<Option<Strategy>> {
+        // A checked counterexample invalidates the argument that used it.
+        // The next planner gets that history. A prover should only get an
+        // outline that survived the last refutation or was proposed since.
+        let retired = if prior.is_some_and(|p| !p.latest.viable()) {
+            reviewed.retire_outline()
+        } else {
+            None
+        };
         let mut advice = reviewed.visit(dir)?;
         let dest = dir.join("decomposition");
         let saved = dest.join("sketch.json");
@@ -334,7 +342,7 @@ impl Batch {
         if let Some(notes) = &target.notes {
             packet["unverified_translator_observations"] = json!(notes.flags);
         }
-        if let Some(outline) = reviewed.advice() {
+        if let Some(outline) = reviewed.advice().or(retired.as_deref()) {
             packet["previous_mathematical_outline"] = outline.into();
         }
         if advice.is_none()
