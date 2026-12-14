@@ -264,9 +264,10 @@ impl Tool for ReadFile {
     fn spec(&self) -> ToolSpec {
         spec(
             "read_file",
-            "Read a project file with 0-based line numbers. For a long source, set start_byte to 0, then follow each next start_byte to read consecutive pages of raw text.",
+            "Read a project file with 0-based line numbers. Use line to inspect a symbol. For a long source, set start_byte to 0, then follow each next start_byte to read consecutive pages of raw text.",
             json!({"type": "object", "properties": {
-                "path": {"type": "string", "description": "Path relative to the project root."},
+                "path": {"type": "string", "description": "Relative to the project root, including .lake/packages for mounted sources."},
+                "line": {"type": "integer", "minimum": 0, "description": "Show this 0-based line with 15 lines of context on each side. Omit start_byte."},
                 "start_byte": {"type": "integer", "minimum": 0, "description": "Byte offset for a plain-text page, starting at 0."}
             }, "required": ["path"], "additionalProperties": false}),
             true,
@@ -278,11 +279,25 @@ impl Tool for ReadFile {
             // read_beneath won't follow symlinks out of the root.
             let text = String::from_utf8(ctx.sandbox.read_file(&ctx.root, &rel, MAX_READ).await?)?;
             if let Some(offset) = args.get("start_byte") {
+                anyhow::ensure!(args.get("line").is_none(), "use line or start_byte");
                 return file_page(&text, offset);
             }
+            let (start, count) = if let Some(line) = args.get("line") {
+                let n = line
+                    .as_u64()
+                    .and_then(|v| usize::try_from(v).ok())
+                    .context("line must be a nonnegative integer")?;
+                anyhow::ensure!(n < text.lines().count(), "line outside file");
+                let start = n.saturating_sub(15);
+                (start, n - start + 16)
+            } else {
+                (0, usize::MAX)
+            };
             Ok(truncate(
                 text.lines()
                     .enumerate()
+                    .skip(start)
+                    .take(count)
                     .map(|(i, l)| format!("{i:4}| {l}"))
                     .collect::<Vec<_>>()
                     .join("\n"),

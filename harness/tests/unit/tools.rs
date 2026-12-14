@@ -181,6 +181,28 @@ fn symbol_pages_handle_empty_results_and_single_large_names() {
 }
 
 #[tokio::test]
+async fn file_context_uses_beams_zero_based_lines() -> Result<()> {
+    let a = Attempt::new().await;
+    let text = (0..40).map(|i| format!("lemma λ{i}\n")).collect::<String>();
+    fs::write(a.ctx.root.join("Main.lean"), text)?;
+    let at = |line| json!({"path":"Main.lean","line":line});
+    for (n, start, end) in [(0, 0, 15), (18, 3, 33), (39, 24, 39)] {
+        let page = a.call(&ReadFile, at(n)).await?;
+        assert_eq!(page.lines().count(), end - start + 1);
+        assert!(page.starts_with(&format!("{start:4}| lemma λ{start}\n")));
+        assert!(page.ends_with(&format!("{end:4}| lemma λ{end}")));
+    }
+    for invalid in [
+        at(-1),
+        at(40),
+        json!({"path":"Main.lean","line":0,"start_byte":0}),
+    ] {
+        assert!(a.call(&ReadFile, invalid).await.is_err());
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn file_reads_preserve_utf8_across_pages_and_writes_report_bytes() {
     let a = Attempt::new().await;
     let text = format!("{}λ🧮\r\nlast line", "a".repeat(MAX_OUTPUT - 129));

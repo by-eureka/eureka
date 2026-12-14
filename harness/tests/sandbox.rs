@@ -130,6 +130,10 @@ async fn sandbox_isolates_the_attempt() {
     assert!(!ok, "packages are read-only");
     let (_, marker) = sh(&sandbox, &format!("cat {WORK}/.lake/packages/marker")).await;
     assert_eq!(marker, "ro");
+    let path = worktrees::RelPath::new(".lake/packages/marker").unwrap();
+    let bytes = sandbox.read_file(&root, &path, 2).await.unwrap();
+    assert_eq!(bytes, marker.as_bytes());
+    assert!(sandbox.write_file(&root, &path, b"x").await.is_err());
 
     let (ok, _) = sh(&sandbox, "touch /usr/x").await;
     assert!(!ok, "root filesystem is read-only");

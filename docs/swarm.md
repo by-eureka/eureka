@@ -73,6 +73,10 @@ If the prover records a concrete concern with `flag_finding` and fails, the next
 
 For a swarm proof or refutation, a lead can spend its final model turn on an edit. The controller checks the frozen file even if the lead ran out of turns before calling `submit`. The receipt keeps `termination: turn_limit` and the independent verifier's verdict. This does not publish a helper's draft or count a report as a proof.
 
+### Inspect a library lookup
+
+In a worker's `trace.jsonl`, a broad `lean_workspace_symbols` query returns names in Beam order. The worker can narrow the query or continue with `offset` set to `next_offset`. A search with `locations: true` includes the source ranges. For example, a worker found `SimpleGraph.card_neighborFinset_eq_degree` and used `read_file` with `path` set to `.lake/packages/mathlib/Mathlib/Combinatorics/SimpleGraph/Finite.lean` and `line` set to 243. Both tools use zero-based lines. Docker workers can read the mounted sources. Use `lean_check` to confirm the type with the imports and instances of the target.
+
 ### Supply a proof plan
 
 Start from the chosen translation's `locked/plan.json` and Lean file. Copy them to a separate directory. Preserve the root theorem and definitions. Add [tasks](#start-with-your-repository) with exact Lean statements for the lemmas. Each task needs a contract. Connect all of them to the root through `imports` and `depends_on`. Keep one full `.tex` source and one advertised theorem at the root. Pass `--plan` and `--task` with the original `--input`, or use `--repo runs/trial/source` for its pinned revision. The [First Proof plans](../examples/firstproof/README.md) show both the decomposition and what was supplied to the workers.
