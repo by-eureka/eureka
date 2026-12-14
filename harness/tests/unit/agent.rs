@@ -610,6 +610,63 @@ async fn incomplete_plain_text_and_report_continuations_do_not_submit_a_proof() 
 }
 
 #[tokio::test]
+async fn abstaining_keeps_the_last_draft_without_submitting_or_reporting_it() {
+    struct Abstain;
+    impl Tool for Abstain {
+        fn spec(&self) -> crate::beam::ToolSpec {
+            crate::beam::ToolSpec {
+                name: "abstain".into(),
+                description: "End this attempt without a proof".into(),
+                input_schema: json!({"type":"object","properties":{}}),
+                read_only: false,
+            }
+        }
+
+        fn call<'a>(
+            &'a self,
+            _: Value,
+            ctx: &'a Ctx,
+        ) -> futures::future::BoxFuture<'a, Result<String>> {
+            Box::pin(async move {
+                *ctx.ending.lock().unwrap() = Some(Ending::Abstain);
+                Ok("saved".into())
+            })
+        }
+    }
+
+    let mut attempt = Attempt::new().await;
+    attempt.config.dont_give_up = true;
+    let model = Model::new(
+        vec![Reply::Items(vec![
+            call(
+                "write_file",
+                "draft",
+                json!({"path":"Main.lean","content":PROOF}),
+            ),
+            call("abstain", "stop", json!({})),
+            call("submit", "late", json!({"note":"ignore me"})),
+        ])],
+        false,
+    )
+    .await;
+    let result = attempt
+        .run(
+            &model,
+            &[Arc::new(WriteFile), Arc::new(Abstain), Arc::new(Submit)],
+        )
+        .await;
+    assert_eq!(result.termination, Termination::Abstained);
+    assert!(result.error.is_none());
+    let ending = attempt.ctx.ending.lock().unwrap().take().unwrap();
+    assert!(ending.note().is_none());
+    assert_eq!(
+        fs::read_to_string(attempt.ctx.root.join("Main.lean")).unwrap(),
+        PROOF
+    );
+    assert_eq!(model.finish().await.len(), 1);
+}
+
+#[tokio::test]
 async fn helper_handoff_turn_exhaustion_and_pre_cancelled_attempts_have_distinct_outcomes() {
     let mut attempt = Attempt::new().await;
     attempt.ctx.role = Role::Subagent;
