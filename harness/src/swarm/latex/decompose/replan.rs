@@ -444,7 +444,9 @@ mod tests {
     fn reuse_expands_a_verified_chain_without_copying_operator_tasks() -> Result<()> {
         let tmp = tempfile::tempdir()?;
         let dir = tmp.path();
-        let (repo, initial) = question(dir, vec![task("root", &["op"]), task("op", &[])])?;
+        let (repo, mut initial) = question(dir, vec![task("root", &["op"]), task("op", &[])])?;
+        initial.profile.context = "An outline for every worker.".into();
+        initial.tasks[0].statement = "Try induction.".into();
         let mut split = initial.clone();
         split.tasks[0] = task("root", &["op", "step", "bad"]);
         split.tasks.extend([
@@ -538,7 +540,10 @@ mod tests {
             }),
             ..planner
         };
-        let feedback = next.packet(&repo)?["previous_split"].clone();
+        let packet = next.packet(&repo)?;
+        assert_eq!(packet["profile"]["context"], initial.profile.context);
+        assert_eq!(packet["assignment"]["statement"], "Try induction.");
+        let feedback = &packet["previous_split"];
         assert_eq!(feedback["exhausted"], json!(["root"]));
         assert_eq!(feedback["lemmas"], json!([]));
         let old = &feedback["earlier_attempts"]["lemmas"];

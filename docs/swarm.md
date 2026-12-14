@@ -84,7 +84,9 @@ Use this for the first proof attempt or on a [stalled proof](#when-a-worker-runs
 "$HARNESS" swarm latex "${batch[@]}" --decompose 4
 ~~~
 
-The planner sees the original question and the locked Lean files. It can leave the question intact, try a direct proof or propose a list of lemmas and a proof of the question from them. A direct proof goes straight to the comparator. On rejection a prover can repair the saved file with Lean feedback.
+The planner sees the original question, the locked Lean files, the project profile and the root assignment. In a supplied plan, put a mathematical outline in `profile.context` to share it with both the planner and the workers. The root task's `goal` and `statement` reach the planner and the root prover. A lemma worker gets its own assignment and the planner's hint, if any.
+
+The planner can leave the question intact, try a direct proof or propose a list of lemmas and a proof of the question from them. A direct proof goes straight to the comparator. On rejection a prover can repair the saved file with Lean feedback.
 
 For a split, the detector first elaborates the locked statement with the new imports. It checks the existing review against the result because an imported definition or instance can change what a statement means. It then checks the proposed proof, allowing only the named prerequisites to remain open. If the premises fail or change the reviewed statement, the planner gets the diagnostics. If only the proof fails, the next planning attempt goes to a single worker in a private Beam workspace. It starts from the failed proof with the same open premises. The detector checks the entire reduction again before any premise can start. Proposals and repairs share the `--attempts` limit. After spending that budget the swarm tries the original question directly. A detector failure stops that question.
 

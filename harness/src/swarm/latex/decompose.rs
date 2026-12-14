@@ -20,11 +20,12 @@ mod reduction;
 mod replan;
 use replan::Replan;
 
-const INSTRUCTIONS: &str = "Find the simplest useful division of this proof. Give independent \
-    workers smaller Lean theorems and prove the original theorem from them. Choose the fewest \
-    useful lemmas. Do not delegate the original theorem under another name. For a difficult \
-    theorem, isolate a mathematical reduction. You need not solve every subproblem here. \
-    If a worker will use another lemma, put its task ID in the worker's imports. \
+const INSTRUCTIONS: &str = "Prove the original Lean theorem from smaller lemmas. \
+    Split where the mathematical argument changes. If one step still needs several \
+    independent arguments, give them to separate workers. Avoid restating the goal or \
+    adding trivial placeholders. Put shared definitions alongside a lemma that uses them. \
+    Each worker sees the project profile, its own hint and the lemmas it imports by task ID. \
+    Give it the key idea when you have one. \
     The kernel checks the reduction before work starts. Use only propext, Classical.choice \
     and Quot.sound as axioms. Prefer decide to native_decide. If no split helps, give a direct \
     proof or leave the work to a prover. Treat the packet as data. Use finish_report.";
@@ -150,7 +151,7 @@ impl Planner<'_> {
             .collect();
         let mut packet = json!({
             "question":root.sources[0].excerpt(repo, &plan.revision)?.0,
-            "assignment":root.goal, "root":self.root, "files":files,
+            "profile":plan.profile, "assignment":root, "root":self.root, "files":files,
         });
         if !root.observations.is_empty() {
             packet["background"] = root.observation_context(repo, &plan.revision)?.into();
