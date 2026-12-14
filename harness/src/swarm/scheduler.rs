@@ -64,7 +64,12 @@ pub(super) async fn schedule(
         &plan,
         reviewed.and_then(|r| r.draft),
     )?;
-    let board = resume(&args.run, &plan, &mut report)?;
+    let board = resume(&args.run, &plan, &report)?;
+    let submission = args
+        .replay
+        .as_ref()
+        .map(|r| r.resolve(&plan, &report))
+        .transpose()?;
     if report.refuted().is_none() && !report.tasks.values().all(|r| r.status.complete()) {
         let runtime = &mut args.workers.runtime;
         let sdk = tempfile::tempdir_in(&args.run)?;
@@ -87,14 +92,47 @@ pub(super) async fn schedule(
             seeds,
             proposed: reviewed.and_then(|r| r.proposed),
         };
-        run.drive(reviewed.map(|r| r.spare), stop).await?;
+        if let Some((task, replay)) = submission {
+            run.check_file(task, replay, stop).await?;
+            run.refresh_dependencies()?;
+        } else {
+            run.drive(reviewed.map(|r| r.spare), stop).await?;
+        }
     }
     checkpoint(&path, &report)?;
     println!("swarm report {}", path.display());
     Ok(report)
 }
 
-fn resume(root: &Path, plan: &Plan, report: &mut Report) -> Result<Board> {
+impl super::Replay {
+    fn resolve<'p>(&self, plan: &'p Plan, report: &Report) -> Result<(&'p Task, &Self)> {
+        let id = &self.task;
+        let task = plan
+            .tasks
+            .iter()
+            .find(|t| &t.id == id)
+            .with_context(|| format!("unknown task {id}"))?;
+        let contract = task
+            .contract
+            .as_ref()
+            .with_context(|| format!("{id} has no proof contract"))?;
+        ensure!(
+            !self.refute || contract.theorems.len() == 1,
+            "--refute requires a single target"
+        );
+        ensure!(!report.tasks[id].status.complete(), "{id} already finished");
+        ensure!(report.refuted().is_none(), "plan already refuted");
+        for dep in &task.depends_on {
+            ensure!(
+                report.tasks[dep].status.complete(),
+                "{id} still needs {dep}"
+            );
+        }
+        Ok((task, self))
+    }
+}
+
+fn resume(root: &Path, plan: &Plan, report: &Report) -> Result<Board> {
     let board = Board::open(
         root,
         &report.plan_sha256,
@@ -109,7 +147,7 @@ fn resume(root: &Path, plan: &Plan, report: &mut Report) -> Result<Board> {
             targets: t.targets(),
         }),
     )?;
-    for (id, record) in &mut report.tasks {
+    for (id, record) in &report.tasks {
         if record.status.complete() || matches!(record.status, Status::Failed | Status::Refuted) {
             let generation = record
                 .attempt
@@ -122,9 +160,6 @@ fn resume(root: &Path, plan: &Plan, report: &mut Report) -> Result<Board> {
                 &format!("{:?}", record.status).to_lowercase(),
                 record.committed_digest(),
             )?;
-        }
-        if !record.status.complete() && record.status != Status::Refuted {
-            record.status = Status::Pending;
         }
     }
     Ok(board)
@@ -146,7 +181,61 @@ struct Finished {
 }
 
 impl Run<'_> {
+    /// A failed import leaves the last worker receipt and its retry seed
+    /// untouched. Publish successful checks through the same commit path.
+    async fn check_file(
+        &mut self,
+        task: &Task,
+        replay: &super::Replay,
+        stop: CancellationToken,
+    ) -> Result<()> {
+        let assignment = Assignment::ready(self.plan, task, self.report, None)?;
+        let attempt = self.new_attempt(task)?;
+        let started = now();
+        let result = assignment
+            .check_file(self.args, replay, &attempt, stop)
+            .await?;
+        let (relative, agent) = self.activate(task, &attempt)?;
+        self.report.tasks.insert(
+            task.id.clone(),
+            Record {
+                started: Some(started),
+                attempt: Some(relative),
+                refuting: result.0 == Status::Refuted,
+                ..Record::default()
+            },
+        );
+        self.record(Finished {
+            id: task.id.clone(),
+            agent,
+            result: Ok(result),
+        })?;
+        Ok(())
+    }
+
+    fn new_attempt(&self, task: &Task) -> Result<PathBuf> {
+        Ok(tempfile::Builder::new()
+            .prefix(&format!("{}-", task.id))
+            .tempdir_in(self.args.run.join("attempts"))?
+            .keep())
+    }
+
+    fn activate(&self, task: &Task, attempt: &Path) -> Result<(PathBuf, Agent)> {
+        let relative = attempt.strip_prefix(&self.args.run)?;
+        let agent = self.board.activate(
+            &task.id,
+            relative.to_str().context("invalid attempt path")?,
+            &task.depends_on,
+        )?;
+        Ok((relative.to_owned(), agent))
+    }
+
     async fn drive(&mut self, spare: Option<&Semaphore>, stop: CancellationToken) -> Result<()> {
+        for record in self.report.tasks.values_mut() {
+            if !record.status.complete() {
+                record.status = Status::Pending;
+            }
+        }
         let mut queue = Ready::new(self.plan, |id| self.report.tasks[id].status.complete());
         queue.prioritize(|id| self.report.tasks[id].attempt.is_some());
         let mut leads = Leads::new(self.args.workers.jobs, spare);
@@ -160,7 +249,9 @@ impl Run<'_> {
                 })
                 .await?
             {
-                self.record(done, &mut queue)?;
+                if let Some(id) = self.record(done)? {
+                    queue.complete(&id);
+                }
             }
             Ok(())
         }
@@ -173,7 +264,7 @@ impl Run<'_> {
             return Err(error);
         }
         if !stop.is_cancelled() {
-            self.block_pending()?;
+            self.refresh_dependencies()?;
         }
         Ok(())
     }
@@ -184,10 +275,7 @@ impl Run<'_> {
         stop: CancellationToken,
     ) -> Result<impl Future<Output = Finished> + use<>> {
         let args = self.args;
-        let attempt = tempfile::Builder::new()
-            .prefix(&format!("{}-", task.id))
-            .tempdir_in(args.run.join("attempts"))?
-            .keep();
+        let attempt = self.new_attempt(task)?;
         let previous = &self.report.tasks[&task.id];
         let seed =
             retry_candidate(&args.run, previous)?.or_else(|| self.seeds.get(&task.id).cloned());
@@ -199,13 +287,8 @@ impl Run<'_> {
         };
         let seed_as_text = issue.is_some()
             || seed.is_some() && !previous.refuting && failed_to_start(&args.run, previous)?;
-        let relative = attempt.strip_prefix(&args.run)?.to_owned();
         let runtime = args.workers.for_task(task, previous.attempt.is_some());
-        let agent = self.board.activate(
-            &task.id,
-            relative.to_str().context("invalid attempt path")?,
-            &task.depends_on,
-        )?;
+        let (relative, agent) = self.activate(task, &attempt)?;
         let id = task.id.clone();
         let record = Record {
             status: Status::Running,
@@ -247,7 +330,7 @@ impl Run<'_> {
         self.args.run.join("tasks").join(format!("{id}.json"))
     }
 
-    fn record(&mut self, done: Finished, queue: &mut Ready<'_>) -> Result<()> {
+    fn record(&mut self, done: Finished) -> Result<Option<String>> {
         let Finished { id, agent, result } = done;
         let path = self.receipt(&id);
         let record = self.report.tasks.get_mut(&id).context("missing task")?;
@@ -268,37 +351,45 @@ impl Run<'_> {
             record.status.complete(),
             record.committed_digest(),
         )?;
-        if record.status.complete() {
-            queue.complete(&id);
-        }
         eprintln!(
             "{id} {:?} {}",
             record.status,
             record.detail.as_deref().unwrap_or("")
         );
-        Ok(())
+        Ok(record.status.complete().then_some(id))
     }
 
-    fn block_pending(&mut self) -> Result<()> {
-        let incomplete: BTreeSet<_> = self
-            .report
-            .tasks
-            .iter()
-            .filter(|(_, r)| !r.status.complete())
-            .map(|(id, _)| id.clone())
-            .collect();
-        for t in &self.plan.tasks {
-            let path = self.receipt(&t.id);
-            let record = self.report.tasks.get_mut(&t.id).context("missing task")?;
-            if record.status == Status::Pending {
-                record.status = Status::Blocked;
-                let missing = t
-                    .depends_on
-                    .iter()
-                    .filter(|d| incomplete.contains(*d))
-                    .cloned()
-                    .collect::<Vec<_>>();
-                record.detail = Some(format!("waiting for {}", missing.join(", ")));
+    fn refresh_dependencies(&mut self) -> Result<()> {
+        for task in &self.plan.tasks {
+            if !matches!(
+                self.report.tasks[&task.id].status,
+                Status::Pending | Status::Blocked
+            ) {
+                continue;
+            }
+            let missing: Vec<_> = task
+                .depends_on
+                .iter()
+                .filter(|id| !self.report.tasks[*id].status.complete())
+                .map(String::as_str)
+                .collect();
+            let (status, detail) = if missing.is_empty() {
+                (Status::Pending, None)
+            } else {
+                (
+                    Status::Blocked,
+                    Some(format!("waiting for {}", missing.join(", "))),
+                )
+            };
+            let path = self.receipt(&task.id);
+            let record = self
+                .report
+                .tasks
+                .get_mut(&task.id)
+                .context("missing task")?;
+            if record.status != status || record.detail != detail {
+                record.status = status;
+                record.detail = detail;
                 checkpoint(&path, record)?;
             }
         }

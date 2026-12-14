@@ -609,3 +609,137 @@ async fn a_new_reduction_can_keep_checked_lemmas_but_never_their_refuted_sibling
     assert_eq!(result(&work)?["status"], "error");
     Ok(())
 }
+
+#[tokio::test]
+#[ignore = "requires development Docker image, detector and HARNESS_PACKAGES"]
+async fn offline_replay_checks_one_ready_task_without_starting_workers() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let repo = dir.path();
+    setup(repo)?;
+    let work = repo.join("work");
+    let plan = repo.join("plan.json");
+    let mut puzzle: Value = serde_json::from_slice(&fs::read(&plan)?)?;
+    let question = puzzle["tasks"][0].clone();
+    let mut tasks = vec![question.clone()];
+    for (id, parent, claim) in [
+        ("copy", "question", "1 + 1 = (2 : Nat)"),
+        ("wrong", "question", "False"),
+        ("child", "wrong", "False"),
+    ] {
+        let mut task = question.clone();
+        task["id"] = json!(id);
+        task["depends_on"] = json!([parent]);
+        task["imports"] = json!([parent]);
+        let file = format!("{id}.lean");
+        task["contract"] = json!({"file":file,"theorems":[id]});
+        fs::write(
+            repo.join(file),
+            format!("theorem {id} : {claim} := by sorry\n"),
+        )?;
+        tasks.push(task);
+    }
+    puzzle["tasks"] = json!(tasks);
+    fs::write(&plan, serde_json::to_vec(&puzzle)?)?;
+
+    let saved = repo.join("candidate.lean");
+    let check = |id: &str, source: &str, refute: bool| -> Result<Output> {
+        fs::write(&saved, source)?;
+        let mut cmd = std::process::Command::new(env!("CARGO_BIN_EXE_harness"));
+        cmd.args(["swarm", "--repo"])
+            .arg(repo)
+            .arg("--plan")
+            .arg(&plan)
+            .arg("--run")
+            .arg(&work)
+            .args(["--task", id, "--verify-only"])
+            .arg(&saved)
+            .arg("--packages")
+            .arg(env::var_os("HARNESS_PACKAGES").context("set HARNESS_PACKAGES")?)
+            .arg("--image")
+            .arg(env::var("HARNESS_IMAGE").unwrap_or_else(|_| "eureka-lean:dev".into()))
+            .env_remove("DEEPSEEK_API_KEY")
+            .env_remove("OPENAI_API_KEY");
+        if refute {
+            cmd.arg("--refute");
+        }
+        let out = cmd.output()?;
+        eprint!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        Ok(out)
+    };
+    let read =
+        |path: &str| -> Result<Value> { Ok(serde_json::from_slice(&fs::read(work.join(path))?)?) };
+    let copy = "import Proofs.Accepted.«question»\ntheorem copy : 1 + 1 = (2 : Nat) := answer\n";
+    let waiting = check("copy", copy, false)?;
+    assert!(!waiting.status.success());
+    assert!(String::from_utf8(waiting.stderr)?.contains("still needs question"));
+    assert!(!work.join("attempts").exists());
+    assert!(check("question", SOLUTION, false)?.status.success());
+    assert_eq!(
+        read("tasks/question.json")?["evidence"]["sha256"],
+        digest(SOLUTION.as_bytes())
+    );
+    assert!(!check("question", SOLUTION, false)?.status.success());
+    let previous = read("report.json")?;
+    assert_eq!(previous["tasks"]["copy"]["status"], "pending");
+    assert_eq!(previous["tasks"]["child"]["status"], "blocked");
+    assert!(
+        !check("copy", "theorem copy : True := trivial\n", false)?
+            .status
+            .success()
+    );
+    assert_eq!(read("report.json")?, previous);
+    assert!(!work.join("tasks/copy.json").exists());
+    assert!(check("copy", copy, false)?.status.success());
+    let negative = "import Proofs.Challenge\n\ntheorem EurekaRefutation.refutation : ¬ (type_of% @wrong) := fun h => h\n";
+    assert!(check("wrong", negative, true)?.status.success());
+    let report = read("report.json")?;
+    let tasks = &report["tasks"];
+    assert_eq!(tasks["copy"]["status"], "verified");
+    assert_eq!(tasks["wrong"]["status"], "refuted");
+    assert_eq!(tasks["wrong"]["refuting"], true);
+    assert_eq!(tasks["child"]["status"], "blocked");
+    assert!(
+        !check("child", "theorem child : False := by sorry", false)?
+            .status
+            .success()
+    );
+    for record in tasks.as_object().unwrap().values() {
+        assert!(record["model"].is_null());
+    }
+
+    let index = work.join("review");
+    let out = Command::new(env!("CARGO_BIN_EXE_harness"))
+        .args(["swarm", "review", "--repo"])
+        .arg(repo)
+        .arg("--plan")
+        .arg(&plan)
+        .arg("--run")
+        .arg(&work)
+        .arg("--output")
+        .arg(&index)
+        .output()
+        .await?;
+    ensure!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let review = read("review/index.json")?;
+    let totals = &review["totals"];
+    assert_eq!(totals["attempts"], 4);
+    assert_eq!(totals["turns"], 0);
+    assert_eq!(totals["missing_receipts"], 0);
+    assert_eq!(totals["verified_contracts"], 2);
+    assert!(
+        review["tasks"]["copy"]["attempts"]
+            .as_object()
+            .unwrap()
+            .values()
+            .any(|a| a["recovery"] == "rejected")
+    );
+    Ok(())
+}

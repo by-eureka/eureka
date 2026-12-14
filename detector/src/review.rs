@@ -142,7 +142,7 @@ fn histories(run: &Path, report: &Report, totals: &mut Totals) -> Result<Histori
                 history.workers.insert(id.to_owned(), receipt);
             }
         }
-        if history.workers.is_empty() && history.recovery.as_deref() != Some("verified") {
+        if history.workers.is_empty() && history.recovery.is_none() {
             totals.missing_receipts += 1;
         }
         totals.attempts += 1;

@@ -83,6 +83,50 @@ impl Assignment {
         }
     }
 
+    /// Rebuild a trusted project from the contract and accepted imports, even
+    /// when the saved file came from a different worker or a standalone run.
+    pub(super) async fn check_file(
+        &self,
+        args: &super::Swarm,
+        saved: &super::Replay,
+        attempt: &Path,
+        stop: CancellationToken,
+    ) -> Result<(Status, Evidence)> {
+        let workflow = if saved.refute {
+            Workflow::Disprove
+        } else {
+            Workflow::Autoprove
+        };
+        let cli = Cli::isolated(attempt, args.workers.runtime.clone(), workflow)?;
+        self.prepare(&args.repo, &args.run, &cli.template)?;
+        replay(cli, &args.run, attempt, &saved.verify_only, stop).await
+    }
+
+    fn prepare(
+        &self,
+        repo: &Path,
+        root: &Path,
+        template: &Path,
+    ) -> Result<Vec<(String, [usize; 2])>> {
+        let challenge = match &self.task.contract {
+            Some(c) => &c.text,
+            None => match self.profile.library {
+                plan::Library::Core => "-- Draft the assigned declarations here.\n",
+                plan::Library::Mathlib => {
+                    "import Mathlib\n\n-- Draft the assigned declarations here.\n"
+                }
+            },
+        };
+        project::write(
+            template,
+            &self.profile,
+            challenge,
+            &self.task.targets(),
+            &self.task.imports,
+        )?;
+        self.write_context(repo, root, template)
+    }
+
     fn write_context(
         &self,
         repo: &Path,
@@ -179,6 +223,35 @@ impl Seed {
         fs::write(&dest, candidate_bytes(root, source)?)?;
         Ok(dest)
     }
+}
+
+/// Check the file without model access. Only a worker resuming a draft
+/// can choose to repair a rejected candidate.
+async fn replay(
+    mut cli: Cli,
+    root: &Path,
+    attempt: &Path,
+    file: &Path,
+    stop: CancellationToken,
+) -> Result<(Status, Evidence)> {
+    let status = match cli.workflow {
+        Workflow::Autoprove => Status::Verified,
+        Workflow::Disprove => Status::Refuted,
+        _ => bail!("replay requires a proof or refutation"),
+    };
+    cli.verify_only = Some(file.to_owned());
+    cli.seed = None;
+    cli.store = attempt.join("recovery");
+    fs::create_dir(&cli.store)?;
+    let Completion::Verified(path) = run_worker(cli, None, stop).await? else {
+        bail!("unexpected verifier response")
+    };
+    let evidence = Evidence {
+        candidate: path.strip_prefix(root)?.into(),
+        sha256: digest(&fs::read(&path)?),
+        note: format!("{status:?} by comparator replay"),
+    };
+    Ok((status, evidence))
 }
 
 pub(super) struct Job {
@@ -293,39 +366,15 @@ impl Job {
     }
 
     pub(super) async fn execute(self, stop: CancellationToken) -> Result<(Status, Evidence)> {
-        let (workflow, challenge, theorems) = match &self.assignment.task.contract {
-            Some(c) => {
-                let workflow = match &self.assignment.kind {
-                    Kind::Conditional => Workflow::Autoformalize,
-                    Kind::Standard => Workflow::Autoprove,
-                    Kind::Disprove(_) => Workflow::Disprove,
-                };
-                (workflow, c.text.as_str(), c.theorems.clone())
-            }
-            None => (
-                Workflow::Autoformalize,
-                match self.assignment.profile.library {
-                    plan::Library::Core => "-- Draft the assigned declarations here.\n",
-                    plan::Library::Mathlib => {
-                        "import Mathlib\n\n-- Draft the assigned declarations here.\n"
-                    }
-                },
-                self.assignment.task.targets(),
-            ),
+        let workflow = match (&self.assignment.kind, &self.assignment.task.contract) {
+            (Kind::Disprove(_), _) => Workflow::Disprove,
+            (Kind::Standard, Some(_)) => Workflow::Autoprove,
+            _ => Workflow::Autoformalize,
         };
         let prompt = self.instructions(workflow);
         let mut cli = Cli::isolated(&self.attempt, self.runtime, workflow)?;
         let template = &cli.template;
-        project::write(
-            template,
-            &self.assignment.profile,
-            challenge,
-            &theorems,
-            &self.assignment.task.imports,
-        )?;
-        let ranges = self
-            .assignment
-            .write_context(&self.repo, &self.root, template)?;
+        let ranges = self.assignment.prepare(&self.repo, &self.root, template)?;
         cli.prompt = Some(prompt);
         let seed = self
             .seed
@@ -338,34 +387,25 @@ impl Job {
         if workflow == Workflow::Autoprove
             && let Some(seed) = seed
         {
-            let mut retry = cli.clone();
-            retry.verify_only = Some(seed);
-            retry.store = self.attempt.join("recovery");
-            fs::create_dir(&retry.store)?;
-            match run_worker(retry, None, stop.child_token()).await {
-                Ok(Completion::Verified(path)) => {
-                    let sha256 = digest(&fs::read(&path)?);
-                    return Ok((
-                        Status::Verified,
-                        Evidence {
-                            candidate: path.strip_prefix(&self.root)?.into(),
-                            sha256,
-                            note: format!(
-                                "Recovered saved proof of {} by comparator replay",
-                                theorems.join(", ")
-                            ),
-                        },
-                    ));
-                }
+            match replay(
+                cli.clone(),
+                &self.root,
+                &self.attempt,
+                &seed,
+                stop.child_token(),
+            )
+            .await
+            {
+                Ok(result) => return Ok(result),
                 Err(e)
                     if matches!(
                         e.downcast_ref::<worktrees::Error>(),
                         Some(worktrees::Error::Rejected(_))
                     ) => {}
                 Err(e) => return Err(e.context("replay saved proof")),
-                _ => bail!("unexpected verifier response"),
             }
         }
+        let theorems = self.assignment.task.targets();
         let findings = findings::Findings::new(
             self.assignment.task.id,
             self.assignment.revision,

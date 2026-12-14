@@ -77,6 +77,22 @@ With `--decompose`, the next round or restart gives the planner the reviewed que
 
 Each replacement goes in `revision-1/`, `revision-2/` and so on. Inspect `proof/impact.json` there to see which proofs carried over under the usual `swarm revise` rules. If you restart without `--decompose` after a refutation, the controller follows any saved revision and tries the original plan in `fallback/` when no replacement exists. It resumes a started fallback even if you later set `--decompose`.
 
+### Check a saved file in a paused run
+
+If a standalone `autoprove` or `disprove` attempt solved a task, check its Lean file against the plan that actually needs it. For a generated split in the first translation, use the following command. Set `task` to the ID in `decomposition/plan.json`.
+
+~~~bash
+dir=runs/trial/p001/translation-1
+task=lemma
+"$HARNESS" swarm --repo runs/trial/source --plan "$dir/decomposition/plan.json" \
+  --run "$dir/proof" --packages "$PACKAGES" --image "$BEAM_IMAGE" \
+  --task "$task" --verify-only runs/candidate.lean
+~~~
+
+Use the active `revision-N` directory for a replacement split. For a plain repository swarm pass its original `--repo`, `--plan` and `--run`. Add `--refute` for the file from `disprove` on a single-target task.
+
+The coordinator takes the run lock, checks that the task is ready and rebuilds its comparator project from the contract and verified imports. A rejected file leaves the last task receipt and draft in place. Success records one proof or refutation and makes no model calls. A refutation cannot satisfy a dependency. Resume the original command for the remaining work and the release audit.
+
 ### When a worker runs out of turns
 
 A swarm proof or refutation lead can spend its final turn on an edit. The controller checks its frozen file even if the lead ran out of turns before calling `submit`. The receipt records why the conversation ended in `termination` and the verifier's verdict in `status`. A helper's draft stays with its lead.

@@ -55,9 +55,11 @@ pub async fn dispatch(args: &clap::ArgMatches, stop: CancellationToken) -> Resul
         return detector::forward(name, options);
     }
     let _signals = super::listen_for_shutdown(stop.clone())?;
-    let report = schedule(Swarm::from_arg_matches(args)?, None, stop).await?;
+    let swarm = Swarm::from_arg_matches(args)?;
+    let checking_one = swarm.replay.is_some();
+    let report = schedule(swarm, None, stop).await?;
     ensure!(
-        report.tasks.values().all(|r| r.status.complete()),
+        checking_one || report.tasks.values().all(|r| r.status.complete()),
         "swarm has unfinished tasks"
     );
     Ok(())
@@ -79,7 +81,28 @@ pub struct Swarm {
     #[arg(long)]
     conditional: Vec<PathBuf>,
     #[command(flatten)]
+    replay: Option<Replay>,
+    #[command(flatten)]
     workers: Workers,
+}
+
+#[derive(clap::Args, Clone)]
+struct Replay {
+    /// Replay one saved Lean file against --task without calling any model.
+    #[arg(
+        long,
+        required = false,
+        value_name = "FILE",
+        requires = "task",
+        conflicts_with = "conditional"
+    )]
+    verify_only: PathBuf,
+    /// Unfinished task to check. Its prerequisites must have finished.
+    #[arg(long, required = false, requires = "verify_only")]
+    task: String,
+    /// Check the negation of the task's single target instead.
+    #[arg(long, requires = "verify_only")]
+    refute: bool,
 }
 
 impl Swarm {
@@ -94,6 +117,7 @@ impl Swarm {
             plan: plan.to_owned(),
             run: run.to_owned(),
             conditional: Vec::new(),
+            replay: None,
             workers: workers.clone(),
         }
     }
@@ -124,4 +148,39 @@ fn now() -> u64 {
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_secs()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn replay_requires_both_a_task_and_a_saved_file() {
+        let parse = |extra: &[&str]| {
+            Swarm::try_parse_from(
+                [
+                    "swarm",
+                    "--repo",
+                    ".",
+                    "--plan",
+                    "p",
+                    "--run",
+                    "r",
+                    "--packages",
+                    ".",
+                ]
+                .into_iter()
+                .chain(extra.iter().copied()),
+            )
+        };
+        assert!(parse(&[]).unwrap().replay.is_none());
+        assert!(parse(&["--task", "lemma"]).is_err());
+        assert!(parse(&["--verify-only", "candidate.lean"]).is_err());
+        assert!(parse(&["--refute"]).is_err());
+        let check = ["--task", "lemma", "--verify-only", "candidate.lean"];
+        assert!(!parse(&check).unwrap().replay.unwrap().refute);
+        let negation = [&check[..], &["--refute"]].concat();
+        assert!(parse(&negation).unwrap().replay.unwrap().refute);
+        assert!(parse(&[&check[..], &["--conditional", "draft"]].concat()).is_err());
+    }
 }
