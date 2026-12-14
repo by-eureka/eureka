@@ -6,7 +6,7 @@ mod input;
 mod review;
 mod target;
 
-use super::{BatchPlan, Swarm, Workers, detector, now, schedule};
+use super::{BatchPlan, Swarm, Workers, detector, job::Kind, now, schedule};
 use anyhow::{Context, Result, ensure};
 use clap::Parser;
 use decompose::Strategy;
@@ -26,7 +26,7 @@ use std::{
     path::{Path, PathBuf},
     time::Duration,
 };
-use target::{Feedback, Problem, Target};
+use target::{Feedback, Objection, Problem, Refutation, Target};
 use tokio::sync::Semaphore;
 use tokio_util::sync::CancellationToken;
 
@@ -95,6 +95,12 @@ enum Outcome {
         report: PathBuf,
         #[serde(skip_serializing_if = "Option::is_none")]
         refuted_lemma: Option<String>,
+    },
+    Refuted {
+        #[serde(flatten)]
+        review: ReviewFiles,
+        #[serde(flatten)]
+        refutation: Refutation,
     },
     Verified {
         #[serde(flatten)]
@@ -264,14 +270,18 @@ impl Batch {
         stop: CancellationToken,
     ) -> Result<Outcome> {
         let mut feedback = None;
-        let mut revision = 1;
-        for round in 1..=self.attempts {
+        let mut revision = 1usize;
+        let mut remaining = self.attempts;
+        loop {
             ensure!(!stop.is_cancelled(), "translation interrupted");
             let dir = self
                 .run
                 .join(&problem.id)
                 .join(format!("translation-{revision}"));
-            let Some((target, lean)) = problem
+            // Reading an earlier lock spends no translation attempt. Otherwise
+            // every restart with the same budget stops on the same rejected draft.
+            let saved = dir.join("locked/plan.json").try_exists()?;
+            let translated = problem
                 .translate(
                     repo,
                     &dir,
@@ -280,9 +290,12 @@ impl Batch {
                     spare,
                     stop.child_token(),
                 )
-                .await?
-            else {
-                if round == self.attempts {
+                .await?;
+            if !saved || translated.is_none() {
+                remaining -= 1;
+            }
+            let Some((target, lean)) = translated else {
+                if remaining == 0 {
                     return Ok(Outcome::Untranslated {
                         report: dir.join("draft/report.json"),
                     });
@@ -292,24 +305,27 @@ impl Batch {
             let outcome = self
                 .solve_locked(repo, &dir, &target, spare, stop.child_token())
                 .await?;
-            if let Outcome::Reviewed {
-                verdict: Verdict::Gap,
-                ref review,
-            } = outcome
-                && round < self.attempts
-            {
-                let review: Decision = serde_json::from_slice(&fs::read(&review.decision)?)?;
-                feedback = Some(Feedback {
-                    lean,
-                    notes: target.notes,
-                    rationale: review.rationale,
-                });
-                revision += 1;
-                continue;
+            if remaining == 0 {
+                return Ok(outcome);
             }
-            return Ok(outcome);
+            let objection = match outcome {
+                Outcome::Reviewed {
+                    verdict: Verdict::Gap,
+                    review,
+                } => {
+                    let decision: Decision = serde_json::from_slice(&fs::read(review.decision)?)?;
+                    Objection::Gap(decision.rationale)
+                }
+                Outcome::Refuted { refutation, .. } => Objection::Refuted(refutation),
+                _ => return Ok(outcome),
+            };
+            feedback = Some(Feedback {
+                lean,
+                notes: target.notes,
+                objection,
+            });
+            revision += 1;
         }
-        anyhow::bail!("a translation needs at least one attempt")
     }
 
     async fn solve_locked(
@@ -339,6 +355,14 @@ impl Batch {
             decision: review_dir.join("decision.json"),
             translator_findings: target.notes.as_ref().map(|n| n.path.clone()),
         };
+        if self.plan.is_none()
+            && let Some(refutation) = target.saved_refutation(repo, dir)?
+        {
+            return Ok(Outcome::Refuted {
+                review: files,
+                refutation,
+            });
+        }
         if review.verdict != Verdict::Faithful || self.review_only {
             return Ok(Outcome::Reviewed {
                 verdict: review.verdict,
@@ -358,13 +382,24 @@ impl Batch {
                 Strategy::Direct(text) => (target, Some(text.as_str()), None),
                 Strategy::Split { target, lemmas, .. } => (target, None, Some(lemmas)),
             };
+            // A checked split already has a proof of the root under its premises.
+            // Challenge those premises. On a direct attempt only a translator's
+            // conjecture can be replaced, never an operator's contract.
+            let conjectures = match proposed {
+                Some(ids) => ids.iter().map(String::as_str).collect(),
+                None if self.plan.is_none() => [target.id.as_str()].into(),
+                None => Default::default(),
+            };
             let batch = BatchPlan {
                 plan_sha256: &selected.hash,
                 spare,
                 root: &target.id,
                 draft,
-                proposed,
-                notes: target.notes.as_ref(),
+                conjectures,
+                root_kind: match &target.notes {
+                    Some(notes) => Kind::WithAdvice(notes.flags.clone()),
+                    None => Kind::Standard,
+                },
             };
             let mut args = Swarm::new(repo, &selected.plan, &run, &self.workers);
             if let Strategy::Split { conditional, .. } = &strategy {
@@ -373,6 +408,16 @@ impl Batch {
             let proof = schedule(args, Some(&batch), stop.child_token()).await?;
             let record = &proof.tasks[&target.id];
             let refuted = proof.refuted();
+            if record.status == Status::Refuted {
+                ensure!(
+                    batch.conjectures.contains(target.id.as_str()),
+                    "unexpected root refutation"
+                );
+                return Ok(Outcome::Refuted {
+                    review: files,
+                    refutation: target.refutation(repo, dir, &run)?,
+                });
+            }
             if let Some(lemma) = refuted {
                 ensure!(
                     proposed.is_some_and(|ids| ids.contains(lemma)),

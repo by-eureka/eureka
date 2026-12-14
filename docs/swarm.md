@@ -43,11 +43,12 @@ jq -r 'to_entries[] | [.key, .value.status, (.value.project // .value.detail // 
 | --- | --- |
 | `untranslated` | The draft report and the last saved Lean file |
 | `reviewed` | The verdict and findings in the decision. No proof is certified |
+| `refuted` | The checked negation of the translator's proposed answer. The question is still open in this run |
 | `unproved` | The proof report, failed attempts and blocked dependencies |
 | `verified` | The decision, independent audit, complete Lake project and root candidate digest |
 | `error` | The recorded error and the diagnostic output of the command |
 
-Full mode exits unsuccessfully if any question is unfinished. Keep the whole run private. A retry rebuilds `results.json` as each question finishes. It reuses matching decisions and checked work, then replays the final audit. Previous exports stay in their release directories. `--attempts` limits rounds per phase per invocation. `--seconds` sets the budget from the first start in this directory, including time between invocations. Cancellation stops dispatch and lets active work drain. Use a new run if you change the source, statement or plan.
+Full mode exits unsuccessfully if any question is unfinished. Keep the whole run private. A retry rebuilds `results.json` as each question finishes. It reuses matching decisions and checked work, then replays the final audit. Previous exports stay in their release directories. `--attempts` limits rounds per phase per invocation. Reading a locked translation costs no attempt, so a restart after a gap can generate a new proposal. `--seconds` sets the budget from the first start in this directory, including time between invocations. Cancellation stops dispatch and lets active work drain. Use a new run if you change the source, statement or plan.
 
 ### Ask for a proof plan
 
@@ -69,6 +70,12 @@ Look in the translation directory, or the run directory for a supplied plan.
 
 A restart reuses the selected plan. To replace it by hand, supply the revised plan in a fresh run. The same `--jobs` budget covers readers and proof leads across all questions. Planning costs an additional model session and checking the reduction takes two builds.
 
+### When a proposed answer is false
+
+For a direct proof from raw LaTeX, a failed prover can flag a counterexample to the translator's conjecture. The next proof attempt uses `disprove`. If the comparator accepts the full negation, `refuted.json` pins the proof run and digest. A translator's own concern alone cannot trigger this switch.
+
+The next translation attempt receives the old draft and a separate `counterexample.txt`. It must still answer the original question. For instance, refuting one formula for a sequence leaves the task of finding the right formula. The replacement gets a fresh lock and independent review. Restarting follows the checked refutation even in review-only mode. An operator-supplied answer stays fixed.
+
 ### When a proposed lemma is false
 
 Lean can check a reduction even if one of its premises is false. In the weighted tree example a planner tried to prove that **every** vertex of weight at least its degree was irreducible. The question needs **one** irreducible vertex. On a single edge with weights 1 and 2 the second vertex splits as `(-e₁) + (e₁ + e₂)`. The summands are nonzero and orthogonal.
@@ -77,7 +84,7 @@ If the prover records a concrete concern with `flag_finding` and fails, the next
 
 * A `refuted` receipt records the negative proof. Its dependents stay blocked. Inspect `proof/tasks/<id>.json` and the referenced candidate under `proof/`.
 * If the last round refutes a lemma, the question stays `unproved` and `results.json` names the `refuted_lemma`. The evidence stays in that run.
-* An inconclusive refutation leaves the plan in place. A subsequent prover resumes from the last positive draft. This retry rule applies only to planner-generated lemmas. The original question and operator-supplied contracts stay fixed.
+* An inconclusive refutation leaves the plan in place. A subsequent prover resumes from the last positive draft. In a split only the planner's lemmas are eligible for this retry. The reviewed question and operator-supplied contracts stay fixed.
 
 With `--decompose`, the next round or restart gives the planner the reviewed question again, the previous lemma files and statuses, and the checked proof of each negation. The planner may choose another reduction, try a direct proof, or leave the question to an ordinary prover. It can name verified lemmas in `reuse`. The controller restores their exact declarations and prerequisites and checks the new reduction against the original review.
 

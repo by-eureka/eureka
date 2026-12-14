@@ -33,8 +33,9 @@ pub(super) struct BatchPlan<'a> {
     pub(super) spare: &'a Semaphore,
     pub(super) root: &'a str,
     pub(super) draft: Option<&'a str>,
-    pub(super) notes: Option<&'a findings::Notes>,
-    pub(super) proposed: Option<&'a BTreeSet<String>>,
+    pub(super) root_kind: Kind,
+    /// Only a model's conjecture can switch a retry to the disprove workflow.
+    pub(super) conjectures: BTreeSet<&'a str>,
 }
 
 pub(super) async fn schedule(
@@ -332,17 +333,15 @@ impl Run<'_> {
         let Some(batch) = self.batch else {
             return Ok(Kind::Standard);
         };
-        if task.id == batch.root
-            && let Some(notes) = batch.notes
-        {
-            return Ok(Kind::WithAdvice(notes.flags.clone()));
-        }
-        if batch.proposed.is_some_and(|ids| ids.contains(&task.id))
+        if batch.conjectures.contains(task.id.as_str())
             && !previous.refuting
             && let Some(notes) =
                 findings::previous(&self.args.run, previous, task, &self.plan.revision)?
         {
             return Ok(Kind::Disprove(notes.flags));
+        }
+        if task.id == batch.root {
+            return Ok(batch.root_kind.clone());
         }
         Ok(Kind::Standard)
     }

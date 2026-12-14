@@ -887,3 +887,133 @@ async fn offline_replay_checks_one_ready_task_without_starting_workers() -> Resu
     );
     Ok(())
 }
+
+#[tokio::test]
+#[ignore = "requires development Docker image, detector and HARNESS_PACKAGES"]
+async fn a_counterexample_to_an_answer_goes_back_to_translation() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let source = dir.path().join("q.tex");
+    fs::write(&source, "Is zero equal to one in the natural numbers?")?;
+    let work = dir.path().join("work");
+    let run = |url: &str| -> Result<Command> {
+        let mut cmd = batch(&work, url)?;
+        cmd.args(["--library", "core", "--input"])
+            .arg(&source)
+            .args(["--jobs", "1"]);
+        Ok(cmd)
+    };
+    let wrong = "theorem Swarm.proposal : (0 : Nat) = 1 := by sorry\n";
+    let right = "theorem Swarm.proposal : (0 : Nat) ≠ 1 := by sorry\n";
+    let reviewed = |statement: &str, account: &str| {
+        let read = |s: &str| Reply::Items(vec![call("finish_report", "read", json!({"note":s}))]);
+        [
+            Reply::Items(vec![
+                call(
+                    "write_file",
+                    "draft",
+                    json!({"path":"Proofs/Solution.lean","content":statement}),
+                ),
+                call(
+                    "finish_report",
+                    "done",
+                    json!({"note":"Translation ready."}),
+                ),
+            ]),
+            read(account),
+            read("Is zero equal to one?"),
+            Reply::Items(vec![call(
+                "finish_report",
+                "check",
+                json!({
+                    "findings":[{"lines":[1,1],"declaration":"Swarm.proposal","verdict":"faithful",
+                        "evidence":"A proof would decide this equality."}]
+                }),
+            )]),
+        ]
+    };
+    let mut replies = Vec::from(reviewed(wrong, "Zero equals one."));
+    replies.push(Reply::Items(vec![
+        call(
+            "flag_finding",
+            "flag",
+            json!({
+                "path":"q.tex","line":1,"claim":"The proposed answer is false.",
+                "evidence":"Zero differs from every successor.","assumptions":"Natural numbers."
+            }),
+        ),
+        call("submit", "unfinished", json!({})),
+    ]));
+    let negation = "import Proofs.Challenge\n\n-- Private refutation memo\ntheorem EurekaRefutation.refutation : ¬ (type_of% @Swarm.proposal) := by decide\n";
+    replies.push(Reply::Items(vec![
+        call(
+            "write_file",
+            "negate",
+            json!({"path":"Proofs/EurekaRefutationSolution.lean","content":negation}),
+        ),
+        call("submit", "negative", json!({})),
+    ]));
+    replies.extend(reviewed(right, "Zero differs from one."));
+    replies.push(proof(&right.replace("sorry", "decide")));
+    let model = Model::new(replies, false).await;
+    let out = run(&model.client.config.base_url)?.output().await?;
+    ensure!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let calls = model.finish().await;
+    assert_eq!(calls.len(), 11);
+    for (i, request) in calls.iter().enumerate() {
+        let text = request["input"].to_string();
+        assert_eq!(text.contains("counterexample.txt"), i == 6);
+        assert!(!text.contains("Private refutation memo"));
+    }
+    let read =
+        |file: &str| -> Result<Value> { Ok(serde_json::from_slice(&fs::read(work.join(file))?)?) };
+    let old = work.join("p001/translation-1");
+    let new = work.join("p001/translation-2");
+    let first = read("p001/translation-1/proof/tasks/p001.json")?;
+    assert_eq!(first["status"], "refuted");
+    assert_eq!(
+        read("p001/translation-1/refuted.json")?,
+        json!({"run":"proof", "sha256": digest(negation.as_bytes())})
+    );
+    let second = read("p001/translation-2/draft/tasks/p001.json")?;
+    let attempt = new.join("draft").join(second["attempt"].as_str().unwrap());
+    assert_eq!(
+        fs::read_to_string(attempt.join("template/counterexample.txt"))?,
+        negation
+    );
+    assert_eq!(fs::read_to_string(old.join("locked/p001.lean"))?, wrong);
+    assert_eq!(fs::read_to_string(new.join("locked/p001.lean"))?, right);
+    let result = read("results.json")?["q.tex"].clone();
+    assert_eq!(result["status"], "verified");
+    assert_eq!(
+        result["sha256"],
+        digest(right.replace("sorry", "decide").as_bytes())
+    );
+    assert_eq!(
+        Path::new(result["decision"].as_str().unwrap()),
+        new.join("review/decision.json")
+    );
+    let offline = "http://127.0.0.1:1";
+    assert!(
+        run(offline)?
+            .args(["--review-only", "--attempts", "1"])
+            .status()
+            .await?
+            .success()
+    );
+    assert_eq!(
+        read("results.json")?["q.tex"]["decision"],
+        result["decision"]
+    );
+    fs::write(
+        old.join("proof")
+            .join(first["evidence"]["candidate"].as_str().unwrap()),
+        right,
+    )?;
+    assert!(!run(offline)?.status().await?.success());
+    assert_eq!(read("results.json")?["q.tex"]["status"], "error");
+    Ok(())
+}
