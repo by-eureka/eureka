@@ -73,7 +73,14 @@ If the prover records a concrete concern with `flag_finding` and fails, the next
 * If the last round refutes a lemma, the question stays `unproved` and `results.json` names the `refuted_lemma`. The next round or restart uses `fallback/` to try the original reviewed plan without the proposed lemmas.
 * An inconclusive refutation leaves the plan in place. A subsequent prover resumes from the last positive draft. This retry rule applies only to planner-generated lemmas. The original question and operator-supplied contracts stay fixed.
 
-For a swarm proof or refutation, a lead can spend its final model turn on an edit. The controller checks the frozen file even if the lead ran out of turns before calling `submit`. The receipt keeps `termination: turn_limit` and the independent verifier's verdict. This does not publish a helper's draft or count a report as a proof.
+### When a worker runs out of turns
+
+A swarm proof or refutation lead can spend its final turn on an edit. The controller checks its frozen file even if the lead ran out of turns before calling `submit`. The receipt records why the conversation ended in `termination` and the verifier's verdict in `status`. A helper's draft stays with its lead.
+
+* `turn_limit` means the worker used its `--max-turns` budget.
+* `empty_turn_limit` means the model repeatedly reached a response limit without returning a message or tool call. A message or tool call resets the count. Swarm Lean workers stop after four consecutive such replies by default. Use `--max-empty-turns 0` to disable the limit. Standalone attempts default to zero. The readers and proof planner have their own turn budgets.
+
+Inspect the last saved file and the worker's `trace.jsonl` before retrying. A long stretch without a Lean query can be a reason to split the lemma.
 
 ### Inspect a library lookup
 

@@ -25,6 +25,7 @@ impl Attempt {
             cache_dir: None,
             capture_requests: true,
             dont_give_up: false,
+            max_empty_turns: 0,
             remind_at_limit: false,
         };
         Self { dir, ctx, config }
@@ -61,8 +62,8 @@ async fn tool_calls_preserve_order_errors_usage_and_the_first_terminal_action() 
             &[Arc::new(ReadFile), Arc::new(WriteFile), Arc::new(Submit)],
         )
         .await;
-    assert_eq!(outcome.termination, "submitted");
-    assert!(outcome.submitted && outcome.error.is_none());
+    assert_eq!(outcome.termination, Termination::Submitted);
+    assert!(outcome.error.is_none());
     assert_eq!(
         (
             outcome.turns,
@@ -370,7 +371,7 @@ async fn a_clipped_turn_requests_a_small_probe_without_executing_a_partial_call(
     let result = attempt
         .run(&model, &[Arc::new(LeanCheck), Arc::new(Submit)])
         .await;
-    assert!(result.submitted);
+    assert_eq!(result.termination, Termination::Submitted);
     let requests = model.finish().await;
     let input = requests[1]["input"].to_string();
     assert!(input.contains("lean_check"));
@@ -392,7 +393,7 @@ async fn a_text_only_proof_update_prompts_a_saved_lean_step() {
     let outcome = attempt
         .run(&model, &[Arc::new(LeanCheck), Arc::new(Submit)])
         .await;
-    assert!(outcome.submitted);
+    assert_eq!(outcome.termination, Termination::Submitted);
     let requests = model.finish().await;
     assert!(
         requests[1]["input"]
@@ -426,7 +427,7 @@ async fn consecutive_empty_turns_keep_one_continuation_and_all_visible_work() {
     let outcome = attempt
         .run(&model, &[Arc::new(LeanCheck), Arc::new(Submit)])
         .await;
-    assert!(outcome.submitted);
+    assert_eq!(outcome.termination, Termination::Submitted);
     assert_eq!(outcome.usage.output_tokens, 28);
     let requests = model.finish().await;
     let input = requests[3]["input"].as_array().unwrap();
@@ -437,6 +438,48 @@ async fn consecutive_empty_turns_keep_one_continuation_and_all_visible_work() {
             .iter()
             .any(|i| i["content"][0]["text"] == "a partial lemma")
     );
+}
+
+#[tokio::test]
+async fn only_consecutive_clipped_replies_without_visible_work_exhaust_the_empty_turn_limit() {
+    let mut attempt = Attempt::new().await;
+    attempt.config.max_turns = 20;
+    attempt.config.max_empty_turns = 2;
+    let clipped = |extra: Option<Value>| {
+        let mut items = vec![json!({"type":"reasoning"})];
+        items.extend(extra);
+        Reply::Terminal(
+            "response.incomplete",
+            items,
+            json!({"incomplete_details":{"reason":"max_output_tokens"}}),
+        )
+    };
+    let model = Model::new(
+        vec![
+            clipped(None),
+            clipped(Some(message("a partial lemma"))),
+            clipped(None),
+            clipped(Some(call(
+                "write_file",
+                "one",
+                json!({"path":"Main.lean","content":PROOF}),
+            ))),
+            clipped(None),
+            clipped(None),
+        ],
+        false,
+    )
+    .await;
+    let out = attempt.run(&model, &[Arc::new(WriteFile)]).await;
+    assert_eq!(out.termination, Termination::EmptyTurnLimit);
+    assert_eq!(out.turns, 6);
+    assert_eq!(out.usage.output_tokens, 42);
+    assert_eq!(out.last_message.as_deref(), Some("a partial lemma"));
+    assert_eq!(
+        fs::read_to_string(attempt.ctx.root.join("Main.lean")).unwrap(),
+        PROOF
+    );
+    model.finish().await;
 }
 
 #[tokio::test]
@@ -464,8 +507,7 @@ async fn incomplete_plain_text_and_report_continuations_do_not_submit_a_proof() 
     let out = attempt
         .run(&model, &[Arc::new(FinishReport(Workflow::Review))])
         .await;
-    assert_eq!(out.termination, "reported");
-    assert!(!out.submitted);
+    assert_eq!(out.termination, Termination::Reported);
     assert_eq!(out.last_message.as_deref(), Some("finding"));
     let requests = model.finish().await;
     assert!(
@@ -521,7 +563,7 @@ async fn helper_handoff_turn_exhaustion_and_pre_cancelled_attempts_have_distinct
     )
     .await;
     let out = attempt.run(&model, &[Arc::new(Finish)]).await;
-    assert!(out.submitted && out.turns == 2);
+    assert_eq!((out.termination, out.turns), (Termination::Submitted, 2));
     assert!(
         matches!(attempt.ctx.ending.lock().unwrap().take(),Some(Ending::Handoff(s)) if s == "lemma ready")
     );
@@ -539,14 +581,17 @@ async fn helper_handoff_turn_exhaustion_and_pre_cancelled_attempts_have_distinct
 
     attempt.config.max_turns = 1;
     let model = Model::new(vec![Reply::Items(vec![message("no tool yet")])], false).await;
-    assert_eq!(attempt.run(&model, &[]).await.termination, "turn_limit");
+    assert_eq!(
+        attempt.run(&model, &[]).await.termination,
+        Termination::TurnLimit
+    );
     model.finish().await;
     attempt.ctx.stop.cancel();
     let model = Model::new(vec![], false).await;
     let cancelled = attempt.run(&model, &[]).await;
     assert_eq!(
-        (cancelled.turns, cancelled.termination.as_str()),
-        (0, "cancelled")
+        (cancelled.turns, cancelled.termination),
+        (0, Termination::Cancelled)
     );
     assert!(model.finish().await.is_empty());
 }
@@ -612,7 +657,7 @@ async fn an_invalid_scored_response_is_captured_but_a_later_attempt_can_recover_
     )
     .await;
     let failed = attempt.run(&model, &[]).await;
-    assert_eq!(failed.termination, "error");
+    assert_eq!(failed.termination, Termination::Error);
     assert!(failed.error.unwrap().contains("logprobs requested"));
     assert_eq!(
         attempt.capture("response-0001.json")["items"][0]["content"][0]["text"],
@@ -637,7 +682,8 @@ async fn an_invalid_scored_response_is_captured_but_a_later_attempt_can_recover_
     .unwrap();
     let corrected = attempt.run(&model, &[]).await;
     assert_eq!(
-        corrected.termination, "no_tool_calls",
+        corrected.termination,
+        Termination::NoToolCalls,
         "{:?}",
         corrected.error
     );
@@ -663,6 +709,7 @@ fn cache_replacement_preserves_an_open_reader_and_distinguishes_endpoints() {
         cache_dir: Some(dir.path().into()),
         capture_requests: false,
         dont_give_up: false,
+        max_empty_turns: 0,
         remind_at_limit: false,
     };
     let body = json!({"model":"same-name","input":[Item::user(TASK)]});
@@ -714,7 +761,7 @@ async fn cache_storage_failures_allow_the_attempt_to_finish_without_partial_entr
             .unwrap();
         }
         let out = attempt.run(&model, &[]).await;
-        assert_eq!(out.termination, "no_tool_calls");
+        assert_eq!(out.termination, Termination::NoToolCalls);
         assert_eq!(out.last_message.as_deref(), Some("complete"));
         assert!(out.error.is_none());
         assert_eq!(model.finish().await.len(), 1);
@@ -734,7 +781,7 @@ async fn an_unwritable_stream_reports_its_path_before_sending_the_request() {
     fs::create_dir(attempt.ctx.artifacts.join("stream-0001.jsonl")).unwrap();
     let model = Model::new(vec![], false).await;
     let out = attempt.run(&model, &[]).await;
-    assert_eq!(out.termination, "error");
+    assert_eq!(out.termination, Termination::Error);
     assert!(out.error.unwrap().contains("stream-0001.jsonl"));
     assert_eq!(out.usage.input_tokens, 0);
     assert!(model.finish().await.is_empty());
@@ -779,7 +826,7 @@ async fn a_tool_watchdog_on_the_final_turn_records_cancellation() {
     let out = attempt.run(&model, &[stalled]).await;
     tokio::time::resume();
     assert!(attempt.ctx.stop.is_cancelled());
-    assert_eq!(out.termination, "cancelled");
+    assert_eq!(out.termination, Termination::Cancelled);
     let events = attempt.events();
     let tool = events.iter().find(|e| e["event"] == "tool").unwrap();
     assert_eq!(tool["error"], true);
@@ -807,8 +854,8 @@ async fn stopping_an_active_turn_cancels_the_provider_the_summary_or_the_running
             started.await.unwrap();
             attempt.ctx.stop.cancel();
         });
-        assert_eq!(out.termination, "cancelled");
-        assert!(!out.submitted && out.error.is_none());
+        assert_eq!(out.termination, Termination::Cancelled);
+        assert!(out.error.is_none());
         assert_eq!(out.usage.input_tokens, 0);
         model.finish().await;
     }
@@ -824,7 +871,7 @@ async fn stopping_an_active_turn_cancels_the_provider_the_summary_or_the_running
         stalled.0.notified().await;
         attempt.ctx.stop.cancel();
     });
-    assert_eq!((out.turns, out.termination.as_str()), (1, "cancelled"));
+    assert_eq!((out.turns, out.termination), (1, Termination::Cancelled));
     assert_eq!(out.usage.input_tokens, 11);
     assert!(!attempt.events().iter().any(|e| e["event"] == "tool"));
     model.finish().await;
@@ -855,8 +902,8 @@ async fn an_oversized_history_retries_with_unicode_excerpts_and_saves_the_single
     let out = attempt.run(&model, &[Arc::new(Submit)]).await;
     assert_eq!(out.error, None);
     assert_eq!(
-        (out.turns, out.usage.input_tokens, out.submitted),
-        (2, 33, true)
+        (out.turns, out.usage.input_tokens, out.termination),
+        (2, 33, Termination::Submitted)
     );
     let requests = model.finish().await;
     let second = &requests[3]["input"].as_array().unwrap();
@@ -893,7 +940,7 @@ async fn repeated_context_errors_stop_with_the_original_diagnostics_and_no_extra
         replies.push(Reply::ContextLimit);
         let model = Model::new(replies, false).await;
         let out = attempt.run(&model, &[]).await;
-        assert_eq!(out.termination, "error");
+        assert_eq!(out.termination, Termination::Error);
         let error = out.error.unwrap();
         if summary_completed {
             assert!(error.contains("compacted conversation still exceeds"));
@@ -928,7 +975,7 @@ async fn provider_failure_and_unscored_summary_preserve_only_completed_usage() {
         (out.usage.input_tokens, out.last_message.as_deref()),
         (11, Some("analysis"))
     );
-    assert_eq!(out.termination, "error");
+    assert_eq!(out.termination, Termination::Error);
     assert!(out.error.unwrap().contains("fixture provider failed"));
     model.finish().await;
     let model = Model::new(
@@ -941,8 +988,8 @@ async fn provider_failure_and_unscored_summary_preserve_only_completed_usage() {
     .await;
     let out = attempt.run(&model, &[]).await;
     assert_eq!(
-        (out.usage.output_tokens, out.termination.as_str()),
-        (7, "error")
+        (out.usage.output_tokens, out.termination),
+        (7, Termination::Error)
     );
     assert!(out.error.unwrap().contains("logprobs requested"));
     assert!(
@@ -993,11 +1040,11 @@ async fn an_unwritable_response_capture_keeps_usage_and_prevents_tool_execution(
     .await;
     let out = attempt.run(&model, &[Arc::new(Submit)]).await;
     assert_eq!(
-        (out.termination.as_str(), out.usage.input_tokens),
-        ("error", 11)
+        (out.termination, out.usage.input_tokens),
+        (Termination::Error, 11)
     );
     assert!(out.error.unwrap().contains("response-0001.json"));
-    assert!(!out.submitted && attempt.ctx.ending.lock().unwrap().is_none());
+    assert!(attempt.ctx.ending.lock().unwrap().is_none());
     assert!(!attempt.ctx.artifacts.join("response-0001.tmp").exists());
     model.finish().await;
 }

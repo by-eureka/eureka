@@ -8,7 +8,7 @@
 //! has stopped, and saved before the verifier runs. Helpers never publish; the
 //! lead gets their proof sources back. Attempts save their files under
 //! `<pool>/attempts/<id>/`, which no sandbox can see.
-use crate::agent::{self, AgentConfig, Outcome};
+use crate::agent::{self, AgentConfig, Outcome, Termination};
 use crate::beam::{Beam, ExtraServer, ToolSpec};
 use crate::proof_files::{self, MAX_FILE, Sources};
 use crate::responses::{Client, Usage};
@@ -82,11 +82,10 @@ pub struct AttemptResult {
     pub workflow: Workflow,
     pub id: String,
     pub label: String,
-    pub submitted: bool,
     pub turns: usize,
     pub usage: Usage,
     pub verdict: Verdict,
-    pub termination: String,
+    pub termination: Termination,
     pub note: Option<String>,
     pub last_message: Option<String>,
     pub target_text: Option<String>,
@@ -139,7 +138,7 @@ impl AttemptResult {
             Verdict::CleanupFailed { error, .. } => ("cleanup_failed", error.as_str()),
         };
         let mut report = json!({"id": self.id, "label": self.label, "workflow": self.workflow.name(), "status": status, "detail": detail,
-            "submitted": self.submitted, "turns": self.turns, "usage": self.usage,
+            "submitted": self.termination == Termination::Submitted, "turns": self.turns, "usage": self.usage,
             "termination": self.termination, "note": self.note, "last_message": self.last_message,
             "candidate": self.candidate});
         if let Verdict::CleanupFailed { root, error } = &self.verdict {
@@ -454,7 +453,7 @@ impl Harness {
                 Err(error) => (
                     Outcome {
                         error: Some(format!("startup: {error:#}")),
-                        termination: "startup_error".into(),
+                        termination: Termination::StartupError,
                         ..Default::default()
                     },
                     error.is::<crate::sandbox::StartupCleanupFailed>(),
@@ -468,7 +467,6 @@ impl Harness {
                 id: id.clone(),
                 workflow: self.workflow,
                 label,
-                submitted: outcome.submitted,
                 turns: outcome.turns,
                 usage: outcome.usage,
                 verdict: Verdict::NotSubmitted,
@@ -546,12 +544,15 @@ impl Harness {
                 }
             };
             let at_limit = role == Role::Lead
-                && result.termination == "turn_limit"
+                && matches!(
+                    result.termination,
+                    Termination::TurnLimit | Termination::EmptyTurnLimit
+                )
                 && outcome.error.is_none()
                 && !stop.is_cancelled();
             // A lead can use its last turn for the final edit. Check the
             // frozen file directly without spending another model turn.
-            let trigger = if result.submitted && role == Role::Lead {
+            let trigger = if result.termination == Termination::Submitted && role == Role::Lead {
                 Some("submit")
             } else if at_limit
                 && self.swarm.is_some()
@@ -587,7 +588,7 @@ impl Harness {
                 // Something broke (model, cleanup, capture). That says nothing
                 // about the proof, so it's Failed rather than Rejected.
                 (Some(error), _) => Verdict::Failed(error),
-                (None, Some(_)) if result.termination == "reported" => Verdict::Reported,
+                (None, Some(_)) if result.termination == Termination::Reported => Verdict::Reported,
                 (None, Some(frozen)) if trigger.is_some() => {
                     self.trace.event(
                         &id,
@@ -600,7 +601,7 @@ impl Harness {
                         Err(error) => Verdict::Failed(format!("verify: {error}")),
                     }
                 }
-                (None, _) if result.submitted => Verdict::Finished,
+                (None, _) if result.termination == Termination::Submitted => Verdict::Finished,
                 _ => Verdict::NotSubmitted,
             };
             result.record_end(&self.trace)?;

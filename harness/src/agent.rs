@@ -24,6 +24,8 @@ use tokio_util::sync::CancellationToken;
 pub struct AgentConfig {
     /// HTTP retries within a turn don't count against this.
     pub max_turns: usize,
+    /// Consecutive clipped replies without a message or tool call. Zero disables this limit.
+    pub max_empty_turns: usize,
     pub cache_dir: Option<PathBuf>,
     pub capture_requests: bool,
     /// A text-only reply is a continuation, not permission to abandon the task.
@@ -31,15 +33,29 @@ pub struct AgentConfig {
     pub remind_at_limit: bool,
 }
 
+/// Why a conversation ended. Verification is a separate decision about the saved files.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Termination {
+    /// The lead called `submit` or a helper called `finish`.
+    Submitted,
+    Reported,
+    #[default]
+    TurnLimit,
+    EmptyTurnLimit,
+    NoToolCalls,
+    Cancelled,
+    StartupError,
+    Error,
+}
+
 #[derive(Debug, Default)]
 pub struct Outcome {
-    /// The model called `submit` (lead) or `finish` (helper). Nothing is verified yet.
-    pub submitted: bool,
     pub turns: usize,
     pub usage: Usage,
     pub last_message: Option<String>,
     pub error: Option<String>,
-    pub termination: String,
+    pub termination: Termination,
 }
 
 /// On error, the Outcome still has the usage and last message from the turns
@@ -110,6 +126,7 @@ pub async fn report(
     let trace = Trace::open(&artifacts.join("trace.jsonl"))?;
     let config = AgentConfig {
         max_turns,
+        max_empty_turns: 0,
         capture_requests: false,
         cache_dir: None,
         dont_give_up: true,
@@ -146,9 +163,14 @@ pub async fn report(
         "last_message":outcome.last_message
     });
     json_artifact(&artifacts.join("result.json"), &receipt)?;
+    let result = note.with_context(|| {
+        outcome
+            .error
+            .unwrap_or_else(|| format!("no report, termination {}", receipt["termination"]))
+    });
     trace.event(session.id, "attempt_end", receipt);
     trace.check()?;
-    note.context(outcome.error.unwrap_or(outcome.termination))
+    result
 }
 
 async fn attempt(
@@ -159,19 +181,19 @@ async fn attempt(
     ctx: &Session<'_>,
 ) -> Outcome {
     let mut outcome = Outcome::default();
-    let result = run_loop(client, config, instructions, prompt, ctx, &mut outcome).await;
-    if let Err(error) = result {
-        outcome.error = Some(format!("{error:#}"));
-        outcome.termination = "error".into();
-        ctx.trace.event(
-            ctx.id,
-            "agent_error",
-            json!({"turn": outcome.turns, "error": outcome.error, "usage": outcome.usage}),
-        );
-    }
-    if outcome.termination.is_empty() {
-        outcome.termination = "turn_limit".into();
-    }
+    outcome.termination =
+        match run_loop(client, config, instructions, prompt, ctx, &mut outcome).await {
+            Ok(reason) => reason,
+            Err(error) => {
+                outcome.error = Some(format!("{error:#}"));
+                ctx.trace.event(
+                    ctx.id,
+                    "agent_error",
+                    json!({"turn": outcome.turns, "error": outcome.error, "usage": outcome.usage}),
+                );
+                Termination::Error
+            }
+        };
     outcome
 }
 
@@ -182,7 +204,7 @@ async fn run_loop(
     prompt: &str,
     ctx: &Session<'_>,
     outcome: &mut Outcome,
-) -> Result<()> {
+) -> Result<Termination> {
     let specs: Vec<Value> = match ctx.tools {
         Tools::Workspace { tools, .. } => tools.iter().map(|t| definition(&t.spec())).collect(),
         Tools::Report(form) => vec![definition(&ToolSpec {
@@ -199,16 +221,15 @@ async fn run_loop(
     let mut compactions = 0;
     let mut compacted_since_response = false;
     let mut deadline_announced = false;
-    let mut awaiting_action = false;
+    let mut empty_turns = 0;
     let mut inbox = match ctx.tools {
         Tools::Workspace { ctx, .. } => ctx.peer.as_ref().map(crate::mail::Inbox::new),
         Tools::Report(_) => None,
     };
 
-    'turns: while outcome.turns < config.max_turns {
+    while outcome.turns < config.max_turns {
         if ctx.stop.is_cancelled() {
-            outcome.termination = "cancelled".into();
-            break;
+            return Ok(Termination::Cancelled);
         }
         ctx.trace.check()?;
         if let Some(inbox) = &mut inbox
@@ -255,7 +276,7 @@ async fn run_loop(
                 let c = tokio::select! {
                     biased;
                     // Check cancellation first so a stopped attempt doesn't take another turn.
-                    _ = ctx.stop.cancelled() => { outcome.termination = "cancelled".into(); break; }
+                    _ = ctx.stop.cancelled() => { return Ok(Termination::Cancelled); }
                     result = client.complete(&body, ctx.trace, ctx.id, capture.as_ref()) => result,
                 };
                 let c = match c {
@@ -271,12 +292,12 @@ async fn run_loop(
                         compactions += 1;
                         items = tokio::select! {
                             biased;
-                            _ = ctx.stop.cancelled() => { outcome.termination = "cancelled".into(); break; }
+                            _ = ctx.stop.cancelled() => { return Ok(Termination::Cancelled); }
                             result = crate::compaction::compact(client, &body, workspace,
                                 compactions, config.capture_requests, &mut outcome.usage) => result?,
                         };
                         compacted_since_response = true;
-                        awaiting_action = false;
+                        empty_turns = 0;
                         // A rejected request did no proof work. Unique request
                         // numbers retain it without spending the agent's turn budget.
                         outcome.turns -= 1;
@@ -346,10 +367,17 @@ async fn run_loop(
                 .items
                 .iter()
                 .all(|i| matches!(i, Item::Reasoning { .. }));
-        if !silent || !awaiting_action {
+        if !silent || empty_turns == 0 {
             items.extend(completion.items);
         }
-        awaiting_action = silent;
+        if silent {
+            empty_turns += 1;
+            if empty_turns == config.max_empty_turns {
+                return Ok(Termination::EmptyTurnLimit);
+            }
+        } else {
+            empty_turns = 0;
+        }
         if calls.is_empty() {
             if let Some(reason) = incomplete {
                 // Repeating an open-ended request can burn the entire budget
@@ -380,8 +408,7 @@ async fn run_loop(
                 continue;
             }
             // A reply with no tool calls ends the attempt without a submission.
-            outcome.termination = "no_tool_calls".into();
-            break;
+            return Ok(Termination::NoToolCalls);
         }
 
         // Model call order is observable. Concurrency is explicit in lean_check
@@ -389,27 +416,22 @@ async fn run_loop(
         for (call_id, name, arguments) in &calls {
             let output = tokio::select! {
                 biased;
-                _ = ctx.stop.cancelled() => { outcome.termination = "cancelled".into(); break 'turns; }
+                _ = ctx.stop.cancelled() => { return Ok(Termination::Cancelled); }
                 output = invoke(call_id, name, arguments, outcome.turns, ctx) => output,
             };
             items.push(Item::output(call_id, output));
             if let Some(ending) = ctx.ending.lock().unwrap().as_ref() {
-                outcome.submitted = !matches!(ending, Ending::Report(_));
-                outcome.termination = if outcome.submitted {
-                    "submitted"
-                } else {
-                    "reported"
-                }
-                .into();
-                break 'turns;
+                return Ok(match ending {
+                    Ending::Report(_) => Termination::Reported,
+                    Ending::Submit(_) | Ending::Handoff(_) => Termination::Submitted,
+                });
             }
             if ctx.stop.is_cancelled() {
-                outcome.termination = "cancelled".into();
-                break 'turns;
+                return Ok(Termination::Cancelled);
             }
         }
     }
-    Ok(())
+    Ok(Termination::TurnLimit)
 }
 
 /// Run one tool call. Errors are returned as `ERROR: ...` text for the model to

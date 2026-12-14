@@ -130,6 +130,10 @@ struct WorkerOptions {
     effort: String,
     #[arg(long, default_value_t = 60)]
     max_turns: usize,
+    /// End a Lean attempt after this many consecutive clipped replies with no message
+    /// or tool call. Defaults to 4 in the swarm and 0 (disabled) otherwise.
+    #[arg(long)]
+    max_empty_turns: Option<usize>,
     /// Output token cap per model turn (reasoning included).
     #[arg(long, default_value_t = 32_768)]
     max_output_tokens: u32,
@@ -374,6 +378,11 @@ async fn run_worker(
         ),
         agent: AgentConfig {
             max_turns: cli.runtime.max_turns,
+            max_empty_turns: cli.runtime.max_empty_turns.unwrap_or(if swarm.is_some() {
+                4
+            } else {
+                0
+            }),
             cache_dir: cli.cache_dir,
             capture_requests: cli.capture_requests,
             dont_give_up: cli.dont_give_up,

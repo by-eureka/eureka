@@ -104,6 +104,7 @@ impl Run {
             trace: Arc::new(Trace::open(&dir.path().join("events.jsonl")).unwrap()),
             agent: AgentConfig {
                 remind_at_limit: false,
+                max_empty_turns: 0,
                 max_turns: 6,
                 cache_dir: None,
                 capture_requests: false,
@@ -502,19 +503,26 @@ async fn golf_verification_at_the_limit_counts_all_files_and_keeps_the_submissio
 }
 
 #[tokio::test]
-async fn a_swarm_proof_spending_its_final_turn_on_an_edit_gets_checked() {
+async fn only_swarm_proof_leads_get_checked_when_their_turn_budget_runs_out() {
     use crate::coordination::{Board, Peer};
-    for (workflow, role, expected) in [
-        (Workflow::Disprove, Role::Lead, "verified"),
-        (Workflow::Autoprove, Role::Lead, "verified"),
-        (Workflow::Autoprove, Role::Subagent, "not_submitted"),
-        (Workflow::Autoformalize, Role::Lead, "not_submitted"),
+    use Role::{Lead, Subagent};
+    use Workflow::{Autoformalize, Autoprove, Disprove};
+    for (workflow, role, end, expected) in [
+        (Disprove, Lead, "turn_limit", "verified"),
+        (Autoprove, Lead, "turn_limit", "verified"),
+        (Autoprove, Lead, "empty_turn_limit", "verified"),
+        (Autoprove, Subagent, "turn_limit", "not_submitted"),
+        (Autoformalize, Lead, "turn_limit", "not_submitted"),
     ] {
-        let mut run = Run::new(
-            workflow,
-            vec![Reply::Items(vec![write("Main.lean", SHORT)])],
-        )
-        .await;
+        let mut replies = vec![Reply::Items(vec![write("Main.lean", SHORT)])];
+        if end == "empty_turn_limit" {
+            replies.push(Reply::Terminal(
+                "response.incomplete",
+                vec![],
+                json!({"incomplete_details":{"reason":"max_output_tokens"}}),
+            ));
+        }
+        let mut run = Run::new(workflow, replies).await;
         let board = Board::open(
             run.dir.path(),
             "fixture",
@@ -527,7 +535,8 @@ async fn a_swarm_proof_spending_its_final_turn_on_an_edit_gets_checked() {
         )
         .unwrap();
         let h = Arc::get_mut(&mut run.h).unwrap();
-        h.agent.max_turns = 1;
+        h.agent.max_turns = if end == "empty_turn_limit" { 5 } else { 1 };
+        h.agent.max_empty_turns = 1;
         h.swarm = Some(SwarmTask {
             agent: board.activate("question", "test", &[]).unwrap(),
             tools: vec![],
@@ -536,7 +545,7 @@ async fn a_swarm_proof_spending_its_final_turn_on_an_edit_gets_checked() {
         });
         let result = run.attempt("last", role, None).await;
         let saved = run.saved(&result.id);
-        assert_eq!(saved["termination"], "turn_limit");
+        assert_eq!(saved["termination"], end);
         assert_eq!(saved["submitted"], false);
         assert_eq!(saved["status"], expected);
         assert_eq!(
