@@ -27,8 +27,8 @@ impl Research {
         if let Some(library) = &self.library {
             tools.push(definition(&library.spec()));
         }
-        if let Some(lean) = &self.experiments {
-            tools.push(definition(&lean.spec()));
+        if let Some(spec) = self.experiments.as_ref().and_then(|lean| lean.spec()) {
+            tools.push(definition(&spec));
         }
     }
 

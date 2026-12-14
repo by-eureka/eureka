@@ -231,20 +231,14 @@ async fn run_loop(
     ctx: &Session<'_>,
     outcome: &mut Outcome,
 ) -> Result<Termination> {
-    let specs: Vec<Value> = match ctx.tools {
+    let mut specs: Vec<Value> = match ctx.tools {
         Tools::Workspace { tools, .. } => tools.iter().map(|t| definition(&t.spec())).collect(),
-        Tools::Report(form, research) => {
-            let mut tools = vec![definition(&ToolSpec {
-                name: "finish_report".into(),
-                description: form.description().into(),
-                input_schema: form.schema(),
-                read_only: false,
-            })];
-            if let Some(research) = research {
-                research.offer(&mut tools);
-            }
-            tools
-        }
+        Tools::Report(form, _) => vec![definition(&ToolSpec {
+            name: "finish_report".into(),
+            description: form.description().into(),
+            input_schema: form.schema(),
+            read_only: false,
+        })],
     };
     let mut web = match ctx.tools {
         Tools::Report(_, Some(resources)) => resources.web_search.as_ref().map(|s| s.session()),
@@ -294,17 +288,20 @@ async fn run_loop(
         }
         outcome.turns += 1;
         requests += 1;
-        // A final lookup would have no following turn to use its result.
-        // finish_report is the first tool in every report session.
-        let final_report = remaining == 1 && matches!(ctx.tools, Tools::Report(_, Some(_)));
-        let offered = if final_report {
-            items.push(Item::user("Last turn. Use finish_report now with the argument or gap you found. An empty report is fine."));
-            &specs[..1]
-        } else {
-            &specs[..]
-        };
-        let mut body = client.body(instructions, &items, offered, Some(ctx.id));
-        if !final_report && let Some(web) = &web {
+        // Keep finish_report and offer only research calls with budget
+        // remaining and a subsequent turn to use their result.
+        if let Tools::Report(_, Some(research)) = ctx.tools {
+            specs.truncate(1);
+            if remaining == 1 {
+                items.push(Item::user("Last turn. Use finish_report now with the argument or gap you found. An empty report is fine."));
+            } else {
+                research.offer(&mut specs);
+            }
+        }
+        let mut body = client.body(instructions, &items, &specs, Some(ctx.id));
+        if remaining > 1
+            && let Some(web) = &web
+        {
             web.configure(&mut body);
         }
         let started = Instant::now();

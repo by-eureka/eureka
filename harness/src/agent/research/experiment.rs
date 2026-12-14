@@ -54,34 +54,39 @@ impl Experiments {
         }
     }
 
-    pub(super) fn spec(&self) -> ToolSpec {
-        ToolSpec {
+    pub(super) fn spec(&self) -> Option<ToolSpec> {
+        if self.remaining.load(Ordering::Relaxed) == 0 {
+            return None;
+        }
+        Some(ToolSpec {
             name: "lean_experiment".into(),
-            description: format!(
+            description:
                 "Run a self-contained Lean file in a fresh project with the question's library. \
                  Include imports. Try #eval on small cases, #check for exact hypotheses, or \
                  example for a reduction. No other project files are loaded. Output is untrusted \
-                 and cannot certify a proof. Up to {} calls this session, 60 seconds each.",
-                self.remaining.load(Ordering::Relaxed)
-            ),
+                 and cannot certify a proof. Each call has 60 seconds. The result gives the \
+                 remaining allowance."
+                    .into(),
             input_schema: json!({"type":"object","required":["code"],"additionalProperties":false,
                 "properties":{"code":{"type":"string","minLength":1}}}),
             read_only: true,
-        }
+        })
     }
 
     pub async fn run(&self, args: Value, stop: &CancellationToken) -> Result<String> {
         let Input { code } = serde_json::from_value(args)?;
         ensure!(!code.trim().is_empty(), "supply a Lean file");
         #[allow(deprecated)] // Keep the Rust 1.91 minimum.
-        self.remaining
+        let before = self
+            .remaining
             .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_sub(1))
             .map_err(|_| anyhow::anyhow!("no Lean experiments left in this session"))?;
         // Setup and cleanup diagnostics belong to the operator, not the model.
-        self.compile(&code, stop).await.map_err(|e| {
+        let log = self.compile(&code, stop).await.map_err(|e| {
             eprintln!("Lean experiment failed: {e:#}");
             anyhow::anyhow!("Lean experiment unavailable")
-        })
+        })?;
+        Ok(format!("Lean experiments remaining: {}\n{log}", before - 1))
     }
 
     async fn compile(&self, code: &str, stop: &CancellationToken) -> Result<String> {

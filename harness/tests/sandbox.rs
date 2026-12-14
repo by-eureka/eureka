@@ -123,6 +123,7 @@ async fn mathematical_experiments_share_only_the_call_budget() -> anyhow::Result
 "#,
     )
     .await?;
+    assert!(first.starts_with("Lean experiments remaining: 1\n"));
     assert!(
         first.contains("56088") && first.ends_with("--- exit status: 0 ---"),
         "{first}"
@@ -135,6 +136,7 @@ async fn mathematical_experiments_share_only_the_call_budget() -> anyhow::Result
 "#,
     )
     .await?;
+    assert!(second.starts_with("Lean experiments remaining: 0\n"));
     assert!(second.lines().any(|line| line == "false"), "{second}");
     assert!(
         second.contains("Nat.add_comm") && second.ends_with("--- exit status: 1 ---"),
