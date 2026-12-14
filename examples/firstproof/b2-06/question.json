@@ -1,0 +1,25 @@
+{
+  "revision": "947b82ef1c4943bb138f2e44666d9e73de074299",
+  "tasks": [
+    {
+      "id": "tree",
+      "goal": "Prove the complete locked theorem. Use Lean to check intermediate results. Keep the statement and its definitions fixed.",
+      "sources": [
+        {
+          "path": "b2-06.tex"
+        }
+      ],
+      "contract": {
+        "file": "Challenge.lean",
+        "theorems": [
+          "Swarm.proposal"
+        ]
+      },
+      "depends_on": []
+    }
+  ],
+  "profile": {
+    "context": "Prove the supplied declarations in Lean. Check intermediate steps with Beam. Coordinate with peers when useful.",
+    "library": "mathlib"
+  }
+}

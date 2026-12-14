@@ -10,7 +10,9 @@ When the question refers to a named object without defining it, you can pass `--
 
 The translator and root prover can read the note in `observations.txt`. The planner, comparison reviewer and article writer also get it. Both independent readers work without it. Repeat the same `--references` option on resume. A change to a matched note needs a fresh run and review. Plans using `--repo` can cite files in the pinned revision through the task's `observations` field.
 
-If the task has reference material, one more session compares it with the independent mathematical reading of the Lean theorem. Inspect `review/definitions.json` for possible discrepancies. It can be empty. The reviewer checks these suggestions against the original expressions and question before deciding. A reference can be wrong and the reader can miss a distinction. In one interpolation problem a reversed inequality changed the rank of the first coordinate of `(0, 2)` from one to zero. A proof of the resulting theorem would still use the wrong nodes.
+When the task has references or the extracted Lean declarations include a local constructor, another reader checks the definitions. It gets the independent reading of the theorem and any references. With a local constructor it also sees how the question uses the term. For example, does a proposed hyperfield require every nonzero element to be invertible? The reader can return an empty list. Inspect `review/definitions.json` for objections. The reviewer checks these against the original expressions and question before deciding.
+
+A reference can be wrong and the reader can miss a distinction. In one interpolation problem a reversed inequality changed the rank of the first coordinate of `(0, 2)` from one to zero. A proof of the resulting theorem would still use the wrong nodes.
 
 New translations use Mathlib by default. For a question that needs only Lean Core and Std, pass `--library core` with `--input`. You can then point `--packages` at an empty directory. A supplied plan chooses its own library.
 
@@ -51,6 +53,7 @@ jq -r 'to_entries[] | [.key, .value.status, (.value.project // .value.detail // 
 | `reviewed` | The verdict and findings in the decision. No proof is certified |
 | `refuted` | The checked negation of the translator's proposed answer. The question is still open in this run |
 | `unproved` | The proof report, failed attempts and blocked dependencies |
+| `proof_limit` | The per-question allowance in `proof-budget.json` |
 | `verified` | The decision, independent audit, complete Lake project and root candidate digest |
 | `error` | The recorded error and the diagnostic output of the command |
 
@@ -76,6 +79,24 @@ The compiler runs offline with a read-only cache, a temporary filesystem and res
 
 `results.json` keeps the proof's `verified` status even if `writeup.status` is `abstained`. Inspect the detail there and the private `writeup/` directory for the drafts, compiler logs and referee reports. The edition includes a one-page abstention for every unfinished question, including those never started when the batch runs out of time. Any abstention gives the command a nonzero exit status. To allow more revisions increase `--attempts` and use a new output directory. This budget counts earlier article drafts. Leave time for the last audit and compilation to finish.
 
+### Choose a mathematical strategist
+
+To have a separate session work out the argument, add `--math-planner FILE` to the proof command. The [First Proof comparison](../examples/firstproof/strategy.md) includes a tested Flash configuration and two questions. Without this option the workers can still plan in Lean with `--decompose`.
+
+The strategist gets the question, locked files and any previous proof evidence. It can suggest an approach, return an empty outline to leave a viable plan in place, or supply a proof when `--decompose` is enabled. A prose answer can only advise. A proposed split goes through the same [Lean check](#ask-for-a-proof-plan) as a worker proposal. When a premise is refuted the planner sees the old argument and the counterexample. The workers stop receiving that outline as advice.
+
+Look in `mathematics/` under the translation or its revision. Read `packet.json` and `settings.json` to see the inputs, `trace.jsonl` for research calls and `jq '.note | fromjson' result.json` for the report. Check any `strategy_findings` in the question's result. The strategist can quote a conflict between the question and the Lean file. This keeps the concern separate from both the original decision and proof acceptance.
+
+Set `provider`, `model`, `effort`, `max_turns` and `max_output_tokens` in the JSON file. The output limit applies per turn. All other fields are optional.
+
+* `"provider": "worker"` uses the worker endpoint, credentials and proof allowance. The strategist can still use a different model. `--proof-model` selects the Lean planner and proof workers independently.
+* `"provider": "openai"` uses the OpenAI Responses endpoint and `OPENAI_API_KEY` with its own limits. Worker headers and endpoints stay with the workers. Supply an exact model ID available to your account. Source material, proof drafts and research results in this session go to that provider. Leave keys out of the file.
+* `max_sessions` defaults to one per reviewed question. Each revision can use at most one session. The controller reserves it before making a request. A crash or an exhausted turn limit still consumes that slot. Resuming reuses any saved advice. Set `questions` to a list of source paths such as `["b2-06.tex"]` to restrict consultations.
+* `library_index` names a trusted `swarm index` database relative to the settings file. The strategist can search names and signature excerpts. These may omit assumptions from the enclosing section. Set `lean_experiments` to the number of disposable Lean files it may check per session. Each runs offline in a new workspace with the question's library and a 60 second command limit. Only the compiler output returns. No files become proof inputs.
+* For OpenAI only, `"web_search": {"allowed_domains": ["leanprover-community.github.io"], "max_calls": 2}` permits hosted search with a per-session cap. Use bare domains. Omitting the list permits unrestricted domains. Omit the entire field to keep hosted search off. Check `web_search` and `citations` events in the trace. Hosted calls can incur additional charges.
+
+Use `--proof-tokens N` to share a worker output allowance across proof planning, provers, helpers, counterexample searches, repairs and compaction for one question. This includes strategy with the worker provider. Translation, review, article writing and a separately configured OpenAI strategist have their own costs. The ledger records both reported tokens and charges. A request reserves its maximum before dispatch and returns the unused part once usage arrives. An interrupted stream can leave the whole reservation charged. Omit the flag to keep a previous limit on resume, or pass a larger total to continue. Usage carries over.
+
 ### Ask for a proof plan
 
 Use this for the first proof attempt or on a [stalled proof](#when-a-worker-runs-out-of-turns). The number limits how many new lemmas the planner may propose in one split. Reusing a checked lemma takes no new slot.
@@ -93,7 +114,7 @@ For a split, the detector first elaborates the locked statement with the new imp
 Look in the translation directory, or the run directory for a supplied plan.
 
 * `planner-*/` holds the proposals, model usage and any Lean errors. Compare `candidate.lean` with `repaired.lean` when the worker made an edit. `attempt/` contains the repair session.
-* `decomposition/plan.json` and `decomposition/conditional/conditional.json` appear for a checked split. The conditional receipt lists the open premises. It is never a proof receipt.
+* `decomposition/plan.json` and `decomposition/conditional/conditional.json` appear for a checked split. The conditional receipt lists the open premises. `replay_imports` identifies complete proofs to replay once their own dependencies close. The conditional check alone certifies no answer.
 * `proof/tasks/` tracks the actual proofs. Each lemma has a private workspace. The parent proof goes back through the comparator with the verified imports. A separate release audit checks the entire result.
 
 A restart reuses the selected plan. To replace it by hand, supply the revised plan in a fresh run. The same `--jobs` budget covers readers and proof leads across all questions. Planning costs an additional model session and checking the reduction takes two builds.
@@ -149,11 +170,13 @@ A swarm proof or refutation lead can spend its final turn on an edit. The contro
 
 Inspect the last saved file and the worker's `trace.jsonl` before retrying. A long stretch without a Lean query can be a reason to split the lemma.
 
-With `--decompose`, a later round can try a different split when every failed prover ran out of turns and returned the unchanged contract. This covers the direct question and lemmas added by the planner. The planner gets the stalled IDs in `previous_split.exhausted` and can reuse verified siblings. Exhaustion says nothing about whether a lemma is true.
+With `--decompose`, a prover working on the root or a planner's lemma can return an edited draft with `finish_report` and describe the step it cannot solve. This records `needs_plan`. The planner gets the note and draft under `previous_split.unverified_handoffs`. Other workers cannot import a draft. If the planner declines to intervene, the prover can continue from that file.
+
+A later round can try a different split when each failed prover made such a handoff or ran out of turns with the unchanged contract. The planner gets the stalled IDs in `previous_split.exhausted` and can reuse verified siblings. Exhaustion says nothing about whether a lemma is true.
 
 Add `--challenge-stalled` to spend the first retry on a counterexample search for a planner's lemma when its prover ran out of turns with the original file. This uses one ordinary proof round, including on restart. It leaves the question and operator-supplied tasks alone. The worker can report an inconclusive search. In that case the next attempt returns to the positive proof. Only a checked negation retires the split as refuted.
 
-An edited seed or candidate, a pending counterexample, an unsuccessful `disprove` attempt or an unfinished worker keeps the current plan. So does a failed operator-supplied prerequisite. If Lean rejects every proposed replacement, the workers retry the stalled plan with its verified siblings intact. To give them another round without asking for a new split, resume without `--decompose`. The command follows revisions already saved on disk.
+An edited seed or candidate without a handoff, a pending counterexample, an unsuccessful `disprove` attempt or an unfinished worker keeps the current plan. So does a failed operator-supplied prerequisite. If Lean rejects every proposed replacement, the workers retry the stalled plan with its verified siblings intact. To give them another round without asking for a new split, resume without `--decompose`. The command follows revisions already saved on disk.
 
 ### Inspect a library lookup
 

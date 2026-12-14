@@ -37,6 +37,8 @@ To regenerate from a local cache, use `runs/copy --offline runs/public` as the a
 
 ## Prove a decomposition
 
+To test what Flash can discover starting from the same theorem, [compare proof strategies](strategy.md). Each `question.json` keeps the reviewed statement and omits the intermediate results and hints.
+
 The plans provide the root translation, intermediate statements and mathematical hints. They record how we split the work after examining the translations and failed attempts. Workers get the statements, hints and relevant checked imports. They do not get `Solution.lean`. These are assisted runs. The standalone files combine, edit and simplify proofs from several runs, including `refactor` and `golf` attempts. New proofs will have different digests.
 
 With `DEEPSEEK_API_KEY` exported, run the following for the tree. For the tensor use `id=b1-09` and `root=tensor`. The plan is pinned to a Git snapshot of just that question, so pass the file itself.

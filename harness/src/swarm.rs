@@ -136,12 +136,16 @@ struct Workers {
     /// Total extra workers per obligation attempt, shared by nested delegations.
     #[arg(long,default_value_t=0,value_parser=clap::value_parser!(u8).range(0..=32))]
     helper_budget: u8,
+    /// Model for Lean contracts and decomposition. Defaults to --model.
     #[arg(long)]
     proof_model: Option<String>,
+    /// Model for workers without a contract, including translation.
     #[arg(long)]
     draft_model: Option<String>,
+    /// Override the lead's model when retrying an obligation.
     #[arg(long)]
     retry_model: Option<String>,
+    /// Model for delegated attempts. Defaults to the lead's model.
     #[arg(long)]
     helper_model: Option<String>,
     #[command(flatten)]
