@@ -107,6 +107,25 @@ class Rules(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "problem id '../x' is not a safe file name"):
                 fp.load_problems(temp / 'bad.json')
 
+    def test_each_run_gets_one_key_named_for_its_provider(self):
+        both = {'DEEPSEEK_API_KEY': 'deepseek', 'OPENAI_API_KEY': 'openai', 'PATH': '/bin'}
+        keys = lambda env: {name: value for name, value in fp.model_env(env).items() if name.endswith('_API_KEY')}
+        for base, env, expected in [
+            ('https://api.openai.com/v1', both, {'OPENAI_API_KEY': 'openai'}),
+            ('https://api.openai.com/v1', {'DEEPSEEK_API_KEY': 'deepseek'}, {}),
+            ('https://api.deepseek.com', both, {'DEEPSEEK_API_KEY': 'deepseek'}),
+            (None, {'OPENAI_API_KEY': 'gateway'}, {'DEEPSEEK_API_KEY': 'gateway'}),
+            ('http://127.0.0.1:30000/v1', {}, {}),
+        ]:
+            with self.subTest(base=base, env=env):
+                self.assertEqual(keys({**env, **({'BASE_URL': base} if base else {})}), expected)
+        with TemporaryDirectory() as temp:
+            key = Path(temp) / 'key'
+            key.write_text('rotated\n')
+            self.assertEqual(keys({**both, 'API_KEY_FILE': str(key), 'BASE_URL': 'https://api.openai.com/v1'}),
+                             {'OPENAI_API_KEY': 'rotated'})
+        self.assertEqual(fp.model_env(both)['PATH'], '/bin')
+
     def test_reasoning_and_provider_usage_are_read_from_saved_responses(self):
         with TemporaryDirectory() as temp:
             response = Path(temp) / 'response.json'
@@ -404,6 +423,27 @@ class Pipeline(unittest.TestCase):
                          ['latex: no solution', 'referees: no solution', 'stuck: no solution'])
         self.assertEqual(len(self.answer('latex')[1]['rounds']), 1)
 
+    def test_without_a_round_limit_revisions_go_on_until_a_proof_or_a_failing_run(self):
+        flawed = '% claim: proved\n% referees: accept reject\nA flawed proof.\n'
+        fixed = '% claim: proved\n% referees: accept accept\nA fixed proof.\n'
+        (self.problems / 'late.tex').write_text(
+            problem({'research': [lead(flawed)], 'revisions': [[lead(flawed)], [lead(flawed)], [lead(fixed)]]}))
+        # The fixture fails once its revisions run out, as a broken harness would.
+        (self.problems / 'failing.tex').write_text(problem({'research': [lead(flawed)], 'revisions': []}))
+        # With little time left, a round gets all of it rather than half.
+        for min_round in (fp.MIN_ROUND, 2000):
+            for path in self.out.glob('*.tex'):
+                path.unlink()
+            with self.subTest(min_round=min_round), patch.object(fp, 'MIN_ROUND', min_round):
+                printed = self.main('--leads', '1', '--rounds', '0')
+                self.assertEqual(sorted(printed.splitlines()), ['failing: no solution', 'late: proved'])
+                text, record = self.answer('late')
+                self.assertIn('A fixed proof.', text)
+                self.assertEqual([r['revised'] for r in record['rounds']], [False, True, True, True])
+                _, record = self.answer('failing')
+                self.assertEqual([r['research_exit'] for r in record['rounds']], [0, 1])
+                self.assertRegex(self.errors, r'failing: research exited with 1')
+
     def test_a_referee_panel_gives_each_model_one_referee_and_needs_every_model_to_accept(self):
         split = '% claim: proved\n% panel: m-a=accept m-b=reject m-c=accept\nA flawed proof.\n'
         agreed = '% claim: proved\n% panel: m-a=accept m-b=accept m-c=accept\nA proof.\n'
@@ -459,7 +499,7 @@ class Pipeline(unittest.TestCase):
         (self.problems / 'p.tex').write_text(problem({'research': []}))
         bad = self.dir / 'bad.json'
         bad.write_text('{"problems": [{"id": "p"}]}')
-        for extra, env, source in [(['--referees', '0'], None, None), (['--rounds', '0'], None, None),
+        for extra, env, source in [(['--referees', '0'], None, None), (['--rounds', '-1'], None, None),
                                    ([], {'PATH': os.environ['PATH']}, None), ([], None, bad)]:
             with self.subTest(extra=extra, source=source), self.assertRaises(SystemExit):
                 self.main(*extra, env=env, source=source)

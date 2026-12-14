@@ -25,12 +25,14 @@ harness runs are stopped, and the script writes its summary and exits.
 
 Model settings come from the environment, as for scripts/run.sh: BASE_URL, MODEL,
 DEEPSEEK_API_KEY or OPENAI_API_KEY (or API_KEY_FILE, read again for every harness
-run), LOGPROBS, MAX_TURNS and
-MAX_OUTPUT_TOKENS. The runtime comes from PACKAGES and IMAGE.
+run), LOGPROBS, MAX_TURNS and MAX_OUTPUT_TOKENS. Each harness run gets one key,
+named for BASE_URL: OPENAI_API_KEY for api.openai.com, DEEPSEEK_API_KEY otherwise.
+The runtime comes from PACKAGES and IMAGE.
 """
 import argparse
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
+import itertools
 import json
 import os
 from pathlib import Path
@@ -41,6 +43,7 @@ import subprocess
 import sys
 import threading
 import time
+import urllib.parse
 
 ROOT = Path(__file__).resolve().parents[1]
 TEMPLATE = ROOT / 'examples/simple'
@@ -307,10 +310,23 @@ def response_details(response):
 
 
 def model_env(env):
-    """Read API_KEY_FILE for every harness run, so a long batch can use rotating short-term keys."""
+    """Give the harness one API key, under the name the swarm harness reads for BASE_URL:
+    OPENAI_API_KEY for api.openai.com and DEEPSEEK_API_KEY for every other provider.
+    API_KEY_FILE comes first and is read for every harness run, so a long batch can use
+    rotating short-term keys. Otherwise either variable is accepted."""
     env = dict(env)
+    openai = urllib.parse.urlsplit(env.get('BASE_URL') or '').hostname == 'api.openai.com'
     if env.get('API_KEY_FILE'):
-        env['DEEPSEEK_API_KEY'] = Path(env['API_KEY_FILE']).read_text().strip()
+        key = Path(env['API_KEY_FILE']).read_text().strip()
+    elif openai:
+        key = env.get('OPENAI_API_KEY')
+    else:
+        key = env.get('DEEPSEEK_API_KEY') or env.get('OPENAI_API_KEY')
+    # A key for one provider never reaches another.
+    env.pop('DEEPSEEK_API_KEY', None)
+    env.pop('OPENAI_API_KEY', None)
+    if key:
+        env['OPENAI_API_KEY' if openai else 'DEEPSEEK_API_KEY'] = key
     return env
 
 
@@ -406,12 +422,16 @@ class Pipeline:
         record = {'problem': name, 'rounds': []}
         checked, record['problem_latex'] = checkable(statement, work / 'latex-problem')
         revise = None
-        for number in range(1, self.args.rounds + 1):
+        # With --rounds 0, rounds go on until the problem's time runs out.
+        for number in range(1, self.args.rounds + 1) if self.args.rounds else itertools.count(1):
             start = time.monotonic()
             if number > 1 and until - start < MIN_ROUND:
                 break
-            # Each round gets an equal share of what is left.
-            finish = start + (until - start) / (self.args.rounds - number + 1)
+            # Each round gets an equal share of what is left. Without a round limit,
+            # a round gets half, or all of it when that leaves too little for another.
+            left = (self.args.rounds - number + 1 if self.args.rounds
+                    else 2 if until - start >= 2 * MIN_ROUND else 1)
+            finish = start + (until - start) / left
             directory = work / f'round-{number}'
             self.status[name] = f'round {number}: research'
             template = directory / 'template'
@@ -425,6 +445,9 @@ class Pipeline:
             if code not in (0, 124) and not candidates:
                 print(f'{name}: research exited with {code}, see {directory / "research/run.log"}',
                       file=sys.stderr, flush=True)
+                # Without a round limit, a failing harness would only fail again until the deadline.
+                if not self.args.rounds:
+                    break
             self.status[name] = f'round {number}: referees'
             proofs = [candidate for candidate in candidates if candidate['claim'] == 'proved']
             for i, candidate in enumerate(proofs):
@@ -540,7 +563,8 @@ def main():
     parser.add_argument('--referee-models', type=lambda text: [model for model in text.split(',') if model],
                         default=[], help='comma-separated models, one referee each, instead of '
                         '--referees referees with MODEL')
-    parser.add_argument('--rounds', type=int, default=3, help='research rounds per problem, revisions included')
+    parser.add_argument('--rounds', type=int, default=3, help='research rounds per problem, revisions included; '
+                        '0 keeps revising until the time for the problem runs out')
     parser.add_argument('--parallel', type=int, default=2, help='problems worked on at once')
     parser.add_argument('--budget-hours', type=float, default=24)
     parser.add_argument('--harness', type=Path, default=HARNESS)
@@ -558,12 +582,13 @@ def main():
         parser.error(f'cannot read problems from {args.problems}: {error}')
     if not problems:
         parser.error(f'no problems in {args.problems}')
-    if min(args.leads, args.referees, args.parallel, args.rounds) < 1:
-        parser.error('--leads, --referees, --rounds and --parallel must be positive')
+    if min(args.leads, args.referees, args.parallel) < 1 or args.rounds < 0:
+        parser.error('--leads, --referees and --parallel must be positive, and --rounds not negative')
     if args.referee_models and '--model' in args.harness_args:
         parser.error('--referee-models picks the referee models, so do not pass --model after --')
     env = dict(os.environ)
-    if not (model_env(env).get('DEEPSEEK_API_KEY') or env.get('OPENAI_API_KEY') or '--no-bearer-auth' in args.harness_args):
+    keys = model_env(env).keys() & {'DEEPSEEK_API_KEY', 'OPENAI_API_KEY'}
+    if not (keys or '--no-bearer-auth' in args.harness_args):
         parser.error('set DEEPSEEK_API_KEY, OPENAI_API_KEY or API_KEY_FILE, or pass -- --no-bearer-auth')
     args.output = args.output.resolve()
     args.logs = args.work and args.output / 'logs'

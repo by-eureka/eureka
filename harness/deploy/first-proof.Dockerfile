@@ -10,8 +10,9 @@
 #   docker run --rm -v "$PWD/input.json:/data/input/input.json:ro" \
 #     -v "$PWD/output:/data/output" --env-file secrets.env submitter-run
 #
-# secrets.env holds the API key (OPENAI_API_KEY or DEEPSEEK_API_KEY) and may
-# override the model settings below. The pipeline runs as root and every
+# secrets.env holds the API key (DEEPSEEK_API_KEY or OPENAI_API_KEY) and may
+# override the model settings below, for example BASE_URL and MODEL for another
+# OpenAI-compatible gateway. The pipeline runs as root and every
 # research or referee attempt runs as the unprivileged user 1001, which cannot
 # read the controller's environment.
 FROM ubuntu:24.04 AS lean
@@ -96,9 +97,9 @@ RUN /root/.cargo/bin/cargo build --locked --release --manifest-path /src/harness
 FROM ubuntu:24.04
 # pdflatex checks that answers compile and fit the page limit. Problem preambles load many
 # packages: with these collections all ten Batch 3 problems compile. tini forwards the stop
-# signal to the driver and reaps orphaned processes.
+# signal to the driver and reaps orphaned processes. pdftotext lets attempts read papers.
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    ca-certificates git python3 curl libc6-dev libgmp10 libuv1t64 ripgrep procps tini \
+    ca-certificates git python3 curl libc6-dev libgmp10 libuv1t64 ripgrep procps tini poppler-utils \
     texlive-latex-base texlive-latex-recommended texlive-latex-extra texlive-fonts-recommended \
     texlive-fonts-extra texlive-science texlive-plain-generic texlive-publishers texlive-pictures \
     texlive-bibtex-extra lmodern \
@@ -112,16 +113,16 @@ COPY scripts/first-proof.py /opt/eureka/scripts/first-proof.py
 COPY examples/simple/lakefile.toml examples/simple/lake-manifest.json examples/simple/lean-toolchain \
      examples/simple/Proofs.lean /opt/eureka/examples/simple/
 COPY lean-beam/skills/lean-beam /opt/eureka/lean-beam/skills/lean-beam
+COPY scripts/literature.py /usr/local/bin/literature
 COPY harness/deploy/first-proof-entry.sh /usr/local/bin/first-proof
-RUN chmod 0555 /usr/local/bin/first-proof && useradd -M -u 1001 -d /nonexistent -s /usr/sbin/nologin prover \
+RUN chmod 0555 /usr/local/bin/first-proof /usr/local/bin/literature && useradd -M -u 1001 -d /nonexistent -s /usr/sbin/nologin prover \
     && for repo in /project/.lake/packages/*; do git config --system --add safe.directory "$repo"; done \
     && install -d -m 0755 /data/input /data/output
 ENV PATH=/opt/lean/bin:/opt/elan/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
     ELAN_HOME=/opt/elan \
-    BASE_URL=https://bedrock-runtime.us-west-2.amazonaws.com \
-    WIRE_API=converse \
-    MODEL=global.openai.gpt-6.2-astra \
-    REFEREE_MODELS=global.openai.gpt-6.2-astra,global.xai.grok-4.7 \
+    BASE_URL=https://api.deepseek.com \
+    WIRE_API=chat \
+    MODEL=deepseek-flash \
     LOGPROBS=false
 ENTRYPOINT ["/usr/bin/tini", "--"]
 CMD ["first-proof"]

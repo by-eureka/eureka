@@ -15,6 +15,7 @@
 !scripts/
 scripts/*
 !scripts/first-proof.py
+!scripts/literature.py
 !lean-beam/
 lean-beam/*
 !lean-beam/skills/

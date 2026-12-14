@@ -14,6 +14,8 @@ A partial answer is never submitted. First Proof scores an acknowledged partial 
 
 Every answer restates the problem verbatim from the input, so the statement a referee reads is always the one that was asked. A failed, missing or unreadable referee report counts as a rejection.
 
+Leads and referees can search arXiv and read papers with [`literature`](../scripts/literature.py) (`literature search WORDS`, `literature fetch ID`), which needs outbound HTTPS and, for full texts, `pdftotext`. Leads cite every result they use, and referees report uncited or misattributed results. The container installs it. On a host, put `scripts/literature.py` on the sandbox's `PATH` as `literature` and give the sandboxes a network.
+
 ## Run a batch on a host
 
 On a Linux host prepared as for [runtime setup](../harness/deploy/README.md#setup) (Docker, Bubblewrap, a systemd user session, elan, the `eureka-lean:dev` image and its packages), build the controller with `scripts/build.sh` and install `pdflatex`. Without `pdflatex`, answers are written but not compiled. The problems are First Proof's `input.json` or a directory of `<id>.tex` statements:
@@ -28,7 +30,7 @@ MODEL=deepseek-flash LOGPROBS=false API_KEY_FILE=~/.deepseek-key \
 | `--leads` | 2 | Research leads per round |
 | `--referees` | 2 | Referees per write-up. Every referee must agree. |
 | `--referee-models` | none | Comma-separated models, one referee each, instead of `--referees` referees with `MODEL`. Every referee must agree. |
-| `--rounds` | 3 | Research rounds per problem, revisions included |
+| `--rounds` | 3 | Research rounds per problem, revisions included. 0 keeps revising until the problem's time runs out. |
 | `--parallel` | 2 | Problems worked on at the same time |
 | `--budget-hours` | 24 | Wall-clock budget for the batch. The last 10 minutes are kept for writing answers. |
 | `--work` | `OUTPUT/work` | Where the harness runs go. Elsewhere, their logs are copied to `OUTPUT/logs`. |
@@ -52,7 +54,7 @@ docker run --rm -v "$PWD/input.json:/data/input/input.json:ro" -v "$PWD/output:/
   --env-file secrets.env submitter-run
 ~~~
 
-[harness/deploy/first-proof.Dockerfile](../harness/deploy/first-proof.Dockerfile) is that root `Dockerfile`, and [first-proof-hardware.json](../harness/deploy/first-proof-hardware.json) is its `hardware.json`. The image holds Lean, Beam, elan, the template's Mathlib, the controller, TeX Live and the driver. It uses no BuildKit-only features, since First Proof builds with plain `docker build`. To build it from this repository:
+[harness/deploy/first-proof.Dockerfile](../harness/deploy/first-proof.Dockerfile) is that root `Dockerfile`, and [first-proof-hardware.json](../harness/deploy/first-proof-hardware.json) is its `hardware.json`. The image holds Lean, Beam, elan, the template's Mathlib, the controller, TeX Live, the driver and `literature` with `pdftotext`. It uses no BuildKit-only features, since First Proof builds with plain `docker build`. To build it from this repository:
 
 ~~~bash
 docker build -f harness/deploy/first-proof.Dockerfile -t submitter-run .
@@ -60,7 +62,9 @@ docker build -f harness/deploy/first-proof.Dockerfile -t submitter-run .
 
 The container cannot start Docker or Bubblewrap, so its harness runs use `--sandbox local`: each attempt runs directly in its workspace, with only the attempt's environment and a fresh home directory, as the unprivileged user 1001. The pipeline runs as root and starts each attempt with a cleared environment, so attempts cannot read the API key. Attempts are separated from the controller, not from each other, and the Lean packages are read-only for them. The research and referee workflows never use the verifier, which needs Bubblewrap.
 
-`secrets.env` holds the key as `OPENAI_API_KEY`, or a key file as `API_KEY_FILE`. It can also set `MODEL`, `BASE_URL`, `WIRE_API`, `EFFORT` and the driver's `BUDGET_HOURS`, `PARALLEL`, `LEADS`, `REFEREES`, `REFEREE_MODELS` and `ROUNDS`, and `HARNESS_FLAGS` for extra harness flags. The image defaults to `global.openai.gpt-6.2-astra` on the Amazon Bedrock runtime endpoint in `us-west-2` over the Converse API, a 23.5-hour budget, 3 problems at a time, 2 leads and 8 rounds (in the Batch 3 rehearsal 3 rounds used only 3.3 of the 23.5 hours). In one shot, with no tools, this model scored +0.80 on average over the 10 Batch 3 problems with the calibrated judge, the best of the models tried. The 10 open-weight models tried on Bedrock all scored -1.00. Each write-up goes to a panel of two referees, `global.openai.gpt-6.2-astra` and `global.xai.grok-4.7`, and counts only if both accept it. In a one-shot test on Batch 3, the panel accepted 16 of the 18 answers that human referees scored correct and none of the 11 they scored wrong. On full proofs that strong models wrote in one shot, it accepted 14 of the 16 the judge scored correct and none of the 10 it scored below zero. `global.xai.grok-4.7` alone accepted 2 wrong proofs, both its own, so it does not referee alone. The earlier open-weight panel (`zai.glm-5`, `moonshotai.kimi-k2.5` and `moonshotai.kimi-k2-thinking`) accepted 4 wrong proofs in the second Batch 3 rehearsal. Set `REFEREE_MODELS=` to use `REFEREES` referees with `MODEL` instead.
+`secrets.env` holds the key as `DEEPSEEK_API_KEY` or `OPENAI_API_KEY`, or a key file as `API_KEY_FILE`. Each harness run gets only the key for its provider: `OPENAI_API_KEY` when `BASE_URL` is `api.openai.com`, and otherwise `DEEPSEEK_API_KEY`, or `OPENAI_API_KEY` when only that is set. It can also set `MODEL`, `BASE_URL`, `WIRE_API`, `EFFORT` and the driver's `BUDGET_HOURS`, `PARALLEL`, `LEADS`, `REFEREES`, `REFEREE_MODELS` and `ROUNDS`, and `HARNESS_FLAGS` for extra harness flags.
+
+The image defaults to `deepseek-flash` on DeepSeek's API over Chat Completions, with a 23.5-hour budget, 3 problems at a time, 2 leads, 8 rounds and 2 referees using the same model. The models are configurable: any OpenAI-compatible gateway works with `BASE_URL` and `MODEL`, such as TACC's LiteLLM gateway or a self-hosted SGLang or vLLM server, where `EFFORT` can be a number such as `60` for servers that take an effort budget, or empty to send none. `REFEREE_MODELS` gives one referee per model instead, and every one must accept. First Proof awards its prize only to a system built on open-weight models that beats its base model answering alone, so a prize submission uses open-weight models throughout. For rehearsals, `WIRE_API=converse` with `BASE_URL=https://bedrock-runtime.<region>.amazonaws.com` runs the same pipeline on models that Amazon Bedrock serves through its Converse API.
 
 ## Dry run before submitting
 
