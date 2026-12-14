@@ -208,6 +208,8 @@ fn agent_options_are_validated_only_for_agent_runs() {
     parse(&["--wire-api", "converse", "--logprobs=false"])
         .validate()
         .unwrap();
+    // An empty effort sends none on the chat wire.
+    assert_eq!(parse(&["--wire-api", "chat", "--effort", ""]).effort, "");
     let local = parse(&["--sandbox", "local", "--sandbox-user", "1001:1002"]);
     local.validate().unwrap();
     assert_eq!(local.sandbox_user, Some((1001, 1002)));

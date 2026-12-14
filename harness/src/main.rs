@@ -89,7 +89,9 @@ struct Cli {
         requires = "base_url"
     )]
     header_env: Vec<String>,
-    /// Reasoning effort: low, high, max.
+    /// Reasoning effort: low, high, max. With --wire-api chat, a number such as 60
+    /// is sent as a number, for servers that take an effort budget, and an empty
+    /// value sends none.
     #[arg(long, default_value = "high")]
     effort: String,
     #[arg(long, default_value_t = 60)]

@@ -96,6 +96,15 @@ fn history_becomes_chat_messages_with_one_assistant_message_per_turn() {
 }
 
 #[test]
+fn a_numeric_effort_is_sent_as_a_number_and_an_empty_one_is_left_out() {
+    let effort = |effort: &str| super::body("m", effort, 1, false, "", &[user("Hi.")], &[]);
+    assert_eq!(effort("60")["reasoning_effort"], json!(60));
+    assert_eq!(effort("max")["reasoning_effort"], json!("max"));
+    assert_eq!(effort("-1")["reasoning_effort"], json!("-1"));
+    assert!(effort("").get("reasoning_effort").is_none());
+}
+
+#[test]
 fn replayed_tool_arguments_are_always_valid_json() {
     let with = |arguments: &str| Item::FunctionCall {
         call_id: "c".into(),

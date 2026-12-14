@@ -28,8 +28,10 @@ pub(crate) fn body(
         "stream_options": {"include_usage": true},
         "messages": messages(instructions, input),
         "max_tokens": max_output_tokens,
-        "reasoning_effort": effort,
     });
+    if let Some(effort) = reasoning_effort(effort) {
+        body["reasoning_effort"] = effort;
+    }
     // Some servers reject an empty tool list.
     if !tools.is_empty() {
         body["tools"] = tools.iter().map(tool).collect();
@@ -40,6 +42,20 @@ pub(crate) fn body(
         body["logprobs"] = true.into();
     }
     body
+}
+
+/// Servers differ: OpenAI-style APIs take a level such as `high`, and SGLang
+/// serves some open-weight models with an integer budget such as `60`, so a
+/// number is sent as a number. An empty effort sends no field, for servers that
+/// reject it. Servers that ignore the field need nothing.
+fn reasoning_effort(effort: &str) -> Option<Value> {
+    if effort.is_empty() {
+        None
+    } else if let Ok(number) = effort.parse::<u32>() {
+        Some(number.into())
+    } else {
+        Some(effort.into())
+    }
 }
 
 fn tool(definition: &Value) -> Value {
