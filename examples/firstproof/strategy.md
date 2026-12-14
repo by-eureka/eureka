@@ -84,14 +84,15 @@ jq '.question, (.runs[] | {run, status, elapsed_seconds, proof_budget, work})' \
   "$out/comparison.json"
 ~~~
 
-The [Rust example](../../harness/examples/compare_plans.rs) reads stopped, single-question runs with a plan and an output limit. It checks each review against its own packet. It rejects differences in the question passages, locked file bytes, statement fingerprint, image ID or proof limit. Check the commands, package versions and settings separately. It reads receipts and does no proof checking.
+The [Rust example](../../harness/examples/compare_plans.rs) reads stopped, single-question runs with a reviewed target and an output limit. Give it a single directory to measure one run, including a run that started from LaTeX. With two or more directories it compares the final locks. It checks each review against its own packet. It rejects differences in the question passages, locked file bytes, statement fingerprint, image ID or proof limit. Check the commands, package versions and settings separately. It reads receipts and does no proof checking.
 
 * Count a solved problem once, when `results.json` points to a verified release. Read the audit. A checked reduction can still have false premises.
-* `work.by_model` separates strategy, planning, repair and proof sessions across revisions. It excludes translation, review and articles. `unfinished_sessions` counts missing receipts. Compare usage with the ledger when a stream broke or a process stopped.
+* `preparation.by_model` includes translation and review for each draft, including rejected ones. A supplied decision consumes no reader turns in the measured run.
+* `work.by_model` separates strategy, planning, repair and proof sessions across revisions, including work on a subsequently refuted answer. Neither count includes article writing. `unfinished_sessions` counts missing receipts. Compare usage with the ledger when a stream broke or a process stopped.
 * `proof_graphs` shows which lemmas were verified, refuted, blocked or carried forward. Follow a refuted task into the next revision to see what changed. `failed_checks` counts rejection logs for proposed reductions, including compiler failures. It does not count false conjectures.
 * `elapsed_seconds` uses the batch start and the last modification time of `results.json`. It includes review, audits and pauses. Measure on the original filesystem before copying results.
 
-For a cost estimate add `--rates rates.json` after `--`. Set prices per million tokens for each model in the receipts. For example, one [DeepSeek tariff](https://api-docs.deepseek.com/quick_start/pricing/) gives `{"deepseek-flash":{"input":0.30,"cached":0.006,"output":1.20}}`. The estimate charges uncached input, cached input and output separately. It uses one rate per category throughout. Discounts, tool fees and unreported usage can change the invoice.
+For a cost estimate add `--rates rates.json` after `--`. Set prices per million tokens for each model in the receipts. For example, one [DeepSeek tariff](https://api-docs.deepseek.com/quick_start/pricing/) gives `{"deepseek-flash":{"input":0.30,"cached":0.006,"output":1.20}}`. `estimated_token_cost_usd` covers proof work and `estimated_preparation_cost_usd` covers translation and review. Each estimate charges uncached input, cached input and output separately. It uses one rate per category throughout. Discounts, tool fees and unreported usage can change the invoice.
 
 ## What the runs showed
 
@@ -100,10 +101,11 @@ For the controlled runs on commit `0af26ad`, I supplied the checked decisions an
 | Question | Plan | Root | Flash turns | Output tokens | Elapsed seconds |
 | --- | --- | --- | ---: | ---: | ---: |
 | Weighted tree | C | Verified | 320 | 412,257 | 1,853 |
+| Weighted tree | A | Open | 115 | 998,004 | 6,770 |
 | Determinant tensor | C | Verified | 393 | 280,243 | 1,566 |
 | Determinant tensor | A | Open | 340 | 1,250,000 | 4,547 |
 
-Each curated task took one attempt, 16 for the tree and 21 for the tensor. In the tensor run with plan A, three workers spent a combined 468,966 tokens proving versions of the same injectivity result. Only one finished.
+Each curated task took one attempt, 16 for the tree and 21 for the tensor. In the tensor run with plan A, three workers spent a combined 468,966 tokens proving versions of the same injectivity result. Only one finished. In the tree run the planner repeatedly relied on a false lower bound. The last prover abstained before the token allowance ran out.
 
 ### Where the tensor argument came from
 
@@ -120,6 +122,18 @@ I restarted from the first handoff and four rejected revisions of the split, wit
 The proof uses four families of minors of degree at most five. It does not need the outline's claim that the full flattenings fail on constant tuples. That claim was mistaken. A determinant with four rows from the same three-row matrix is already zero.
 
 The successful branch recorded 22 Flash sessions, 349 turns and 937,780 output tokens including the shared history. The ledger charged 970,548. Two other restarts with different remaining allowances ran out of tokens. I selected the checkpoint. I kept the curated plan and prior solutions outside the model inputs. These restarts show one way to finish from a promising partial argument. Counting them as fresh runs would overstate how often the swarm finds the argument.
+
+### A fresh start on the same tensor theorem
+
+In a separate run on `6459331`, Flash used the original lock and no prior proof files. The planner introduced a single lemma with the same mathematical content as the goal. The prover reached 200 turns with a partial proof. The next worker started from those exact bytes and finished in 55 turns. The proof uses the normal vector to each three-row space to handle triples with three equal labels. Comparator accepted the result and the release audit covered 162 declarations. Including planning, the run took 258 turns, 313,478 output tokens and 2,040 seconds. A single large task can work. Eureka now asks the planner to reconsider a bare reference to one open lemma, but lets the planner keep it.
+
+### From LaTeX to a different argument
+
+I also tried the original tensor question without a supplied Lean file. The first translation let the number of output coordinates vary with $n$. Review was inconclusive. I kept that draft and its review, changed the translation workflow in `848aff9` and restarted. Flash stated both readings as a conjunction. The second review passed. No proof, outline or lemma file from another run entered this one.
+
+Flash fixed two distinct labels and two rows in a determinant. The remaining two slots give an alternating form on a quotient of dimension two. This leads to tests by $3 \\times 3$ minors. On the generic set each block supplies two independent rows. Vanishing of all the minors forces the corresponding slice of the multiplier array to factor. The worker responsible for the converse combined the six families of slices, including the cases with repeated labels. The sum of squares of the minors gives **one polynomial of total degree at most six**.
+
+The two translations and their reviews took 40 turns and 72,014 output tokens. Planning, repair and proof took another 178 turns and 290,445 output tokens. Two reductions failed Lean checks before the workers began. The proof ledger charged 355,981 tokens including reservations. Comparator accepted all eight targets, and the release audit covered 313 declarations. The root had a source review. The other seven targets are internal to the proof. This is a separate experiment because the reviewed Lean statement differs from the one used in A and C.
 
 ### The tree counterexample
 
