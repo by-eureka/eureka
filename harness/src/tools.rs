@@ -11,6 +11,7 @@ use crate::trace::Trace;
 use anyhow::{Context, Result, anyhow, bail};
 use futures::future::BoxFuture;
 use serde_json::{Value, json};
+use std::fmt::Write;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -324,15 +325,13 @@ impl Tool for ReadFile {
             } else {
                 (0, usize::MAX)
             };
-            Ok(truncate(
-                text.lines()
-                    .enumerate()
-                    .skip(start)
-                    .take(count)
-                    .map(|(i, l)| format!("{i:4}| {l}"))
-                    .collect::<Vec<_>>()
-                    .join("\n"),
-            ))
+            // A worker can request a draft and several imports in one turn.
+            // Identify each numbered view without changing raw page offsets.
+            let mut view = format!("File {:?}", rel.as_str());
+            for (i, line) in text.lines().enumerate().skip(start).take(count) {
+                write!(view, "\n{i:4}| {line}")?;
+            }
+            Ok(truncate(view))
         })
     }
 }

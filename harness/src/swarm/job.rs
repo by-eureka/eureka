@@ -281,7 +281,10 @@ impl Job {
                 task.id
             );
             if self.seed.is_some() {
-                prompt.push_str(" The previous worker's Lean attempt is in previous-draft.txt.");
+                prompt.push_str(
+                    " The prover left an unchecked attempt in previous-draft.txt. Even a file \
+                     with no holes can have errors. Verified imports are in Proofs/Accepted/.",
+                );
             }
             return prompt;
         }

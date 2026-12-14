@@ -187,7 +187,8 @@ async fn file_context_uses_beams_zero_based_lines() -> Result<()> {
     fs::write(a.ctx.root.join("Main.lean"), text)?;
     let at = |line| json!({"path":"Main.lean","line":line});
     for (n, start, end) in [(0, 0, 15), (18, 3, 33), (39, 24, 39)] {
-        let page = a.call(&ReadFile, at(n)).await?;
+        let view = a.call(&ReadFile, at(n)).await?;
+        let page = view.strip_prefix("File \"Main.lean\"\n").unwrap();
         assert_eq!(page.lines().count(), end - start + 1);
         assert!(page.starts_with(&format!("{start:4}| lemma λ{start}\n")));
         assert!(page.ends_with(&format!("{end:4}| lemma λ{end}")));
@@ -240,7 +241,7 @@ async fn file_reads_preserve_utf8_across_pages_and_writes_report_bytes() {
     .unwrap();
     assert_eq!(
         a.call(&ReadFile, path).await.unwrap(),
-        "   0| first\n   1| second"
+        "File \"Main.lean\"\n   0| first\n   1| second"
     );
     for bad in [
         json!({"path":"Missing.lean","content":"x"}),

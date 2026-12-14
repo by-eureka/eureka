@@ -1116,6 +1116,13 @@ async fn a_stalled_proof_can_split_on_restart_and_keep_its_solved_sibling() -> R
     assert_eq!(challenge["status"], "inconclusive");
     assert_eq!(challenge["challenge_note"], "No witness found.");
     assert!(challenge["evidence"].is_null());
+    assert!(input.contains("previous-draft.txt"));
+    let proof_dir = work.join("revision-1/proof");
+    let saved = proof_dir.join(challenge["attempt"].as_str().unwrap());
+    assert_eq!(
+        fs::read(saved.join("template/previous-draft.txt"))?,
+        fs::read(proof_dir.join(challenge["seed"].as_str().unwrap()))?
+    );
     assert!(!work.join("revision-2").exists());
 
     // An inconclusive search restores the untouched positive seed. A second
