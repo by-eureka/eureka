@@ -506,6 +506,11 @@ async fn large_lean_diagnostics_retain_parseable_ordered_results_in_the_model_bu
 #[tokio::test]
 async fn only_tactic_probes_are_grouped_and_external_tools_keep_the_original_arguments() {
     let a = Attempt::new().await;
+    let invalid = a
+        .call(&BeamTool(spec_for("lean_run_at")), json!(["rfl"]))
+        .await
+        .unwrap_err();
+    assert!(invalid.to_string().contains("must be an object"));
     let commands = [
         "lean_run_at",
         "lean_run_at_handle",

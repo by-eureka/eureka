@@ -177,9 +177,9 @@ impl Tool for BeamTool {
             }
             let timeout = timeout_arg(&args, PROBE_TIMEOUT)?;
             let mut args = normalize_probe(name, args, ctx);
-            if let Some(fields) = args.as_object_mut() {
-                fields.remove("timeout_seconds");
-            }
+            args.as_object_mut()
+                .context("Lean probe arguments must be an object")?
+                .remove("timeout_seconds");
             let reply = ctx.beam.probe(name, &args, timeout).await?;
             finish_probe(ctx, reply).await
         })
