@@ -646,6 +646,18 @@ mod tests {
         let answer = planner.accept(request("step"))?;
         let saved: Sketch = serde_json::from_str(&answer)?;
         assert!(saved.reuse.is_empty());
+        let repair = super::super::amend::Repair {
+            planner: &planner,
+            previous: &saved,
+        };
+        assert!(
+            repair
+                .accept(json!({"amend":[{"id":"step","imports":[]}]}))
+                .is_err()
+        );
+        repair.accept(
+            json!({"amend":[{"id":"root","edits":[{"old":"exact step","new":"exact base"}]}]}),
+        )?;
         let (plan, _) = planner.expand(&saved)?;
         assert_eq!(plan.tasks.len(), 4);
         assert_eq!(plan.tasks[0].imports, ["op", "step"]);
