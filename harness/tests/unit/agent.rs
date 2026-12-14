@@ -368,6 +368,74 @@ async fn a_mathematical_planner_has_bounded_read_only_search_and_keeps_citations
 }
 
 #[tokio::test]
+async fn an_outline_reviewer_can_leave_the_argument_alone() -> Result<()> {
+    struct Reviewer(Research);
+    impl Report for Reviewer {
+        fn kind(&self) -> ReportKind {
+            ReportKind::OutlineReview(self.0.clone())
+        }
+        fn description(&self) -> &str {
+            "Identify a gap, if any."
+        }
+        fn schema(&self) -> Value {
+            json!({"type":"object","required":["note"]})
+        }
+        fn accept(&self, args: Value) -> Result<String> {
+            Ok(serde_json::from_value(args["note"].clone())?)
+        }
+    }
+    let dir = tempfile::tempdir()?;
+    let reviewer = Reviewer(Research {
+        experiments: Some(
+            research::Experiments::new(
+                Default::default(),
+                "unused".into(),
+                dir.path().into(),
+                1024,
+                1.0,
+                1.try_into()?,
+            )
+            .into(),
+        ),
+        ..Default::default()
+    });
+    let model = Model::new(
+        vec![
+            Reply::Items(vec![
+                call("lean_experiment", "empty", json!({"code":" "})),
+                call("search_library", "extra", json!({"query":"nat"})),
+            ]),
+            Reply::Items(vec![call("finish_report", "done", json!({"note":""}))]),
+        ],
+        false,
+    )
+    .await;
+    let note = report(
+        &model.client,
+        2,
+        "Review",
+        TASK,
+        &reviewer,
+        dir.path(),
+        &CancellationToken::new(),
+    )
+    .await?;
+    assert!(note.is_empty());
+    let calls = model.finish().await;
+    assert_eq!(calls[0]["tools"][1]["name"], "lean_experiment");
+    assert_eq!(calls[1]["tools"].as_array().unwrap().len(), 1);
+    let feedback = calls[1]["input"].to_string();
+    assert!(feedback.contains("supply a Lean file") && feedback.contains("unknown tool"));
+    let route: Value = serde_json::from_slice(&fs::read(dir.path().join("routing.json"))?)?;
+    assert_eq!(route["role"], "Reviewer");
+    let receipt: Value = serde_json::from_slice(&fs::read(dir.path().join("result.json"))?)?;
+    assert_eq!(receipt["workflow"], "check_outline");
+    assert_eq!(receipt["status"], "reported");
+    assert_eq!(receipt["submitted"], false);
+    Ok(())
+}
+
+#[tokio::test]
 async fn a_planner_can_decline_a_split_without_a_workspace_or_submission() -> Result<()> {
     struct Planner;
     impl Report for Planner {
