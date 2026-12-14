@@ -147,7 +147,7 @@ Look for `"counterexample": true` in `attempts/*/findings.json`. Other notes sta
 
 With `--decompose`, the next round or restart gives the planner the reviewed question again, the previous conditional proof, the lemma files and statuses, and the checked proof of each negation. It can name verified lemmas from that split in `reuse`. The controller restores their exact declarations and prerequisites and checks the new reduction against the original review.
 
-A direct attempt in between two splits can hide why the first one failed. The planner also gets up to 64 KiB of earlier refuted or stalled lemmas from the same translation. Checked negations come first. A file and its evidence travel together or stay on disk. These older IDs are local to their own split. They give the planner context only.
+A direct attempt between two splits can hide why the first one failed. The planner also gets up to 64 KiB of earlier refuted or stalled claims from the same translation. Checked negations come first. For stalled claims the planner sees the theorem and any handoff and counterexample search notes. Only the immediate successor gets the draft proof. A statement and its evidence travel together or stay on disk. These older IDs are local to their own split. They give the planner context only.
 
 Each replacement goes in `revision-1/`, `revision-2/` and so on. Inspect `proof/impact.json` there to see which proofs carried over under the usual `swarm revise` rules. If you restart without `--decompose` after a refutation, the controller follows any saved revision and tries the original plan in `fallback/` when no replacement exists. It resumes a started fallback even if you later set `--decompose`.
 

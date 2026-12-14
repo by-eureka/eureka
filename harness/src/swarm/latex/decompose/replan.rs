@@ -551,6 +551,18 @@ mod tests {
             feedback["unverified_handoffs"]["step"]
         );
         assert!(packet["lemmas"][0].get("proof_of_negation").is_none());
+        // A later split still needs the mathematical observations. The
+        // source of the old draft belongs only to the immediate successor.
+        let mut earlier = History::default();
+        earlier.remember(&checked)?;
+        let mut next = json!({});
+        earlier.include_in(&mut next);
+        let old = &next["earlier_attempts"]["lemmas"][0];
+        assert_eq!(old["unverified_challenge"], observation);
+        assert_eq!(old["unverified_handoff"], note);
+        assert_eq!(old["id"], "step");
+        assert!(old.get("proof_of_negation").is_none());
+        assert!(!next.to_string().contains("have p : True"));
         report.tasks.get_mut("step").unwrap().challenge_note = None;
         checkpoint(&path, &report)?;
         assert!(snapshot(&path, &plan, target.hash.clone()).is_err());
