@@ -14,14 +14,20 @@ use std::{
 };
 use worktrees::{RelPath, read_beneath};
 
-#[derive(Deserialize, Serialize, PartialEq)]
+#[derive(Clone, Deserialize, Serialize, PartialEq)]
 #[serde(deny_unknown_fields)]
-struct Flag {
+pub(super) struct Flag {
     path: String,
     line: usize,
     claim: String,
     evidence: String,
     assumptions: String,
+}
+
+/// Only the contents go to workers. The path is for the operator's receipt.
+pub(super) struct Notes {
+    pub path: PathBuf,
+    pub flags: Vec<Flag>,
 }
 
 /// A previous worker can suggest a counterexample. Only the independently
@@ -31,7 +37,7 @@ pub(super) fn previous(
     record: &Record,
     task: &Task,
     revision: &str,
-) -> Result<Option<String>> {
+) -> Result<Option<Notes>> {
     let Some(attempt) = &record.attempt else {
         return Ok(None);
     };
@@ -53,7 +59,10 @@ pub(super) fn previous(
     );
     let flags: Vec<Flag> = serde_json::from_value(issue["findings"].clone())?;
     ensure!(!flags.is_empty(), "empty findings");
-    Ok(Some(serde_json::to_string_pretty(&flags)?))
+    Ok(Some(Notes {
+        path: run.join(file),
+        flags,
+    }))
 }
 
 pub struct Findings {

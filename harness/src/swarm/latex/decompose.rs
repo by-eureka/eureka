@@ -309,6 +309,9 @@ impl Batch {
             return planner.prepare(claim.repo, &dest, &sketch);
         }
         let mut packet = planner.packet(claim.repo)?;
+        if let Some(notes) = &target.notes {
+            packet["unverified_translator_observations"] = json!(notes.flags);
+        }
         let mut runtime = self.workers.runtime.clone();
         if let Some(model) = &self.workers.proof_model {
             runtime.model = model.clone();

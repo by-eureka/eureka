@@ -149,6 +149,15 @@ async fn a_replacement_translation_inherits_the_draft_and_objections_privately()
                     "evidence":"The next successor is two.", "assumptions":"Ordinary addition."
                 }),
             ));
+        } else {
+            edits.push(call(
+                "flag_finding",
+                "issue",
+                json!({
+                    "path":"p.tex", "line":1, "claim":"Check the right hand side.",
+                    "evidence":"The previous draft used three.", "assumptions":"Natural numbers."
+                }),
+            ));
         }
         edits.push(call(
             "finish_report",
@@ -188,6 +197,7 @@ async fn a_replacement_translation_inherits_the_draft_and_objections_privately()
         let text = request["input"].to_string();
         assert_eq!(text.contains("The next successor is two."), i == 4);
         assert_eq!(text.contains("Lean gives 3."), i == 4);
+        assert!(!text.contains("The previous draft used three."));
     }
     let retry = work.join("p001/translation-2");
     let receipt: Value = serde_json::from_slice(&fs::read(retry.join("draft/tasks/p001.json"))?)?;
@@ -197,6 +207,48 @@ async fn a_replacement_translation_inherits_the_draft_and_objections_privately()
     assert!(compact.contains("i : Nat") && !compact.contains("Private translator memo"));
     assert_eq!(fs::read_to_string(retry.join("locked/p001.lean"))?, right);
     assert!(!retry.join("proof").exists());
+    let findings = |work: &Path| -> Result<String> {
+        let index: Value = serde_json::from_slice(&fs::read(work.join("results.json"))?)?;
+        let file = index["p.tex"]["translator_findings"]
+            .as_str()
+            .context("missing findings")?;
+        Ok(fs::read_to_string(file)?)
+    };
+    assert!(findings(&work)?.contains("The previous draft used three."));
+
+    // A translator's note cannot block a proof or grant itself a refutation.
+    let model = Model::new(
+        vec![sketch(json!([]), ""), proof(&right.replace("sorry", "rfl"))],
+        false,
+    )
+    .await;
+    let out = batch(&work, &model.client.config.base_url)?
+        .arg("--input")
+        .arg(&source)
+        .args(["--jobs", "1", "--decompose", "2"])
+        .output()
+        .await?;
+    ensure!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let calls = model.finish().await;
+    assert_eq!(calls.len(), 2);
+    assert!(
+        calls[0]["input"]
+            .to_string()
+            .contains("The previous draft used three.")
+    );
+    assert!(calls[1]["input"].to_string().contains("concern.json"));
+    let proof_dir = retry.join("proof");
+    let record: Value = serde_json::from_slice(&fs::read(proof_dir.join("tasks/p001.json"))?)?;
+    assert_eq!(record["status"], "verified");
+    let attempt = proof_dir.join(record["attempt"].as_str().unwrap());
+    let note = fs::read_to_string(attempt.join("template/concern.json"))?;
+    assert!(note.contains("The previous draft used three."));
+    assert!(!note.contains("The next successor is two."));
+    assert!(findings(&work)?.contains("The previous draft used three."));
     let offline = "http://127.0.0.1:1";
     assert!(run(offline)?.status().await?.success());
     fs::write(&seed, "modified after review")?;

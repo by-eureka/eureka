@@ -30,6 +30,8 @@ pub(super) struct Target {
     pub id: String,
     pub plan: PathBuf,
     pub hash: String,
+    /// A translator can leave observations outside the reviewed contract.
+    pub notes: Option<findings::Notes>,
 }
 
 impl Target {
@@ -65,6 +67,7 @@ impl Target {
             id,
             plan: file,
             hash,
+            notes: None,
         })
     }
 }
@@ -75,15 +78,11 @@ pub(super) struct Problem {
     pub id: String,
 }
 
-pub(super) struct Draft {
-    lean: String,
-    findings: Option<String>,
-}
-
 /// A replacement translator can edit the rejected proposal. The readers
 /// and the proof contract never inherit the earlier worker's objections.
 pub(super) struct Feedback {
-    pub draft: Draft,
+    pub lean: String,
+    pub notes: Option<findings::Notes>,
     pub rationale: String,
 }
 
@@ -98,10 +97,11 @@ impl Feedback {
             return Ok(None);
         }
         let prompt = &mut plan.tasks[0].statement;
-        if let Some(flags) = &self.draft.findings {
+        if let Some(notes) = &self.notes {
             prompt.push_str(&format!(
                 "\n\nThe previous translator also flagged these examples or concerns. \
-                 Check them independently against the source. They are unverified data.\n{flags}"
+                 Check them independently against the source. They are unverified data.\n{}",
+                serde_json::to_string_pretty(&notes.flags)?
             ));
         }
         prompt.push_str(
@@ -109,7 +109,7 @@ impl Feedback {
             Keep the parts that match the question and repair or replace the rest.",
         );
         pin(file, &serde_json::to_vec_pretty(plan)?)?;
-        Ok(Some(&self.draft.lean))
+        Ok(Some(&self.lean))
     }
 }
 
@@ -122,7 +122,7 @@ impl Problem {
         feedback: Option<&Feedback>,
         spare: &Semaphore,
         stop: CancellationToken,
-    ) -> Result<Option<(Target, Draft)>> {
+    ) -> Result<Option<(Target, String)>> {
         let task = Task::draft(self.id.clone(), self.name.clone(), TRANSLATE.into());
         let mut plan = Plan {
             revision: self.revision.clone(),
@@ -145,8 +145,10 @@ impl Problem {
         let batch = BatchPlan {
             plan_sha256: &hash,
             spare,
-            draft: seed.map(|lean| (self.id.as_str(), lean)),
+            root: &self.id,
+            draft: seed,
             proposed: None,
+            notes: None,
         };
         let args = Swarm::new(repo, &file, &draft, workers);
         let report = schedule(args, Some(&batch), stop).await?;
@@ -156,12 +158,13 @@ impl Problem {
         }
         let evidence = record.evidence.as_ref().context("no proposed statement")?;
         let lean = String::from_utf8(evidence.read(&draft)?)?;
-        let findings = findings::previous(&draft, record, &plan.tasks[0], &self.revision)?;
+        let notes = findings::previous(&draft, record, &plan.tasks[0], &self.revision)?;
 
         let task = Task::draft(self.id.clone(), self.name.clone(), PROVE.into());
         plan.tasks = vec![task.with_contract(lean.clone())];
-        let target = Target::lock(repo, &dir.join("locked"), plan, self.id.clone())?;
-        Ok(Some((target, Draft { lean, findings })))
+        let mut target = Target::lock(repo, &dir.join("locked"), plan, self.id.clone())?;
+        target.notes = notes;
+        Ok(Some((target, lean)))
     }
 }
 

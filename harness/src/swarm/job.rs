@@ -30,19 +30,15 @@ pub(super) struct Assignment {
     kind: Kind,
 }
 
-enum Kind {
+pub(super) enum Kind {
     Standard,
     Conditional,
-    Disprove(String),
+    WithAdvice(Vec<findings::Flag>),
+    Disprove(Vec<findings::Flag>),
 }
 
 impl Assignment {
-    pub(super) fn ready(
-        plan: &Plan,
-        task: &Task,
-        report: &Report,
-        concern: Option<String>,
-    ) -> Result<Self> {
+    pub(super) fn ready(plan: &Plan, task: &Task, report: &Report, kind: Kind) -> Result<Self> {
         let inputs = task
             .depends_on
             .iter()
@@ -66,7 +62,7 @@ impl Assignment {
             statements: statement_context(task, plan),
             catalog: catalog(task, plan, report),
             inputs,
-            kind: concern.map_or(Kind::Standard, Kind::Disprove),
+            kind,
         })
     }
 
@@ -148,8 +144,11 @@ impl Assignment {
             observations.push_str(&observation.excerpt(repo, &self.revision)?.0);
         }
         fs::write(template.join("observations.txt"), observations)?;
-        if let Kind::Disprove(concern) = &self.kind {
-            fs::write(template.join("concern.json"), concern)?;
+        if let Kind::Disprove(concern) | Kind::WithAdvice(concern) = &self.kind {
+            fs::write(
+                template.join("concern.json"),
+                serde_json::to_vec_pretty(concern)?,
+            )?;
         }
         let mut handoffs = String::new();
         for (id, status, e) in &self.inputs {
@@ -326,6 +325,10 @@ impl Job {
                 "See observations.txt for additional evidence.",
             ),
             (
+                matches!(self.assignment.kind, Kind::WithAdvice(_)),
+                "Read concern.json. Check the translator's observations independently. They may concern an earlier draft. Keep the target fixed.",
+            ),
+            (
                 !task.claims.is_empty(),
                 "Implement each named claim in claims.txt with its own source scope.",
             ),
@@ -368,7 +371,7 @@ impl Job {
     pub(super) async fn execute(self, stop: CancellationToken) -> Result<(Status, Evidence)> {
         let workflow = match (&self.assignment.kind, &self.assignment.task.contract) {
             (Kind::Disprove(_), _) => Workflow::Disprove,
-            (Kind::Standard, Some(_)) => Workflow::Autoprove,
+            (Kind::Standard | Kind::WithAdvice(_), Some(_)) => Workflow::Autoprove,
             _ => Workflow::Autoformalize,
         };
         let prompt = self.instructions(workflow);

@@ -64,6 +64,14 @@ pub struct Batch {
     workers: Workers,
 }
 
+/// A translator's objection can coexist with a positive source assessment.
+#[derive(Serialize)]
+struct ReviewFiles {
+    decision: PathBuf,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    translator_findings: Option<PathBuf>,
+}
+
 #[derive(Serialize)]
 #[serde(tag = "status", rename_all = "snake_case")]
 enum Outcome {
@@ -72,16 +80,19 @@ enum Outcome {
     },
     Reviewed {
         verdict: Verdict,
-        decision: PathBuf,
+        #[serde(flatten)]
+        review: ReviewFiles,
     },
     Unproved {
-        decision: PathBuf,
+        #[serde(flatten)]
+        review: ReviewFiles,
         report: PathBuf,
         #[serde(skip_serializing_if = "Option::is_none")]
         refuted_lemma: Option<String>,
     },
     Verified {
-        decision: PathBuf,
+        #[serde(flatten)]
+        review: ReviewFiles,
         audit: PathBuf,
         project: PathBuf,
         candidate: PathBuf,
@@ -253,7 +264,7 @@ impl Batch {
                 .run
                 .join(&problem.id)
                 .join(format!("translation-{revision}"));
-            let Some((target, draft)) = problem
+            let Some((target, lean)) = problem
                 .translate(
                     repo,
                     &dir,
@@ -276,13 +287,14 @@ impl Batch {
                 .await?;
             if let Outcome::Reviewed {
                 verdict: Verdict::Gap,
-                ref decision,
+                ref review,
             } = outcome
                 && round < self.attempts
             {
-                let review: Decision = serde_json::from_slice(&fs::read(decision)?)?;
+                let review: Decision = serde_json::from_slice(&fs::read(&review.decision)?)?;
                 feedback = Some(Feedback {
-                    draft,
+                    lean,
+                    notes: target.notes,
                     rationale: review.rationale,
                 });
                 revision += 1;
@@ -316,30 +328,36 @@ impl Batch {
                 stop.child_token(),
             )
             .await?;
-        let decision = review_dir.join("decision.json");
+        let files = ReviewFiles {
+            decision: review_dir.join("decision.json"),
+            translator_findings: target.notes.as_ref().map(|n| n.path.clone()),
+        };
         if review.verdict != Verdict::Faithful || self.review_only {
             return Ok(Outcome::Reviewed {
                 verdict: review.verdict,
-                decision,
+                review: files,
             });
         }
 
+        let decision = &files.decision;
         let mut round = 1;
         let (mut strategy, mut run) = self
-            .proof_route(&claim, dir, target, &decision, &stop)
+            .proof_route(&claim, dir, target, decision, &stop)
             .await?;
         loop {
             ensure!(!stop.is_cancelled(), "proof interrupted");
             let (selected, draft, proposed) = match &strategy {
                 Strategy::Search => (target, None, None),
-                Strategy::Direct(text) => (target, Some((target.id.as_str(), text.as_str())), None),
+                Strategy::Direct(text) => (target, Some(text.as_str()), None),
                 Strategy::Split { target, lemmas, .. } => (target, None, Some(lemmas)),
             };
             let batch = BatchPlan {
                 plan_sha256: &selected.hash,
                 spare,
+                root: &target.id,
                 draft,
                 proposed,
+                notes: target.notes.as_ref(),
             };
             let mut args = Swarm::new(repo, &selected.plan, &run, &self.workers);
             if let Strategy::Split { conditional, .. } = &strategy {
@@ -371,10 +389,10 @@ impl Batch {
                     .keep();
                 let output = release.join("audit");
                 let audit = claim
-                    .audit(&run, &decision, &output, &selected.hash, &evidence.sha256)
+                    .audit(&run, decision, &output, &selected.hash, &evidence.sha256)
                     .await?;
                 return Ok(Outcome::Verified {
-                    decision,
+                    review: files,
                     audit,
                     project: output.join("project"),
                     candidate: run.join(&evidence.candidate),
@@ -383,14 +401,14 @@ impl Batch {
             }
             if round == self.attempts {
                 return Ok(Outcome::Unproved {
-                    decision,
+                    review: files,
                     report: run.join("report.json"),
                     refuted_lemma: refuted.map(str::to_owned),
                 });
             }
             if refuted.is_some() {
                 (strategy, run) = self
-                    .proof_route(&claim, dir, target, &decision, &stop)
+                    .proof_route(&claim, dir, target, decision, &stop)
                     .await?;
             }
             round += 1;

@@ -1,7 +1,7 @@
 //! Run ready obligations and checkpoint the evidence from each lead.
 use super::{
     Swarm, Workers, conditional, findings,
-    job::{Assignment, Job, Seed},
+    job::{Assignment, Job, Kind, Seed},
     now,
 };
 use anyhow::{Context, Result, ensure};
@@ -31,7 +31,9 @@ use tokio_util::sync::CancellationToken;
 pub(super) struct BatchPlan<'a> {
     pub(super) plan_sha256: &'a str,
     pub(super) spare: &'a Semaphore,
-    pub(super) draft: Option<(&'a str, &'a str)>,
+    pub(super) root: &'a str,
+    pub(super) draft: Option<&'a str>,
+    pub(super) notes: Option<&'a findings::Notes>,
     pub(super) proposed: Option<&'a BTreeSet<String>>,
 }
 
@@ -62,7 +64,7 @@ pub(super) async fn schedule(
         &args.run,
         &report.plan_sha256,
         &plan,
-        batch.and_then(|r| r.draft),
+        batch.and_then(|b| b.draft.map(|text| (b.root, text))),
     )?;
     let board = resume(&args.run, &plan, &report)?;
     let submission = args
@@ -90,7 +92,7 @@ pub(super) async fn schedule(
             report: &mut report,
             board,
             seeds,
-            proposed: batch.and_then(|r| r.proposed),
+            batch,
         };
         if let Some((task, replay)) = submission {
             run.check_file(task, replay, stop).await?;
@@ -171,7 +173,7 @@ struct Run<'a> {
     report: &'a mut Report,
     board: Board,
     seeds: BTreeMap<String, PathBuf>,
-    proposed: Option<&'a BTreeSet<String>>,
+    batch: Option<&'a BatchPlan<'a>>,
 }
 
 struct Finished {
@@ -189,7 +191,7 @@ impl Run<'_> {
         replay: &super::Replay,
         stop: CancellationToken,
     ) -> Result<()> {
-        let assignment = Assignment::ready(self.plan, task, self.report, None)?;
+        let assignment = Assignment::ready(self.plan, task, self.report, Kind::Standard)?;
         let attempt = self.new_attempt(task)?;
         let started = now();
         let result = assignment
@@ -279,20 +281,16 @@ impl Run<'_> {
         let previous = &self.report.tasks[&task.id];
         let seed =
             retry_candidate(&args.run, previous)?.or_else(|| self.seeds.get(&task.id).cloned());
-        let issue = if self.proposed.is_some_and(|ids| ids.contains(&task.id)) && !previous.refuting
-        {
-            findings::previous(&args.run, previous, task, &self.plan.revision)?
-        } else {
-            None
-        };
-        let seed_as_text = issue.is_some()
+        let kind = self.assignment_kind(task, previous)?;
+        let refuting = matches!(kind, Kind::Disprove(_));
+        let seed_as_text = refuting
             || seed.is_some() && !previous.refuting && failed_to_start(&args.run, previous)?;
         let runtime = args.workers.for_task(task, previous.attempt.is_some());
         let (relative, agent) = self.activate(task, &attempt)?;
         let id = task.id.clone();
         let record = Record {
             status: Status::Running,
-            refuting: issue.is_some(),
+            refuting,
             attempt: Some(relative),
             seed: seed.clone(),
             model: Some(runtime.model.clone()),
@@ -300,7 +298,7 @@ impl Run<'_> {
             ..Default::default()
         };
         let job = Job {
-            assignment: Assignment::ready(self.plan, task, self.report, issue)?,
+            assignment: Assignment::ready(self.plan, task, self.report, kind)?,
             seed: seed.map(if seed_as_text {
                 Seed::Reference
             } else {
@@ -328,6 +326,25 @@ impl Run<'_> {
 
     fn receipt(&self, id: &str) -> PathBuf {
         self.args.run.join("tasks").join(format!("{id}.json"))
+    }
+
+    fn assignment_kind(&self, task: &Task, previous: &Record) -> Result<Kind> {
+        let Some(batch) = self.batch else {
+            return Ok(Kind::Standard);
+        };
+        if task.id == batch.root
+            && let Some(notes) = batch.notes
+        {
+            return Ok(Kind::WithAdvice(notes.flags.clone()));
+        }
+        if batch.proposed.is_some_and(|ids| ids.contains(&task.id))
+            && !previous.refuting
+            && let Some(notes) =
+                findings::previous(&self.args.run, previous, task, &self.plan.revision)?
+        {
+            return Ok(Kind::Disprove(notes.flags));
+        }
+        Ok(Kind::Standard)
     }
 
     fn record(&mut self, done: Finished) -> Result<Option<String>> {
