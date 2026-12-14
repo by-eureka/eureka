@@ -276,6 +276,12 @@ impl Work {
                 self.sessions.session(&path)?;
             }
         }
+        let peers = dir.join("mathematics/peers");
+        if peers.try_exists()? {
+            for path in directories(&peers)? {
+                self.sessions.session(&path)?;
+            }
+        }
         if dir
             .join("decomposition/conditional/conditional.json")
             .try_exists()?

@@ -104,6 +104,7 @@ pub enum ReportKind {
     Reading,
     Mathematics(Research),
     OutlineReview(Research),
+    PeerReply(Research),
     ProofPlan,
     Writeup,
 }
@@ -131,8 +132,8 @@ struct Session<'a> {
     tools: Tools<'a>,
 }
 
-/// No proof workspace, shell, peer or helper. Mathematical planning may
-/// use search and disposable Lean files. A report is never a proof submission.
+/// No proof workspace or shell. A mathematical planner may use the research
+/// tools provided for its session. A report is never a proof submission.
 pub async fn report(
     client: &Client,
     max_turns: usize,
@@ -156,6 +157,7 @@ pub async fn report(
         ReportKind::Reading => ("Reader", "review", None),
         ReportKind::Mathematics(tools) => ("Mathematician", "outline", Some(tools)),
         ReportKind::OutlineReview(tools) => ("Reviewer", "check_outline", Some(tools)),
+        ReportKind::PeerReply(tools) => ("Peer", "answer_question", Some(tools)),
         ReportKind::ProofPlan => ("Planner", "decompose", None),
         ReportKind::Writeup => ("Author", "writeup", None),
     };
@@ -495,7 +497,7 @@ async fn run_loop(
                 // An experiment observes cancellation itself. Give it time
                 // to close its private sandbox before dropping the call.
                 _ = ctx.stop.cancelled(), if matches!(ctx.tools, Tools::Workspace { .. }) => { return Ok(Termination::Cancelled); }
-                output = invoke(call_id, name, arguments, outcome.turns, ctx) => output,
+                output = invoke(call_id, name, arguments, outcome.turns, &specs, ctx) => output,
             };
             items.push(Item::output(call_id, output));
             if let Some(ending) = ctx.ending.lock().unwrap().as_ref() {
@@ -521,6 +523,7 @@ async fn invoke(
     name: &str,
     arguments: &str,
     turn: usize,
+    offered: &[Value],
     ctx: &Session<'_>,
 ) -> String {
     let started = Instant::now();
@@ -542,6 +545,7 @@ async fn invoke(
             Tools::Report(form, research) => {
                 if name != "finish_report"
                     && let Some(research) = research
+                    && offered.iter().any(|spec| spec["name"] == name)
                 {
                     return research.call(name, args, ctx.stop).await;
                 }
@@ -552,8 +556,14 @@ async fn invoke(
             }
         }
     };
-    // Longer than the maximum shell timeout, so this only fires for a stuck tool.
-    let output = match tokio::time::timeout(std::time::Duration::from_secs(1830), call).await {
+    // The shell watchdog must not drop a nested session midway through
+    // closing an experiment. It has its own per-call limits and cancellation.
+    let result = if matches!(ctx.tools, Tools::Report(..)) && name == "ask_peer" {
+        Ok(call.await)
+    } else {
+        tokio::time::timeout(std::time::Duration::from_secs(1830), call).await
+    };
+    let output = match result {
         Ok(result) => result.unwrap_or_else(|e| format!("ERROR: {e:#}")),
         Err(_) => {
             ctx.stop.cancel();

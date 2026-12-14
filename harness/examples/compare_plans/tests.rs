@@ -84,6 +84,7 @@ fn count_all_model_work_including_failed_repairs_but_exclude_the_readers() -> Re
     session(run, "review/reader", "Reader", "review")?;
     session(run, "mathematics", "Mathematician", "outline")?;
     session(run, "mathematics/critique", "Reviewer", "check_outline")?;
+    session(run, "mathematics/peers/1", "Peer", "answer_question")?;
     session(run, "planner-1", "Planner", "decompose")?;
     session(
         run,
@@ -112,8 +113,12 @@ fn count_all_model_work_including_failed_repairs_but_exclude_the_readers() -> Re
     )?;
     let mut work = Work::default();
     work.proof_search(run, run)?;
-    assert_eq!(work.sessions.total.turns, 18);
-    assert_eq!(work.sessions.total.usage.output_tokens, 120);
+    assert_eq!(work.sessions.total.turns, 21);
+    assert_eq!(work.sessions.total.usage.output_tokens, 140);
+    assert_eq!(
+        work.sessions.by_model["model"]["Peer/answer_question"].turns,
+        3
+    );
     assert_eq!(
         work.sessions.by_model["model"]["Reviewer/check_outline"].turns,
         3
@@ -125,7 +130,7 @@ fn count_all_model_work_including_failed_repairs_but_exclude_the_readers() -> Re
     assert_eq!(graph.reused, ["base"]);
     assert!(work.sessions.estimate(&BTreeMap::new()).is_err());
     let prices = serde_json::from_value(json!({"model":{"input":1.0,"cached":0.1,"output":2.0}}))?;
-    assert!((work.sessions.estimate(&prices)? - 354.0 / 1e6).abs() < 1e-12);
+    assert!((work.sessions.estimate(&prices)? - 413.0 / 1e6).abs() < 1e-12);
     Ok(())
 }
 

@@ -3,7 +3,7 @@
 use super::Claim;
 use anyhow::{Context, Result, ensure};
 use harness::{
-    agent::research::WebSearch,
+    agent::research::{PeerLimits, WebSearch},
     responses::{Client, ModelConfig, OPENAI_URL, bearer_key},
 };
 use serde::{Deserialize, Serialize};
@@ -39,6 +39,8 @@ pub(in crate::swarm::latex) struct Settings {
     pub(super) lean_experiments: Option<NonZeroU32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) outline_review_turns: Option<NonZeroUsize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) peer_questions: Option<PeerLimits>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) web_search: Option<WebSearch>,
 }

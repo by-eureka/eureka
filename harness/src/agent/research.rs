@@ -12,14 +12,17 @@ use tokio_util::sync::CancellationToken;
 
 mod experiment;
 mod library;
+mod peer;
 pub use experiment::Experiments;
 pub use library::Library;
+pub use peer::{Observation, PeerLimits, Peers};
 
 #[derive(Default, Clone)]
 pub struct Research {
     pub library: Option<Library>,
     pub web_search: Option<WebSearch>,
     pub experiments: Option<Arc<Experiments>>,
+    pub peers: Option<Arc<Peers>>,
 }
 
 impl Research {
@@ -30,6 +33,9 @@ impl Research {
         if let Some(spec) = self.experiments.as_ref().and_then(|lean| lean.spec()) {
             tools.push(definition(&spec));
         }
+        if let Some(spec) = self.peers.as_ref().and_then(|peers| peers.spec()) {
+            tools.push(definition(&spec));
+        }
     }
 
     pub(super) async fn call(
@@ -38,11 +44,16 @@ impl Research {
         args: Value,
         stop: &CancellationToken,
     ) -> Result<String> {
-        match (name, &self.library, &self.experiments) {
-            ("search_library", Some(library), _) => library.search(args).await,
-            ("lean_experiment", _, Some(lean)) => lean.run(args, stop).await,
-            _ => bail!("unknown tool `{name}`"),
+        if let ("search_library", Some(library)) = (name, &self.library) {
+            return library.search(args).await;
         }
+        if let ("lean_experiment", Some(lean)) = (name, &self.experiments) {
+            return lean.run(args, stop).await;
+        }
+        if let ("ask_peer", Some(peers)) = (name, &self.peers) {
+            return peers.ask(args, self.experiments.clone(), stop).await;
+        }
+        bail!("unknown tool `{name}`")
     }
 }
 

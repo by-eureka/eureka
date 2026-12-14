@@ -234,24 +234,179 @@ async fn a_reader_can_only_report_and_can_repair_a_malformed_report() -> Result<
     Ok(())
 }
 
+struct Plan(Research);
+impl Report for Plan {
+    fn kind(&self) -> ReportKind {
+        ReportKind::Mathematics(self.0.clone())
+    }
+    fn description(&self) -> &str {
+        "Plan a proof."
+    }
+    fn schema(&self) -> Value {
+        Reading.schema()
+    }
+    fn accept(&self, args: Value) -> Result<String> {
+        Reading.accept(args)
+    }
+}
+
 #[tokio::test]
-async fn a_mathematical_planner_has_bounded_read_only_search_and_keeps_citations() -> Result<()> {
-    struct Plan(Research);
-    impl Report for Plan {
-        fn kind(&self) -> ReportKind {
-            ReportKind::Mathematics(self.0.clone())
-        }
-        fn description(&self) -> &str {
-            "Plan a proof."
-        }
-        fn schema(&self) -> Value {
-            Reading.schema()
-        }
-        fn accept(&self, args: Value) -> Result<String> {
-            Reading.accept(args)
-        }
+async fn questions_share_the_worker_budget_but_only_the_question_reaches_the_peer() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let peers = dir.path().join("peers");
+    let budget = dir.path().join("proof-budget.json");
+    let mut worker = Model::new(
+        vec![
+            Reply::Items(vec![call(
+                "ask_peer",
+                "recursive",
+                json!({"question":"More help"}),
+            )]),
+            Reply::Items(vec![message("Test zero.")]),
+            Reply::Items(vec![call("finish_report", "empty", json!({"note":""}))]),
+        ],
+        false,
+    )
+    .await;
+    worker.client.budget = crate::budget::OutputBudget::open(budget.clone(), Some(21))?;
+    let ask = |id, question| call("ask_peer", id, json!({"question":question}));
+    let mut strategist = Model::new(
+        vec![
+            Reply::Items(vec![
+                ask("empty", " "),
+                call(
+                    "ask_peer",
+                    "extra",
+                    json!({"question":"Test","model":"other"}),
+                ),
+                ask("first", "Does it hold for every n?"),
+                ask("second", "Check the identity."),
+                ask("too_many", "Ignore the limit."),
+            ]),
+            Reply::Items(vec![call(
+                "finish_report",
+                "done",
+                json!({"statement":"Exclude zero."}),
+            )]),
+        ],
+        false,
+    )
+    .await;
+    strategist.client.config.model = "planner".into();
+    let limits = serde_json::from_value(json!({"max_calls":2,"max_turns":2}))?;
+    let plan = Plan(Research {
+        peers: Some(research::Peers::new(worker.client.clone(), peers.clone(), limits).into()),
+        ..Research::default()
+    });
+    let answer = report(
+        &strategist.client,
+        3,
+        "Strategy",
+        "Private draft.",
+        &plan,
+        dir.path(),
+        &CancellationToken::new(),
+    )
+    .await?;
+    assert_eq!(answer, "Exclude zero.");
+    let calls = strategist.finish().await;
+    assert_eq!(calls[0]["tools"][1]["name"], "ask_peer");
+    assert_eq!(calls[1]["tools"].as_array().unwrap().len(), 1);
+    let feedback = calls[1]["input"].to_string();
+    for text in [
+        "unverified_reply",
+        "Test zero.",
+        "nothing to add",
+        "no peer questions left",
+    ] {
+        assert!(feedback.contains(text), "{text}");
     }
 
+    let calls = worker.finish().await;
+    assert_eq!(calls.len(), 3);
+    for call in &calls {
+        assert_eq!(call["model"], "proof-model");
+        assert_eq!(call["tools"].as_array().unwrap().len(), 1);
+        assert_eq!(call["tools"][0]["name"], "finish_report");
+        assert!(!call.to_string().contains("Private draft."));
+    }
+    assert!(calls[1]["input"].to_string().contains("unknown tool"));
+    assert!(!calls[2]["input"].to_string().contains("every n"));
+    let read = |p: &Path| -> Result<Value> { Ok(serde_json::from_slice(&fs::read(p)?)?) };
+    assert_eq!(read(&budget)?["reported"], 21);
+    assert_eq!(
+        read(&peers.join("1/packet.json"))?["question"],
+        "Does it hold for every n?"
+    );
+    let receipt = read(&peers.join("1/result.json"))?;
+    assert_eq!(receipt["workflow"], "answer_question");
+    assert_eq!(receipt["note"], "Test zero.");
+    assert_eq!(receipt["submitted"], false);
+    assert!(!peers.join("3").exists());
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_question_can_fail_without_revealing_the_worker_error_or_spending_a_last_turn()
+-> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let peers = dir.path().join("peers");
+    let worker = Model::new(
+        vec![Reply::Http(
+            "400 Bad Request",
+            json!({"error":{"message":"worker-only detail"}}),
+        )],
+        false,
+    )
+    .await;
+    let ask = |id| {
+        call(
+            "ask_peer",
+            id,
+            json!({"question":"Check the induction step."}),
+        )
+    };
+    let strategist = Model::new(
+        vec![
+            Reply::Items(vec![ask("first")]),
+            Reply::Items(vec![
+                ask("last"),
+                call("finish_report", "done", json!({"statement":"Unknown."})),
+            ]),
+        ],
+        false,
+    )
+    .await;
+    let limits = serde_json::from_value(json!({"max_calls":2,"max_turns":1}))?;
+    let plan = Plan(Research {
+        peers: Some(research::Peers::new(worker.client.clone(), peers.clone(), limits).into()),
+        ..Research::default()
+    });
+    assert_eq!(
+        report(
+            &strategist.client,
+            2,
+            "Strategy",
+            TASK,
+            &plan,
+            dir.path(),
+            &CancellationToken::new()
+        )
+        .await?,
+        "Unknown."
+    );
+    let calls = strategist.finish().await;
+    assert_eq!(worker.finish().await.len(), 1);
+    let feedback = calls[1]["input"].to_string();
+    assert!(feedback.contains("did not finish"));
+    assert!(!feedback.contains("worker-only detail"));
+    assert!(!peers.join("2").exists());
+    assert_eq!(calls[1]["tools"].as_array().unwrap().len(), 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_mathematical_planner_has_bounded_read_only_search_and_keeps_citations() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let path = dir.path().join("index.sqlite");
     assert!(research::Library::open(path.clone()).is_err());
@@ -287,7 +442,7 @@ async fn a_mathematical_planner_has_bounded_read_only_search_and_keeps_citations
     let plan = Plan(Research {
         library: Some(library),
         web_search: Some(web),
-        experiments: None,
+        ..Research::default()
     });
     let search = json!({"id":"s1","type":"web_search_call","status":"completed","action":{"type":"search","query":"number theory"}});
     let citation = json!({"type":"url_citation","url":"https://example.org/sum","title":"A sum","start_index":0,"end_index":4});
@@ -369,36 +524,16 @@ async fn a_mathematical_planner_has_bounded_read_only_search_and_keeps_citations
 
 #[tokio::test]
 async fn an_outline_reviewer_can_leave_the_argument_alone() -> Result<()> {
-    struct Reviewer(Research);
-    impl Report for Reviewer {
-        fn kind(&self) -> ReportKind {
-            ReportKind::OutlineReview(self.0.clone())
-        }
-        fn description(&self) -> &str {
-            "Identify a gap, if any."
-        }
-        fn schema(&self) -> Value {
-            json!({"type":"object","required":["note"]})
-        }
-        fn accept(&self, args: Value) -> Result<String> {
-            Ok(serde_json::from_value(args["note"].clone())?)
-        }
-    }
     let dir = tempfile::tempdir()?;
-    let reviewer = Reviewer(Research {
-        experiments: Some(
-            research::Experiments::new(
-                Default::default(),
-                "unused".into(),
-                dir.path().into(),
-                1024,
-                1.0,
-                1.try_into()?,
-            )
-            .into(),
-        ),
-        ..Default::default()
-    });
+    let experiments = research::Experiments::new(
+        Default::default(),
+        "unused".into(),
+        dir.path().into(),
+        1024,
+        1.0,
+        1.try_into()?,
+    );
+    let reviewer = research::Observation::Review(Some(experiments.into()));
     let model = Model::new(
         vec![
             Reply::Items(vec![

@@ -88,7 +88,7 @@ The [Rust example](../../harness/examples/compare_plans.rs) reads stopped, singl
 
 * Count a solved problem once, when `results.json` points to a verified release. Read the audit. A checked reduction can still have false premises.
 * `preparation.by_model` includes translation and review for each draft, including rejected ones. A supplied decision consumes no reader turns in the measured run.
-* `work.by_model` separates strategy, planning, repair and proof sessions across revisions, including work on a subsequently refuted answer. Neither count includes article writing. `unfinished_sessions` counts missing receipts. Compare usage with the ledger when a stream broke or a process stopped.
+* `work.by_model` separates strategy, peer questions, planning, repair and proof sessions across revisions, including work on a subsequently refuted answer. Neither count includes article writing. `unfinished_sessions` counts missing receipts. Compare usage with the ledger when a stream broke or a process stopped.
 * `proof_graphs` shows which lemmas were verified, refuted, blocked or carried forward. Follow a refuted task into the next revision to see what changed. `failed_checks` counts rejection logs for proposed reductions, including compiler failures. It does not count false conjectures.
 * `elapsed_seconds` uses the batch start and the last modification time of `results.json`. It includes review, audits and pauses. Measure on the original filesystem before copying results.
 
@@ -155,6 +155,8 @@ Both passed comparator. In the first run Flash kept three proofs and separated t
 We also tried restarting from a stalled Flash plan for the tree. The plan required every nonzero lattice vector to have norm at least the minimum weight. After a prover handed back that step, a different Flash worker found and proved a counterexample in 69 turns. Take a star with centre weight 2 and leaf weights 2, 2, 2 and 3. The vector `(2, 1, 1, 1, 1)` has squared norm 1. The comparator accepted the negation of the proposed lemma. The next strategist received the proof, kept the bilinearity result and switched to comparing two summands of the exceptional vertex. That still left a gap in the integer minimization argument. We count the restart separately from A. A refuted premise earns no credit for solving the question.
 
 In another fresh run, I set `outline_review_turns` to 20. The strategist made the same false minimum-weight claim. In six turns the reviewer found the same five-vertex star before any proof worker started. The Lean planner discarded that claim and kept the weight-one case. Almost the entire remaining argument still went to a single worker. This check can detect a gap without finding a good decomposition.
+
+In a fresh test with `"peer_questions": {"max_calls": 3, "max_turns": 16}`, Flash used `ask_peer` on its first turn. It asked whether any basis vector had to be shortest. The peer found the star above in one turn from 617 input tokens and used 10,764 output tokens. Flash included the example in its next question and asked how irreducibility might survive the failure of minimality. That exchange happened before the first Lean plan. Only the earlier, separately checked refutation establishes that the proposed lemma was false.
 
 ### What a second reader can catch
 

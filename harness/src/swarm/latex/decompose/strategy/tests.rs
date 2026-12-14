@@ -38,6 +38,12 @@ fn search_and_session_limits_are_explicit_per_question() -> Result<()> {
         ("max_sessions", json!(0)),
         ("lean_experiments", json!(0)),
         ("outline_review_turns", json!(0)),
+        ("peer_questions", json!({"max_calls":0,"max_turns":1})),
+        ("peer_questions", json!({"max_calls":1,"max_turns":0})),
+        (
+            "peer_questions",
+            json!({"max_calls":1,"max_turns":2,"model":"other"}),
+        ),
         ("api_key", Value::Null),
         ("model", json!(" ")),
         ("effort", json!("")),
@@ -230,7 +236,7 @@ fn resume_counts_interrupted_consultations_and_preserves_separate_objections() -
 
 #[test]
 fn an_outline_review_can_only_append_an_observation_to_the_same_argument() -> Result<()> {
-    let form = critique::Critique(None);
+    let form = Observation::Review(None);
     let instructions = form.kind();
     let ReportKind::OutlineReview(tools) = instructions else {
         panic!()

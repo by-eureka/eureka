@@ -7,7 +7,7 @@ use anyhow::{Context, Result, ensure};
 use harness::{
     agent::{
         self, Report, ReportKind,
-        research::{Experiments, Library, Research},
+        research::{Experiments, Library, Observation, Peers, Research},
     },
     campaign::{plan::digest, review::validate_text},
     storage::{StagedDir, pin},
@@ -290,6 +290,11 @@ impl<'a> Reviewed<'a> {
                 .map(Library::open)
                 .transpose()?,
             web_search: settings.web_search.clone(),
+            peers: if let Some(limits) = settings.peer_questions {
+                Some(Peers::new(claim.runtime.model_client()?, path.join("peers"), limits).into())
+            } else {
+                None
+            },
             experiments: settings.lean_experiments.map(|limit| {
                 Experiments::new(
                     planner.original.profile.clone(),
@@ -313,7 +318,7 @@ impl<'a> Reviewed<'a> {
             "{}: planning the argument with {}",
             self.target.id, settings.model
         );
-        let critique = critique::Critique(tools.experiments.clone());
+        let experiments = tools.experiments.clone();
         let answer = agent::report(
             &client,
             settings.max_turns.get(),
@@ -345,9 +350,16 @@ impl<'a> Reviewed<'a> {
             && !reply.outline.is_empty()
             && reply.proposal.is_none()
         {
-            critique
-                .examine(claim, &path, packet, &reply.outline, turns, stop)
-                .await?;
+            critique::examine(
+                claim,
+                &path,
+                packet,
+                &reply.outline,
+                turns,
+                experiments,
+                stop,
+            )
+            .await?;
         }
         self.record(&path, &reply)?;
         Ok(Some(reply))
