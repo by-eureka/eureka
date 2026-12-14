@@ -377,10 +377,11 @@ impl Batch {
             .await?;
         loop {
             ensure!(!stop.is_cancelled(), "proof interrupted");
-            let (selected, draft, proposed) = match &strategy {
-                Strategy::Search => (target, None, None),
-                Strategy::Direct(text) => (target, Some(text.as_str()), None),
-                Strategy::Split { target, lemmas, .. } => (target, None, Some(lemmas)),
+            let selected = strategy.target(target);
+            let (draft, proposed) = match &strategy {
+                Strategy::Search => (None, None),
+                Strategy::Direct(text) => (Some(text.as_str()), None),
+                Strategy::Split { lemmas, .. } => (None, Some(lemmas)),
             };
             // A checked split already has a proof of the root under its premises.
             // Challenge those premises. On a direct attempt only a translator's

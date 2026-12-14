@@ -187,57 +187,66 @@ impl Batch {
         decision: &Path,
         stop: &CancellationToken,
     ) -> Result<(Strategy, PathBuf)> {
-        let mut prior = None;
-        let mut current = dir.to_path_buf();
+        let mut strategy = self
+            .strategy(claim, dir, original, decision, stop, None)
+            .await?
+            .unwrap_or(Strategy::Search);
+        let mut run = dir.join("proof");
         let mut index = 0;
         loop {
             ensure!(!stop.is_cancelled(), "proof interrupted");
-            let strategy = self
-                .strategy(claim, &current, original, decision, stop, prior.as_ref())
-                .await?;
-            let run = current.join("proof");
-            let (target, lemmas) = match &strategy {
-                Strategy::Split { target, lemmas, .. } => (target, lemmas),
-                _ => (original, &BTreeSet::new()),
-            };
-            if let Some(previous) = prior.as_ref()
-                && !run.try_exists()?
-            {
-                revise(
-                    claim.repo,
-                    std::slice::from_ref(&previous.source),
-                    &target.plan,
-                    &[],
-                    Some(&run),
-                )?;
-            }
-
             index += 1;
-            current = dir.join(format!("revision-{index}"));
-            let saved = current.try_exists()?;
-            if !saved && self.decompose == 0 && lemmas.is_empty() {
-                return Ok((strategy, run));
-            }
-            prior = Retired::open(claim.repo, target, &run, lemmas)?;
-            let Some(previous) = &prior else {
+            let next = dir.join(format!("revision-{index}"));
+            let next_run = next.join("proof");
+            // A rejected or interrupted planner leaves diagnostics, but no
+            // selected revision. The old proof remains resumable.
+            let saved = next.join("decomposition/sketch.json").try_exists()?
+                || next_run.join("report.json").try_exists()?;
+            let lemmas = match &strategy {
+                Strategy::Split { lemmas, .. } => lemmas,
+                _ if self.decompose > 0 || saved => &BTreeSet::new(),
+                _ => return Ok((strategy, run)),
+            };
+            let target = strategy.target(original);
+            let Some(previous) = Retired::open(claim.repo, target, &run, lemmas)? else {
                 ensure!(
                     !saved,
                     "cannot resume {}: previous proof changed",
-                    current.display()
+                    next.display()
                 );
                 return Ok((strategy, run));
             };
-            if saved {
-                continue;
+
+            let viable = matches!(previous.reason, Reason::Exhausted(_));
+            if !saved {
+                if self.decompose == 0 && viable {
+                    return Ok((strategy, run));
+                }
+                let fallback = dir.join("fallback");
+                if self.decompose == 0 || fallback.try_exists()? {
+                    return Ok((Strategy::Search, fallback));
+                }
+                fs::create_dir_all(&next)?;
             }
-            if self.decompose == 0 && matches!(previous.reason, Reason::Exhausted(_)) {
-                return Ok((strategy, run));
+
+            let proposal = self
+                .strategy(claim, &next, original, decision, stop, Some(&previous))
+                .await?;
+            strategy = match proposal {
+                Some(replacement) => replacement,
+                None if viable => return Ok((strategy, run)),
+                None => Strategy::Search,
+            };
+            if !next_run.try_exists()? {
+                revise(
+                    claim.repo,
+                    &[previous.source],
+                    &strategy.target(original).plan,
+                    &[],
+                    Some(&next_run),
+                )?;
             }
-            let fallback = dir.join("fallback");
-            if self.decompose == 0 || fallback.try_exists()? {
-                return Ok((Strategy::Search, fallback));
-            }
-            fs::create_dir(&current)?;
+            run = next_run;
         }
     }
 }

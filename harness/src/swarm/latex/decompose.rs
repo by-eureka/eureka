@@ -57,6 +57,25 @@ struct Planner<'a> {
     prior: Option<&'a Retired>,
 }
 
+/// A double-escaped file can survive a repair round if the only feedback
+/// is Lean's "unexpected token". Diagnose it at the tool boundary. Never
+/// unescape the file here, since strings in Lean may contain real escapes.
+fn check_import(field: &str, code: &str) -> Result<()> {
+    if let Some((module, _)) = code
+        .trim_start()
+        .strip_prefix("import ")
+        .and_then(|s| s.split_once(r"\n"))
+        && module
+            .chars()
+            .all(|c| c.is_alphanumeric() || "_. '".contains(c))
+    {
+        anyhow::bail!(
+            r"{field} has a literal \n after its import. Use actual line breaks in the Lean file. In JSON encode each newline once as \n."
+        )
+    }
+    Ok(())
+}
+
 impl Planner<'_> {
     fn expand(&self, sketch: &Sketch) -> Result<(Plan, String)> {
         ensure!(
@@ -213,6 +232,10 @@ impl Report for Planner<'_> {
             "at most {} lemmas",
             self.limit
         );
+        check_import("solution", &sketch.solution)?;
+        for lemma in &sketch.lemmas {
+            check_import(&lemma.id, &lemma.lean)?;
+        }
         if !sketch.reuse.is_empty() {
             self.prior.context("no prior split")?.resolve(&mut sketch)?;
         }
@@ -231,6 +254,15 @@ pub(super) enum Strategy {
         conditional: PathBuf,
         lemmas: BTreeSet<String>,
     },
+}
+
+impl Strategy {
+    pub(super) fn target<'a>(&'a self, original: &'a Target) -> &'a Target {
+        match self {
+            Self::Split { target, .. } => target,
+            _ => original,
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -281,6 +313,8 @@ impl Claim<'_> {
 }
 
 impl Batch {
+    /// None means that every proposal failed the Lean check. This is
+    /// different from a planner deliberately choosing direct search.
     async fn strategy(
         &self,
         claim: &Claim<'_>,
@@ -289,12 +323,12 @@ impl Batch {
         decision: &Path,
         stop: &CancellationToken,
         prior: Option<&Retired>,
-    ) -> Result<Strategy> {
+    ) -> Result<Option<Strategy>> {
         let dest = dir.join("decomposition");
         let saved = dest.join("sketch.json");
         let resuming = saved.try_exists()?;
         if !resuming && (self.decompose == 0 || dir.join("proof/report.json").try_exists()?) {
-            return Ok(Strategy::Search);
+            return Ok(Some(Strategy::Search));
         }
         let (plan, hash) = Plan::load(&target.plan, claim.repo)?;
         ensure!(hash == target.hash, "question changed before planning");
@@ -306,7 +340,7 @@ impl Batch {
         };
         if resuming {
             let sketch: Sketch = serde_json::from_slice(&fs::read(saved)?)?;
-            return planner.prepare(claim.repo, &dest, &sketch);
+            return planner.prepare(claim.repo, &dest, &sketch).map(Some);
         }
         let mut packet = planner.packet(claim.repo)?;
         if let Some(notes) = &target.notes {
@@ -355,11 +389,11 @@ impl Batch {
             }
             pin(&stage.path().join("sketch.json"), report.as_bytes())?;
             stage.publish()?;
-            return planner.prepare(claim.repo, &dest, &sketch);
+            return planner.prepare(claim.repo, &dest, &sketch).map(Some);
         }
         // Retain the rejected drafts and diagnostics, but never schedule them.
-        eprintln!("{}: no checked split, using direct proof search", target.id);
-        Ok(Strategy::Search)
+        eprintln!("{}: no proposed split passed the Lean check", target.id);
+        Ok(None)
     }
 }
 
@@ -403,9 +437,14 @@ mod tests {
             json!({"lemmas":[lemma,dependent,lemma],"solution":solution}),
             json!({"lemmas":[],"root":"other"}),
             json!({"lemmas":[dependent],"solution":solution}),
+            json!({"lemmas":[],"solution":r"import Mathlib\ntheorem root : True := trivial"}),
+            json!({"lemmas":[{"id":"bad","theorem":"aux","lean":r"import A.B\n\ntheorem aux : True := by sorry"}],"solution":solution}),
         ] {
             assert!(planner.accept(invalid).is_err());
         }
+        check_import("solution", "import Mathlib\n#check \"\\n\"")?;
+        check_import("solution", r"import Mathlib -- literal \n")?;
+        check_import("solution", r"import «contains\n»")?;
         for (field, value) in [
             ("id", json!("../escape")),
             ("id", json!("root")),

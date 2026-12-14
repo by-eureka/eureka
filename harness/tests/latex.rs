@@ -681,6 +681,7 @@ async fn a_stalled_proof_can_split_on_restart_and_keep_its_solved_sibling() -> R
     let opts = ["--jobs", "1", "--max-empty-turns", "1", "--decompose", "2"];
     let model = Model::new(
         vec![
+            sketch(json!([]), r"import Std\ntheorem answer : 1 + 1 = 2 := rfl"),
             sketch(
                 json!([
                     {"id":"base","theorem":"addOne","lean":base},
@@ -706,11 +707,36 @@ async fn a_stalled_proof_can_split_on_restart_and_keep_its_solved_sibling() -> R
         Ok(packet["previous_split"].clone())
     };
     let calls = model.finish().await;
-    assert_eq!(calls.len(), 3);
+    assert_eq!(calls.len(), 4);
+    assert!(calls[1]["input"].to_string().contains("actual line breaks"));
     assert_eq!(feedback(&calls[0])?["exhausted"], json!(["question"]));
     let failed = result(&work)?;
     assert_eq!(failed["status"], "unproved");
     assert!(failed.get("refuted_lemma").is_none());
+
+    // A rejected repair does not retire the previous reduction. The
+    // second reply has to go to the step worker, with base already solved.
+    let model = Model::new(
+        vec![
+            sketch(
+                json!([{"id":"bad","theorem":"successor","lean":step}]),
+                &TARGET.replace("sorry", "exact unknownProof"),
+            ),
+            clipped(),
+        ],
+        false,
+    )
+    .await;
+    assert!(
+        !run_with(repo, &work, &model.client.config.base_url, &opts)
+            .await?
+            .status
+            .success()
+    );
+    let calls = model.finish().await;
+    assert_eq!(calls.len(), 2);
+    assert_eq!(result(&work)?["report"], failed["report"]);
+    assert!(!work.join("revision-2/proof").exists());
 
     let model = Model::new(
         vec![Reply::Items(vec![call(
