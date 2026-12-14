@@ -610,17 +610,18 @@ async fn only_a_checked_reduction_can_send_work_to_peers() -> Result<()> {
     assert!(!work.join("decomposition").exists());
 
     let left = "theorem addOne : (1 : Nat) + 1 = Nat.succ 1 := by sorry\n";
-    let right = "theorem succOne : Nat.succ 1 = 2 := by sorry\n";
+    // The second proof uses the first, so its axioms will include sorryAx
+    // transitively at planning time. It needs replay, not a second worker.
+    let right = "theorem succOne : Nat.succ 1 = 2 := by exact addOne.symm.trans rfl\n";
     let lemmas = json!([
         {"id":"left","theorem":"addOne","lean":left},
-        {"id":"right","theorem":"succOne","lean":right},
+        {"id":"right","theorem":"succOne","lean":right,"imports":["left"]},
     ]);
     let solution = TARGET.replace("sorry", "exact addOne.trans succOne");
     let model = Model::new(
         vec![
             sketch(lemmas.clone(), &solution),
             proof(&left.replace("sorry", "rfl")),
-            proof(&right.replace("sorry", "rfl")),
         ],
         false,
     )
@@ -629,15 +630,22 @@ async fn only_a_checked_reduction_can_send_work_to_peers() -> Result<()> {
     let opts = ["--jobs", "1", "--decompose", "2"];
     assert!(run_with(repo, &work, &url, &opts).await?.status.success());
     let calls = model.finish().await;
-    assert_eq!(calls.len(), 3);
+    assert_eq!(calls.len(), 2);
     assert_eq!(calls[0]["tools"].as_array().unwrap().len(), 1);
     let read =
         |file: &str| -> Result<Value> { Ok(serde_json::from_slice(&fs::read(work.join(file))?)?) };
     let conditional = read("decomposition/conditional/conditional.json")?;
     assert_eq!(conditional["status"], "conditional");
     assert_eq!(conditional["assumed_tasks"], json!(["left", "right"]));
+    assert_eq!(conditional["replay_imports"], json!(["right"]));
     let report = read("proof/report.json")?;
     assert_eq!(report["tasks"].as_object().unwrap().len(), 3);
+    assert!(
+        report["tasks"]["right"]["evidence"]["note"]
+            .as_str()
+            .unwrap()
+            .contains("comparator replay")
+    );
     assert!(
         report["tasks"]["question"]["evidence"]["note"]
             .as_str()

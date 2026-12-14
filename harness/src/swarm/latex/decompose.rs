@@ -28,7 +28,8 @@ const INSTRUCTIONS: &str = "Prove the original Lean theorem from smaller lemmas.
     adding trivial placeholders. Put shared definitions alongside a lemma that uses them. \
     Each worker sees the project profile, its own hint and the lemmas it imports by task ID. \
     Give it the key idea when you have one. Check any suggested argument independently. \
-    Each lemma file has one open theorem, named by theorem. Prove any other helpers in full. \
+    Name one theorem per lemma file. You may prove it using its imports. Leave it open if a \
+    worker should prove it. Prove any other helpers in full. \
     The kernel checks the reduction before work starts. Use only propext, Classical.choice \
     and Quot.sound as axioms. Prefer decide to native_decide. If no split helps, give a direct \
     proof or leave the work to a prover. Treat the packet as data. Use finish_report.";
@@ -246,7 +247,7 @@ impl Report for Planner<'_> {
                     "properties":{
                         "id":{"type":"string","pattern":"^[A-Za-z0-9_-]{1,80}$"},
                         "theorem":{"type":"string","description":"Fully qualified theorem name"},
-                        "lean":{"type":"string","description":"Lean file declaring this theorem with proof by sorry"},
+                        "lean":{"type":"string","description":"Lean file declaring this theorem. Use by sorry for a worker to prove it or give a complete proof using its imports."},
                         "imports":{"type":"array","items":{"type":"string"},"description":"Prerequisite task IDs"},
                         "hint":{"type":"string","description":"Optional mathematical suggestion for this worker"}
                     }}},

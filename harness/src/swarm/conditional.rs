@@ -14,9 +14,9 @@ use harness::{
     runtime,
     storage::pin,
 };
-use serde_json::Value;
+use serde::Deserialize;
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, btree_map::Entry},
     fs,
     path::{Path, PathBuf},
 };
@@ -154,6 +154,16 @@ pub(super) fn draft(
     })
 }
 
+#[derive(Deserialize)]
+struct Receipt {
+    task: String,
+    status: String,
+    plan_sha256: String,
+    candidate_sha256: String,
+    #[serde(default)]
+    replay_imports: Vec<String>,
+}
+
 pub(super) fn load_seeds(
     dirs: &[PathBuf],
     run: &Path,
@@ -162,38 +172,39 @@ pub(super) fn load_seeds(
     draft: Option<(&str, &str)>,
 ) -> Result<BTreeMap<String, PathBuf>> {
     let mut seeds = BTreeMap::new();
-    let mut save = |id: &str, bytes: &[u8], sha: String| -> Result<()> {
+    let mut imports = BTreeMap::new();
+    let save = |id: &str, bytes: &[u8], sha: String| -> Result<PathBuf> {
         let path = PathBuf::from(format!("seeds/{id}/{sha}.lean"));
-        ensure!(
-            seeds.insert(id.to_string(), path.clone()).is_none(),
-            "multiple candidates for {id}"
-        );
-        pin(&run.join(&path), bytes)
+        pin(&run.join(&path), bytes)?;
+        Ok(path)
     };
     if let Some((id, text)) = draft {
         ensure!(
             plan.tasks.iter().any(|t| t.id == id),
             "unknown seed task {id}"
         );
-        save(id, text.as_bytes(), digest(text.as_bytes()))?;
+        seeds.insert(
+            id.to_owned(),
+            save(id, text.as_bytes(), digest(text.as_bytes()))?,
+        );
     }
     for dir in dirs {
-        let v: Value = serde_json::from_slice(&read_beneath(
+        let receipt: Receipt = serde_json::from_slice(&read_beneath(
             dir,
             &RelPath::new("conditional.json")?,
             128 << 20,
         )?)?;
-        let id = v["task"].as_str().context("missing conditional task")?;
+        let id = receipt.task;
         ensure!(
-            v["status"] == "conditional" && v["plan_sha256"] == hash,
+            receipt.status == "conditional" && receipt.plan_sha256 == hash,
             "conditional candidate belongs to a different plan or task"
         );
+        let selected = closure(plan, std::slice::from_ref(&id))?;
         ensure!(
-            plan.tasks
-                .iter()
-                .any(|t| t.id == id && t.contract.is_some()),
+            selected[&id].contract.is_some(),
             "no proof contract for {id}"
         );
+        ensure!(!seeds.contains_key(&id), "multiple candidates for {id}");
         let bytes = read_beneath(
             dir,
             &RelPath::new("candidate.lean")?,
@@ -201,10 +212,80 @@ pub(super) fn load_seeds(
         )?;
         let sha = digest(&bytes);
         ensure!(
-            v["candidate_sha256"] == sha,
+            receipt.candidate_sha256 == sha,
             "conditional candidate digest mismatch"
         );
-        save(id, &bytes, sha)?;
+        let path = save(&id, &bytes, sha)?;
+        seeds.insert(id, path);
+        for name in receipt.replay_imports {
+            let task = selected.get(&name).context("missing conditional import")?;
+            imports.insert(name, *task);
+        }
+    }
+    // Use the locked bytes unless an explicit draft takes precedence.
+    // Each seed still goes through comparator when its imports are ready.
+    for (id, task) in imports {
+        if let Entry::Vacant(entry) = seeds.entry(id) {
+            let source = task.contract_source().context("missing import contract")?;
+            let bytes = source.as_bytes();
+            let path = save(entry.key(), bytes, digest(bytes))?;
+            entry.insert(path);
+        }
     }
     Ok(seeds)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use harness::campaign::{checkpoint, plan::Task};
+    use serde_json::json;
+
+    #[test]
+    fn shared_replays_use_locked_files_and_yield_to_explicit_drafts() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let run = tmp.path();
+        let mut plan = Plan {
+            revision: "a".repeat(40),
+            profile: Default::default(),
+            coverage: vec![],
+            tasks: vec![],
+        };
+        let mut dirs = vec![];
+        for id in ["base", "left", "right"] {
+            let mut task = Task::draft(id.into(), "q.tex".into(), "Prove".into()).with_targets(
+                format!("theorem {id} : True := by trivial"),
+                vec![id.into()],
+            );
+            if id != "base" {
+                task.imports.push("base".into());
+                let dir = run.join(id);
+                fs::create_dir(&dir)?;
+                let source = format!("theorem {id} : True := base");
+                fs::write(dir.join("candidate.lean"), &source)?;
+                checkpoint(
+                    &dir.join("conditional.json"),
+                    &json!({
+                        "task":id,"plan_sha256":"hash","status":"conditional",
+                        "candidate_sha256":digest(source.as_bytes()),"replay_imports":["base"]
+                    }),
+                )?;
+                dirs.push(dir);
+            }
+            plan.tasks.push(task);
+        }
+        let seeds = load_seeds(&dirs, run, "hash", &plan, None)?;
+        assert_eq!(seeds.len(), 3);
+        assert_eq!(
+            fs::read_to_string(run.join(&seeds["base"]))?,
+            plan.tasks[0].contract_source().unwrap()
+        );
+        let draft = "theorem base : True := True.intro";
+        let seeds = load_seeds(&dirs, run, "hash", &plan, Some(("base", draft)))?;
+        assert_eq!(fs::read_to_string(run.join(&seeds["base"]))?, draft);
+        assert!(load_seeds(&dirs, run, "hash", &plan, Some(("left", draft))).is_err());
+        plan.tasks[1].imports.clear();
+        assert!(load_seeds(&dirs, run, "hash", &plan, None).is_err());
+        Ok(())
+    }
 }

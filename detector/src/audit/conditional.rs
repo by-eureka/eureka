@@ -152,6 +152,24 @@ impl Speculate {
         evidence["task"] = json!(self.task);
         evidence["plan_sha256"] = json!(hash);
         evidence["candidate_sha256"] = json!(digest(&candidate));
+        // A planner may have proved a lemma using only its prerequisites.
+        // Direct holes need a worker. Transitive ones disappear when the
+        // imports close. Both paths still require ordinary comparator replay.
+        if self.decision.is_some() {
+            // check_targets has checked ownership of every name in this table.
+            let declarations = observed.index()?;
+            let supplied = |name: &String| {
+                !declarations[name.as_str()]
+                    .body_uses
+                    .iter()
+                    .any(|n| n == "sorryAx")
+            };
+            let replay: Vec<_> = open
+                .iter()
+                .filter(|id| package.targets[*id].iter().all(supplied))
+                .collect();
+            evidence["replay_imports"] = json!(replay);
+        }
         evidence["assumed_tasks"] = json!(open);
         checkpoint(&result.path().join("conditional.json"), &evidence)?;
         result.publish()?;
