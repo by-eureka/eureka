@@ -108,8 +108,13 @@ impl Beam {
 
     /// Use the MCP deadline so the server receives cancellation for this
     /// particular request. Dropping a future would leave the probe running.
-    pub(crate) async fn probe(&self, args: &Value, timeout: std::time::Duration) -> Result<Probe> {
-        let request = CallToolRequest::new(self.request("lean_run_at", args)?);
+    pub(crate) async fn probe(
+        &self,
+        name: &str,
+        args: &Value,
+        timeout: std::time::Duration,
+    ) -> Result<Probe> {
+        let request = CallToolRequest::new(self.request(name, args)?);
         let handle = self
             .service
             .send_request_with_option(request.into(), PeerRequestOptions::with_timeout(timeout))

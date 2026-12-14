@@ -180,7 +180,7 @@ If the search is inconclusive, the planner still gets the original handoff and a
 
 An edited seed or candidate without a handoff, a pending counterexample or an unfinished worker keeps the current plan. So does a failed operator-supplied prerequisite. If Lean rejects every proposed replacement, the workers retry the stalled plan with its verified siblings intact. To give them another round without asking for a new split, resume without `--decompose`. The command follows revisions already saved on disk.
 
-A long calculation in `lean_check` can time out independently of the worker. The default is 180 seconds per command. Workers can set `timeout_seconds` from 1 to 1800. A `timed_out` reply gives no mathematical verdict. After the batch of commands finishes, the harness resets that worker's Beam session. Handles expire, completed replies and source edits survive, and the same worker can try a smaller example. If the reset fails, the attempt stops.
+A long calculation can time out independently of the worker. The default is 180 seconds per command. Workers can set `timeout_seconds` from 1 to 1800 on `lean_check` and the four Beam `lean_run_*` probes. A `timed_out` reply gives no mathematical verdict. After the batch of commands finishes, the harness resets that worker's Beam session. Handles expire, completed replies and source edits survive, and the same worker can try a smaller example. If the reset fails, the attempt stops.
 
 ### Inspect a library lookup
 

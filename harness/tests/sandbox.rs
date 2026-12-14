@@ -156,7 +156,7 @@ async fn timed_out_lean_experiment_leaves_the_same_worker_usable() -> anyhow::Re
     use harness::{
         beam::Beam,
         runtime,
-        tools::{Ctx, LeanCheck, Role, Tool},
+        tools::{BeamTool, Ctx, LeanCheck, Role, Tool},
         trace::Trace,
     };
     use serde_json::{Value, json};
@@ -209,6 +209,33 @@ async fn timed_out_lean_experiment_leaves_the_same_worker_usable() -> anyhow::Re
     assert!(!ctx.stop.is_cancelled());
     let next = check(json!({"text":"#eval answer + 5"})).await?;
     assert!(next.contains("42"), "{next}");
+    let file = ctx
+        .beam
+        .call("lean_update", &json!({"path":"Main.lean"}))
+        .await?;
+    let version = serde_json::from_str::<Value>(&file)?["version"].clone();
+    let probe = ctx
+        .beam
+        .tools()
+        .iter()
+        .find(|s| s.name == "lean_run_at")
+        .unwrap();
+    let direct = BeamTool(probe.clone())
+        .call(
+            json!({
+                "text":"#eval IO.sleep 30000", "timeout_seconds":1,
+                "path":"Main.lean", "line":1, "character":0, "version":version,
+            }),
+            &ctx,
+        )
+        .await?;
+    assert_eq!(
+        serde_json::from_str::<Value>(&direct)?["timed_out"],
+        true,
+        "{direct}"
+    );
+    let next = check(json!({"text":"#eval answer + 6"})).await?;
+    assert!(next.contains("43"), "{next}");
     assert_eq!(fs::read_to_string(root.join("Main.lean"))?, source);
     drop(ctx);
     sandbox.close().await

@@ -454,6 +454,9 @@ async fn a_probe_timeout_discards_stale_handles_but_keeps_completed_replies() ->
     assert_eq!(results[1], json!({"command":"fast","raw":"done"}));
     assert_eq!(results[2]["timed_out"], true);
     assert_eq!(a.log("mcp.jsonl").len(), 1);
+    let single: Value = serde_json::from_str(&finish_probe(&a.ctx, Probe::TimedOut).await?)?;
+    assert_eq!(single["timed_out"], true);
+    assert_eq!(a.log("mcp.jsonl").len(), 2);
     assert!(!a.ctx.stop.is_cancelled());
     a.replies(json!([]));
     assert!(finish_probes(&a.ctx, batch()).await.is_err());
@@ -519,8 +522,14 @@ async fn only_tactic_probes_are_grouped_and_external_tools_keep_the_original_arg
     a.replies(json!(replies));
     let pasted = " intro h\n\u{2003}exact h";
     for name in commands {
+        let tool = BeamTool(spec_for(name));
+        let schema = tool.spec().input_schema;
+        assert_eq!(
+            schema["properties"]["timeout_seconds"].is_object(),
+            name != "another",
+        );
         let result = a
-            .call(&BeamTool(spec_for(name)), json!({"text":pasted}))
+            .call(&tool, json!({"text":pasted, "timeout_seconds":20}))
             .await
             .unwrap();
         assert_eq!(
@@ -554,9 +563,11 @@ async fn only_tactic_probes_are_grouped_and_external_tools_keep_the_original_arg
     assert_eq!(calls[7]["arguments"], json!({"workspace":"catalog"}));
     assert_eq!(calls[7]["name"], "lookup");
     assert_eq!(calls[4]["arguments"]["text"], pasted);
+    assert_eq!(calls[4]["arguments"]["timeout_seconds"], 20);
     let events = a.log("trace.jsonl");
     assert_eq!(events.len(), 4);
     for (call, event) in calls.iter().zip(&events) {
+        assert!(call["arguments"].get("timeout_seconds").is_none());
         assert_eq!(event["event"], "normalized");
         assert_eq!(event["from"], pasted);
         assert_eq!(event["to"], call["arguments"]["text"]);

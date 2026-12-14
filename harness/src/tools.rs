@@ -134,6 +134,18 @@ fn truncate(mut text: String) -> String {
 pub struct BeamTool(pub ToolSpec);
 
 const SYMBOLS: &str = "lean_workspace_symbols";
+const PROBES: &[&str] = &[
+    "lean_run_at",
+    "lean_run_at_handle",
+    "lean_run_with",
+    "lean_run_with_linear",
+];
+const PROBE_TIMEOUT: Duration = Duration::from_secs(180);
+
+fn probe_timeout_schema() -> Value {
+    json!({"type":"integer","minimum":1,"maximum":1800,
+        "description":"Per command. Defaults to 180. A timeout invalidates Lean handles."})
+}
 
 impl Tool for BeamTool {
     fn spec(&self) -> ToolSpec {
@@ -144,6 +156,8 @@ impl Tool for BeamTool {
                 "description":"Continue the same query at next_offset. Defaults to 0."});
             props["locations"] = json!({"type":"boolean",
                 "description":"Include the full source locations. By default only names are returned."});
+        } else if PROBES.contains(&tool.name.as_str()) {
+            tool.input_schema["properties"]["timeout_seconds"] = probe_timeout_schema();
         }
         tool
     }
@@ -157,8 +171,17 @@ impl Tool for BeamTool {
                     .await?;
                 return search.page(&result);
             }
-            let args = normalize_probe(&self.0.name, args, ctx);
-            ctx.beam.call(&self.0.name, &args).await.map(truncate)
+            let name = self.0.name.as_str();
+            if !PROBES.contains(&name) {
+                return ctx.beam.call(name, &args).await.map(truncate);
+            }
+            let timeout = timeout_arg(&args, PROBE_TIMEOUT)?;
+            let mut args = normalize_probe(name, args, ctx);
+            if let Some(fields) = args.as_object_mut() {
+                fields.remove("timeout_seconds");
+            }
+            let reply = ctx.beam.probe(name, &args, timeout).await?;
+            finish_probe(ctx, reply).await
         })
     }
 }
@@ -215,15 +238,7 @@ impl SymbolSearch {
 /// Speculative-execution tools take one tactic node; group sequences so a
 /// model's natural multi-line text runs instead of failing to parse.
 fn normalize_probe(name: &str, mut args: Value, ctx: &Ctx) -> Value {
-    const PROBES: &[&str] = &[
-        "lean_run_at",
-        "lean_run_at_handle",
-        "lean_run_with",
-        "lean_run_with_linear",
-    ];
-    if PROBES.contains(&name)
-        && let Some(text) = args.get("text").and_then(Value::as_str)
-    {
+    if let Some(text) = args.get("text").and_then(Value::as_str) {
         let grouped = tactic_block(text);
         if grouped != text {
             ctx.trace.event(
@@ -475,13 +490,14 @@ impl Tool for LeanCheck {
             "lean_check",
             "Try a Lean command just before the last declaration in the target file. \
              Use `#check @Nat.gcd_comm`, `#eval` on small inputs, or an `example` with tactics. \
-             Each entry in `commands` is one top-level command. They run concurrently and \
-             return in order. Long diagnostics may be truncated. A timeout resets the Lean \
+             Each entry in `commands` is one top-level command. They run independently, \
+             so definitions in one are unavailable to the others. Results are in order. \
+             Long diagnostics may be truncated. A timeout resets the Lean \
              session and invalidates handles. Your source files stay in place. \
              Use this tool instead of a scratch file or `lake env lean`.",
             json!({"type": "object", "properties": {
                 "text": {"type": "string", "description": "One top-level Lean command."},
-                "timeout_seconds": {"type": "integer", "minimum": 1, "maximum": 1800, "description":"Per command. Defaults to 180."},
+                "timeout_seconds": probe_timeout_schema(),
                 "path": {"type": "string", "description": "Declared proof file; defaults to the primary target."},
                 "commands": {"type": "array", "items": {"type": "string"}, "maxItems": 32, "description": "Several independent top-level commands, run concurrently."}
             }, "additionalProperties": false}),
@@ -490,7 +506,7 @@ impl Tool for LeanCheck {
     }
     fn call<'a>(&'a self, args: Value, ctx: &'a Ctx) -> BoxFuture<'a, Result<String>> {
         Box::pin(async move {
-            let timeout = timeout_arg(&args, Duration::from_secs(180))?;
+            let timeout = timeout_arg(&args, PROBE_TIMEOUT)?;
             let mut commands = Vec::new();
             if args.get("text").is_some() {
                 commands.push(str_arg(&args, "text")?);
@@ -528,37 +544,61 @@ impl Tool for LeanCheck {
                 let args = json!({
                     "path": path, "version": version, "line": line, "character": 0, "text": text
                 });
-                (text, ctx.beam.probe(&args, timeout).await)
+                (text, ctx.beam.probe("lean_run_at", &args, timeout).await)
             });
             finish_probes(ctx, futures::future::join_all(probes).await).await
         })
     }
 }
 
-// Beam cancellation is cooperative. Wait for the entire batch, then evict
-// this attempt's workspace once to stop a calculation that ignored it.
+fn timeout_message() -> Value {
+    json!({
+        "timed_out":true,
+        "raw":"Probe timed out. Lean session reset. Sync again and try a smaller computation or increase timeout_seconds."
+    })
+}
+
+// Beam cancellation is cooperative. Evict this attempt's workspace to
+// stop a calculation that ignored it. Never keep a stale handle alive.
+async fn reset_after_timeout(ctx: &Ctx) -> Result<()> {
+    let args = json!({});
+    let reset = ctx.beam.call("lean_drop_workspace", &args);
+    if !matches!(
+        tokio::time::timeout(Duration::from_secs(20), reset).await,
+        Ok(Ok(_))
+    ) {
+        ctx.stop.cancel();
+        bail!("could not reset Lean after probe timeout. Stopping attempt");
+    }
+    Ok(())
+}
+
+async fn finish_probe(ctx: &Ctx, reply: Probe) -> Result<String> {
+    match reply {
+        Probe::Output(text) => Ok(truncate(text)),
+        Probe::TimedOut => {
+            reset_after_timeout(ctx).await?;
+            Ok(timeout_message().to_string())
+        }
+    }
+}
+
+// Reset at most once, after all sibling probes have returned.
 async fn finish_probes(ctx: &Ctx, replies: Vec<(&str, Result<Probe>)>) -> Result<String> {
     if replies
         .iter()
         .any(|(_, r)| matches!(r, Ok(Probe::TimedOut)))
     {
-        let args = json!({});
-        let reset = ctx.beam.call("lean_drop_workspace", &args);
-        if !matches!(
-            tokio::time::timeout(Duration::from_secs(20), reset).await,
-            Ok(Ok(_))
-        ) {
-            ctx.stop.cancel();
-            bail!("could not reset Lean after probe timeout. Stopping attempt");
-        }
+        reset_after_timeout(ctx).await?;
     }
     let mut results = Vec::with_capacity(replies.len());
     for (text, reply) in replies {
         let row = match reply.with_context(|| format!("lean_check command {text:?}"))? {
-            Probe::TimedOut => json!({
-                "command":text,"timed_out":true,
-                "raw":"Probe timed out. Lean session reset. Try a smaller computation or increase timeout_seconds."
-            }),
+            Probe::TimedOut => {
+                let mut row = timeout_message();
+                row["command"] = text.into();
+                row
+            }
             Probe::Output(out) => match serde_json::from_str::<Value>(&out) {
                 Ok(v) if v["success"].is_boolean() && v.get("messages").is_some() => {
                     json!({"command": text, "success": v["success"], "messages": v["messages"]})
