@@ -140,6 +140,7 @@ pub(super) fn draft(
     }
     Ok(Job {
         assignment: Assignment::conditional(plan, task, modules),
+        can_challenge: false,
         seed: None,
         agent,
         helper_budget: 0,

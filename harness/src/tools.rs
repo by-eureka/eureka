@@ -35,6 +35,8 @@ pub enum Ending {
     Submit(Option<String>),
     Handoff(String),
     Report(String),
+    /// The lead saved an objection and has no proof to submit.
+    Abstain,
 }
 
 impl Ending {
@@ -42,6 +44,7 @@ impl Ending {
         match self {
             Self::Submit(note) => note,
             Self::Handoff(note) | Self::Report(note) => Some(note),
+            Self::Abstain => None,
         }
     }
 }

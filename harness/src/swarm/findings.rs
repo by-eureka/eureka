@@ -4,7 +4,7 @@ use futures::future::BoxFuture;
 use harness::{
     beam::ToolSpec,
     campaign::{Record, plan::Task},
-    tools::{Ctx, Tool},
+    tools::{Ctx, Ending, Tool},
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -83,6 +83,7 @@ pub struct Findings {
     revision: String,
     ranges: Vec<(String, [usize; 2])>,
     file: PathBuf,
+    can_challenge: bool,
     flags: Mutex<Vec<Flag>>,
 }
 
@@ -92,12 +93,14 @@ impl Findings {
         revision: String,
         ranges: Vec<(String, [usize; 2])>,
         file: PathBuf,
+        can_challenge: bool,
     ) -> Self {
         Self {
             task,
             revision,
             ranges,
             file,
+            can_challenge,
             flags: Mutex::default(),
         }
     }
@@ -137,29 +140,45 @@ impl Tool for Findings {
     fn spec(&self) -> ToolSpec {
         let paths: std::collections::BTreeSet<_> =
             self.ranges.iter().map(|(path, _)| path).collect();
+        let mut schema = json!({
+            "type": "object",
+            "properties": {
+                "path": {"type": "string", "enum": paths},
+                "line": {"type": "integer", "minimum": 1},
+                "claim": {"type": "string"},
+                "evidence": {"type": "string"},
+                "assumptions": {"type": "string"}
+            },
+            "required": ["path", "line", "claim", "evidence", "assumptions"],
+            "additionalProperties": false
+        });
+        if self.can_challenge {
+            schema["properties"]["counterexample"] = json!({
+                "type": "boolean",
+                "description": "True ends this attempt and requests a separate check of a counterexample to the exact Lean target. Omit for observations about the source, a proof strategy or a stronger statement."
+            });
+        }
         ToolSpec {
             name: "flag_finding".into(),
             description: "Record a mathematical or source-correspondence concern for review. Cite an assigned source line and give a concrete witness or supporting Lean declaration.".into(),
-            input_schema: json!({
-                "type": "object",
-                "properties": {
-                    "path": {"type": "string", "enum": paths},
-                    "line": {"type": "integer", "minimum": 1},
-                    "claim": {"type": "string"},
-                    "evidence": {"type": "string"},
-                    "assumptions": {"type": "string"},
-                    "counterexample": {
-                        "type": "boolean",
-                        "description": "Set true only for a proposed counterexample to your exact Lean target. Check every hypothesis. Omit for observations about the source, a proof strategy or a stronger statement."
-                    }
-                },
-                "required": ["path", "line", "claim", "evidence", "assumptions"],
-                "additionalProperties": false
-            }),
+            input_schema: schema,
             read_only: false,
         }
     }
-    fn call<'a>(&'a self, args: Value, _ctx: &'a Ctx) -> BoxFuture<'a, Result<String>> {
-        Box::pin(async move { self.record(serde_json::from_value(args)?) })
+    fn call<'a>(&'a self, args: Value, ctx: &'a Ctx) -> BoxFuture<'a, Result<String>> {
+        Box::pin(async move {
+            let flag: Flag = serde_json::from_value(args)?;
+            let challenge = flag.counterexample;
+            ensure!(
+                !challenge || self.can_challenge,
+                "omit counterexample for this assignment"
+            );
+            // Keep working if the witness failed validation or could not be saved.
+            let result = self.record(flag)?;
+            if challenge {
+                *ctx.ending.lock().unwrap() = Some(Ending::Abstain);
+            }
+            Ok(result)
+        })
     }
 }

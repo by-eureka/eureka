@@ -107,6 +107,13 @@ fn result(run: &Path) -> Result<Value> {
     Ok(data["question"].take())
 }
 
+fn can_challenge(request: &Value) -> bool {
+    request["tools"].as_array().unwrap().iter().any(|tool| {
+        tool["name"] == "flag_finding"
+            && tool["parameters"]["properties"]["counterexample"].is_object()
+    })
+}
+
 #[tokio::test]
 #[ignore = "requires development Docker image, detector and HARNESS_PACKAGES"]
 async fn a_replacement_translation_inherits_the_draft_and_objections_privately() -> Result<()> {
@@ -205,6 +212,7 @@ async fn a_replacement_translation_inherits_the_draft_and_objections_privately()
     );
     let requests = model.finish().await;
     assert_eq!(requests.len(), 11);
+    assert!(!requests.iter().any(can_challenge));
     for (i, request) in requests.iter().enumerate() {
         let text = request["input"].to_string();
         // The reference check sees only the note and the independent reading.
@@ -737,6 +745,16 @@ async fn a_checked_counterexample_retires_only_the_generated_split() -> Result<(
         &TARGET.replace("sorry", "exact False.elim wrong"),
     ));
     replies.push(Reply::Items(vec![
+        // A rejected finding cannot end the worker's turn.
+        call(
+            "flag_finding",
+            "bad_source_line",
+            json!({
+                "path":"p.tex","line":2,"claim":"Wrong citation.",
+                "evidence":"The file has one line.",
+                "assumptions":"None.", "counterexample":true
+            }),
+        ),
         call(
             "flag_finding",
             "observation",
@@ -755,6 +773,7 @@ async fn a_checked_counterexample_retires_only_the_generated_split() -> Result<(
                 "assumptions":"No hypotheses are needed.", "counterexample":true
             }),
         ),
+        // The valid challenge must end the attempt before this call.
         call("submit", "incomplete", json!({})),
     ]));
     let model = Model::new(replies, false).await;
@@ -765,8 +784,18 @@ async fn a_checked_counterexample_retires_only_the_generated_split() -> Result<(
             .status
             .success()
     );
-    assert_eq!(model.finish().await.len(), 5);
-    assert_eq!(receipt("wrong")?["status"], "failed");
+    let calls = model.finish().await;
+    assert_eq!(calls.len(), 5);
+    assert!(can_challenge(&calls[4]));
+    let failed = receipt("wrong")?;
+    assert_eq!(failed["status"], "failed");
+    let worker = work.join("proof").join(failed["attempt"].as_str().unwrap());
+    let workers = harness::campaign::attempts::worker_dir(&worker, "store")?.unwrap();
+    let end: Value =
+        serde_json::from_slice(&fs::read(workers.join("attempt-000001/result.json"))?)?;
+    assert_eq!(end["termination"], "abstained");
+    assert_eq!(end["status"], "not_submitted");
+    assert!(!fs::read_to_string(worker.join("trace.jsonl"))?.contains("verification_start"));
     assert_eq!(receipt("question")?["status"], "blocked");
     assert!(!work.join("fallback").exists());
     let decision = fs::read(work.join("review/decision.json"))?;
@@ -795,6 +824,7 @@ async fn a_checked_counterexample_retires_only_the_generated_split() -> Result<(
     let calls = model.finish().await;
     assert_eq!(calls.len(), 1);
     assert!(calls[0]["input"].to_string().contains("concern.json"));
+    assert!(!can_challenge(&calls[0]));
     let evidence = receipt("wrong")?;
     assert_eq!(evidence["status"], "refuted");
     assert_eq!(evidence["evidence"]["sha256"], digest(negative.as_bytes()));
@@ -1315,18 +1345,15 @@ async fn a_counterexample_to_an_answer_goes_back_to_translation() -> Result<()> 
         ]
     };
     let mut replies = Vec::from(reviewed(wrong, "Zero equals one."));
-    replies.push(Reply::Items(vec![
-        call(
-            "flag_finding",
-            "flag",
-            json!({
-                "path":"q.tex","line":1,"claim":"The proposed answer is false.",
-                "evidence":"Zero differs from every successor.","assumptions":"Natural numbers.",
-                "counterexample":true
-            }),
-        ),
-        call("submit", "unfinished", json!({})),
-    ]));
+    replies.push(Reply::Items(vec![call(
+        "flag_finding",
+        "flag",
+        json!({
+            "path":"q.tex","line":1,"claim":"The proposed answer is false.",
+            "evidence":"Zero differs from every successor.","assumptions":"Natural numbers.",
+            "counterexample":true
+        }),
+    )]));
     let negation = "import Proofs.Challenge\n\n-- Private refutation memo\ntheorem EurekaRefutation.refutation : ¬ (type_of% @Swarm.proposal) := by decide\n";
     replies.push(Reply::Items(vec![
         call(
@@ -1347,6 +1374,8 @@ async fn a_counterexample_to_an_answer_goes_back_to_translation() -> Result<()> 
     );
     let calls = model.finish().await;
     assert_eq!(calls.len(), 11);
+    assert!(can_challenge(&calls[4]));
+    assert!(!can_challenge(&calls[5]));
     for (i, request) in calls.iter().enumerate() {
         let text = request["input"].to_string();
         assert_eq!(text.contains("counterexample.txt"), i == 6);

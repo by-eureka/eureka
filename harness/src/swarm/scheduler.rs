@@ -314,6 +314,10 @@ impl Run<'_> {
         };
         let job = Job {
             assignment: Assignment::ready(self.plan, task, self.report, kind)?,
+            can_challenge: !refuting
+                && self
+                    .batch
+                    .is_some_and(|b| b.conjectures.contains_key(id.as_str())),
             seed: seed.map(if seed_as_text {
                 Seed::Reference
             } else {

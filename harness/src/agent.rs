@@ -40,6 +40,7 @@ pub enum Termination {
     /// The lead called `submit` or a helper called `finish`.
     Submitted,
     Reported,
+    Abstained,
     #[default]
     TurnLimit,
     EmptyTurnLimit,
@@ -451,6 +452,7 @@ async fn run_loop(
             if let Some(ending) = ctx.ending.lock().unwrap().as_ref() {
                 return Ok(match ending {
                     Ending::Report(_) => Termination::Reported,
+                    Ending::Abstain => Termination::Abstained,
                     Ending::Submit(_) | Ending::Handoff(_) => Termination::Submitted,
                 });
             }

@@ -229,6 +229,8 @@ async fn replay(
 
 pub(super) struct Job {
     pub assignment: Assignment,
+    /// Only a prover working on a generated conjecture can pass it to disprove.
+    pub can_challenge: bool,
     pub seed: Option<Seed>,
     pub agent: Agent,
     pub helper_budget: u8,
@@ -351,12 +353,15 @@ impl Job {
             }
             lines.push("After sync, call finish_report with the mapping to source lines and any unresolved obligations.".into());
         } else {
-            lines.push(
-                "If you find a counterexample to the exact Lean target, set counterexample to true \
-                 in flag_finding. An auxiliary lemma can have different hypotheses from the question. \
-                 A failed proof idea alone needs no report."
-                    .into(),
-            );
+            if self.can_challenge {
+                lines.push(
+                    "If you find a counterexample to your exact Lean target, check every hypothesis, \
+                     save any useful Lean work, then call flag_finding with counterexample set to true. \
+                     This ends your attempt and asks a separate worker to prove the negation. \
+                     A failed proof idea alone needs no report."
+                        .into(),
+                );
+            }
             lines.push("Submit the complete proof as soon as it checks.".into());
         }
         lines.join("\n")
@@ -408,6 +413,7 @@ impl Job {
             self.assignment.revision,
             ranges,
             self.attempt.join("findings.json"),
+            self.can_challenge,
         );
         let task = harness::search::SwarmTask {
             agent: self.agent,
