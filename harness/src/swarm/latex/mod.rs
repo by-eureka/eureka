@@ -12,14 +12,14 @@ use anyhow::{Context, Result, ensure};
 use clap::Parser;
 use decompose::Strategy;
 use futures::{StreamExt, stream};
-use harness::campaign::review::{Decision, Verdict};
+use harness::campaign::review::Verdict;
 use harness::campaign::{
     Status, checkpoint,
     plan::{Library, Plan},
 };
 use harness::storage::pin;
 use input::Inputs;
-use review::Claim;
+use review::{Claim, Gaps};
 use serde::Serialize;
 use std::{
     collections::BTreeMap,
@@ -223,7 +223,14 @@ impl Batch {
             );
             let target = Target::lock(repo, &self.run.join("locked"), plan, id.clone())?;
             let outcome = self
-                .solve_locked(repo, &self.run, &target, &spare, stop.child_token())
+                .solve_locked(
+                    repo,
+                    &self.run,
+                    &target,
+                    &Gaps::default(),
+                    &spare,
+                    stop.child_token(),
+                )
                 .await
                 .unwrap_or_else(|e| Outcome::Error {
                     detail: format!("{e:#}"),
@@ -300,6 +307,7 @@ impl Batch {
         stop: CancellationToken,
     ) -> Result<Outcome> {
         let mut feedback = None;
+        let mut gaps = Gaps::default();
         let mut revision = 1usize;
         let mut remaining = self.attempts;
         loop {
@@ -333,7 +341,7 @@ impl Batch {
                 continue;
             };
             let outcome = self
-                .solve_locked(repo, &dir, &target, spare, stop.child_token())
+                .solve_locked(repo, &dir, &target, &gaps, spare, stop.child_token())
                 .await?;
             if remaining == 0 {
                 return Ok(outcome);
@@ -342,10 +350,7 @@ impl Batch {
                 Outcome::Reviewed {
                     verdict: Verdict::Gap,
                     review,
-                } => {
-                    let decision: Decision = serde_json::from_slice(&fs::read(review.decision)?)?;
-                    Objection::Gap(decision.rationale)
-                }
+                } => Objection::Gap(gaps.record(review.decision)?),
                 Outcome::Refuted { refutation, .. } => Objection::Refuted(refutation),
                 _ => return Ok(outcome),
             };
@@ -363,6 +368,7 @@ impl Batch {
         repo: &Path,
         dir: &Path,
         target: &Target,
+        gaps: &Gaps,
         spare: &Semaphore,
         stop: CancellationToken,
     ) -> Result<Outcome> {
@@ -377,6 +383,7 @@ impl Batch {
             .review(
                 &review_dir,
                 self.decision.as_deref(),
+                gaps,
                 spare,
                 stop.child_token(),
             )

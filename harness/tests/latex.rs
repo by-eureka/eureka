@@ -116,10 +116,16 @@ async fn a_replacement_translation_inherits_the_draft_and_objections_privately()
     let work = dir.path().join("work");
     let wrong = "-- Private translator memo\n\
         def step : Nat → Nat := fun i => i + 1\n\
-        theorem Swarm.proposal : step 1 = 3 := by sorry\n";
+        def expected : Nat := 3\n\
+        theorem Swarm.proposal : step 1 = expected := by sorry\n";
     let right = wrong.replace("= 3", "= 2");
+    let repeated = wrong.replace("Private translator memo", "Revised the commentary");
     let mut replies = Vec::new();
-    for (draft, answer, verdict) in [(wrong, 3, "gap"), (right.as_str(), 2, "faithful")] {
+    for (draft, answer, verdict) in [
+        (wrong, 3, "gap"),
+        (repeated.as_str(), 3, "gap"),
+        (right.as_str(), 2, "faithful"),
+    ] {
         let mut edits = vec![call(
             "write_file",
             "write",
@@ -152,6 +158,9 @@ async fn a_replacement_translation_inherits_the_draft_and_objections_privately()
             json!({"note":"Draft ready."}),
         ));
         replies.push(Reply::Items(edits));
+        if draft == repeated {
+            continue;
+        }
         for n in [answer, 2] {
             replies.push(Reply::Items(vec![call(
                 "finish_report",
@@ -169,7 +178,7 @@ async fn a_replacement_translation_inherits_the_draft_and_objections_privately()
         let mut cmd = batch(&work, url)?;
         cmd.args(["--library", "core", "--input"])
             .arg(&source)
-            .args(["--review-only", "--jobs", "1"]);
+            .args(["--review-only", "--jobs", "1", "--attempts", "3"]);
         Ok(cmd)
     };
     let out = run(&model.client.config.base_url)?.output().await?;
@@ -179,17 +188,31 @@ async fn a_replacement_translation_inherits_the_draft_and_objections_privately()
         String::from_utf8_lossy(&out.stderr)
     );
     let requests = model.finish().await;
-    assert_eq!(requests.len(), 8);
+    assert_eq!(requests.len(), 9);
     for (i, request) in requests.iter().enumerate() {
         let text = request["input"].to_string();
-        assert_eq!(text.contains("The next successor is two."), i == 4);
-        assert_eq!(text.contains("Lean gives 3."), i == 4);
+        assert_eq!(
+            text.contains("The next successor is two."),
+            matches!(i, 4 | 5)
+        );
+        assert_eq!(text.contains("Lean gives 3."), matches!(i, 4 | 5));
         assert!(!text.contains("The previous draft used three."));
     }
-    let retry = work.join("p001/translation-2");
+    let duplicate = work.join("p001/translation-2");
+    assert_eq!(
+        fs::read_to_string(duplicate.join("locked/p001.lean"))?,
+        repeated
+    );
+    assert_eq!(
+        fs::read(duplicate.join("review/decision.json"))?,
+        fs::read(work.join("p001/translation-1/review/decision.json"))?
+    );
+    assert!(!duplicate.join("review/comparison.json").exists());
+    assert!(!duplicate.join("proof").exists());
+    let retry = work.join("p001/translation-3");
     let receipt: Value = serde_json::from_slice(&fs::read(retry.join("draft/tasks/p001.json"))?)?;
     let seed = retry.join("draft").join(receipt["seed"].as_str().unwrap());
-    assert_eq!(fs::read_to_string(&seed)?, wrong);
+    assert_eq!(fs::read_to_string(&seed)?, repeated);
     let compact = fs::read_to_string(retry.join("review/packet/compact.json"))?;
     assert!(compact.contains("i : Nat") && !compact.contains("Private translator memo"));
     assert_eq!(fs::read_to_string(retry.join("locked/p001.lean"))?, right);
@@ -241,6 +264,19 @@ async fn a_replacement_translation_inherits_the_draft_and_objections_privately()
     fs::write(&seed, "modified after review")?;
     assert!(!run(offline)?.status().await?.success());
     assert_eq!(fs::read_to_string(seed)?, "modified after review");
+
+    // An older run may have paid for a second opinion on the duplicate.
+    // Even a positive judgment there cannot silently reverse the first one.
+    let first = work.join("p001/translation-1/review");
+    for name in ["card.json", "source-reading.json"] {
+        fs::copy(first.join(name), duplicate.join("review").join(name))?;
+    }
+    fs::copy(
+        retry.join("review/comparison.json"),
+        duplicate.join("review/comparison.json"),
+    )?;
+    assert!(!run(offline)?.status().await?.success());
+    assert!(fs::read_to_string(work.join("results.json"))?.contains("conflicting reviews"));
     Ok(())
 }
 

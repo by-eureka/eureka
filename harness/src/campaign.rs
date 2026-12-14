@@ -139,7 +139,11 @@ pub fn snapshot(path: &Path, plan: &Plan, hash: String) -> Result<Report> {
     let mut r: Report = serde_json::from_slice(&fs::read(path)?)?;
     ensure!(
         r.plan_sha256 == hash && r.revision == plan.revision,
-        "run belongs to a different plan or contract"
+        "run belongs to a different plan or contract. {} records {} at {}, expected {hash} at {}",
+        path.display(),
+        r.plan_sha256,
+        r.revision,
+        plan.revision
     );
     ensure!(
         r.tasks.len() == plan.tasks.len() && plan.tasks.iter().all(|t| r.tasks.contains_key(&t.id)),

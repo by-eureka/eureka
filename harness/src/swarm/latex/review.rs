@@ -15,7 +15,11 @@ use harness::{
 };
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
-use std::{collections::BTreeMap, fs, path::Path};
+use std::{
+    collections::BTreeMap,
+    fs,
+    path::{Path, PathBuf},
+};
 use tokio::{process::Command, sync::Semaphore};
 use tokio_util::sync::CancellationToken;
 
@@ -198,6 +202,32 @@ pub(super) struct Claim<'a> {
     pub runtime: &'a WorkerOptions,
 }
 
+/// Scoped to one question and rebuilt from its validated receipts on resume.
+/// The same rejected statement can recur after several intervening drafts.
+#[derive(Default)]
+pub(super) struct Gaps(BTreeMap<(String, String), PathBuf>);
+
+impl Gaps {
+    pub fn record(&mut self, file: PathBuf) -> Result<String> {
+        let decision: Decision = read(&file)?;
+        ensure!(
+            decision.verdict == Verdict::Gap,
+            "expected a rejected translation"
+        );
+        let key = (decision.source_sha256, decision.card.statement_sha256);
+        self.0.entry(key).or_insert(file);
+        Ok(decision.rationale)
+    }
+
+    fn previous(&self, question: &Question) -> Result<Option<&Path>> {
+        let key = (
+            question.source_sha256.clone(),
+            fingerprint(&question.blind)?,
+        );
+        Ok(self.0.get(&key).map(PathBuf::as_path))
+    }
+}
+
 /// Run just the detector. No model credentials are needed to inspect Lean.
 fn detector_command(action: &str, runtime: &WorkerOptions) -> Result<Command> {
     let mut command = Command::new(detector::executable()?);
@@ -257,16 +287,33 @@ impl Claim<'_> {
         &self,
         root: &Path,
         supplied: Option<&Path>,
+        gaps: &Gaps,
         spare: &Semaphore,
         stop: CancellationToken,
     ) -> Result<Decision> {
         fs::create_dir_all(root)?;
         let question = self.prepare(root).await?;
+        let prior = gaps.previous(&question)?;
         let decision: Decision = if let Some(path) = supplied {
             read(path)?
+        } else if let Some(path) = prior
+            && !root.join("comparison.json").try_exists()?
+        {
+            eprintln!(
+                "{}: unchanged rejected statement, reusing {}",
+                self.id,
+                path.display()
+            );
+            read(path)?
         } else {
+            // Older runs may already have a separate comparison for this draft.
+            // Preserve its rationale so the next translator sees the same feedback.
             self.compare(root, &question, spare, stop).await?
         };
+        ensure!(
+            prior.is_none() || decision.verdict == Verdict::Gap,
+            "conflicting reviews of the same rejected statement"
+        );
         decision.validate(
             self.id,
             Some(&question.recorder.target),

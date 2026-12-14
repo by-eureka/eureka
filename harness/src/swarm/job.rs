@@ -334,7 +334,12 @@ impl Job {
         lines.push("Use flag_finding only for a concrete issue tied to source lines.".into());
         if workflow.drafts_source() {
             if task.contract.is_none() && task.claims.is_empty() {
-                lines.push("Name the central theorem Swarm.proposal.".into());
+                lines.push(
+                    "Name the central theorem Swarm.proposal. Define named objects or use \
+                     their characterizing properties. If a definition is missing, identify \
+                     it in the report. A free variable alone cannot stand in for it."
+                        .into(),
+                );
             }
             lines.push("After sync, call finish_report with the mapping to source lines and any unresolved obligations.".into());
         } else {
