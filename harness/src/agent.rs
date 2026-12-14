@@ -130,8 +130,8 @@ struct Session<'a> {
     tools: Tools<'a>,
 }
 
-/// No workspace, shell, peer or helper. Only mathematical planning can
-/// request read-only searches. A report is never a proof submission.
+/// No proof workspace, shell, peer or helper. Mathematical planning may
+/// use search and disposable Lean files. A report is never a proof submission.
 pub async fn report(
     client: &Client,
     max_turns: usize,
@@ -238,8 +238,8 @@ async fn run_loop(
                 input_schema: form.schema(),
                 read_only: false,
             })];
-            if let Some(library) = research.and_then(|r| r.library.as_ref()) {
-                tools.push(definition(&library.spec()));
+            if let Some(research) = research {
+                research.offer(&mut tools);
             }
             tools
         }
@@ -490,7 +490,9 @@ async fn run_loop(
         for (call_id, name, arguments) in &calls {
             let output = tokio::select! {
                 biased;
-                _ = ctx.stop.cancelled() => { return Ok(Termination::Cancelled); }
+                // An experiment observes cancellation itself. Give it time
+                // to close its private sandbox before dropping the call.
+                _ = ctx.stop.cancelled(), if matches!(ctx.tools, Tools::Workspace { .. }) => { return Ok(Termination::Cancelled); }
                 output = invoke(call_id, name, arguments, outcome.turns, ctx) => output,
             };
             items.push(Item::output(call_id, output));
@@ -536,10 +538,10 @@ async fn invoke(
                 tool.call(args, ctx).await
             }
             Tools::Report(form, research) => {
-                if name == "search_library"
-                    && let Some(library) = research.and_then(|r| r.library.as_ref())
+                if name != "finish_report"
+                    && let Some(research) = research
                 {
-                    return library.search(args).await;
+                    return research.call(name, args, ctx.stop).await;
                 }
                 anyhow::ensure!(name == "finish_report", "unknown tool `{name}`");
                 let note = form.accept(args)?;

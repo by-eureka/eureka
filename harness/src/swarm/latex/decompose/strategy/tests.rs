@@ -36,6 +36,7 @@ fn search_and_session_limits_are_explicit_per_question() -> Result<()> {
         ("max_turns", json!(0)),
         ("max_output_tokens", json!(0)),
         ("max_sessions", json!(0)),
+        ("lean_experiments", json!(0)),
         ("api_key", Value::Null),
         ("model", json!(" ")),
         ("effort", json!("")),

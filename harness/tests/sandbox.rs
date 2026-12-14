@@ -99,6 +99,59 @@ async fn sh(sandbox: &Sandbox, script: &str) -> (bool, String) {
 
 #[tokio::test]
 #[ignore = "requires Docker and HARNESS_IMAGE"]
+async fn mathematical_experiments_share_only_the_call_budget() -> anyhow::Result<()> {
+    use harness::agent::research::Experiments;
+    use serde_json::json;
+    use tokio_util::sync::CancellationToken;
+
+    let tmp = tempfile::tempdir()?;
+    let probe = Experiments::new(
+        Default::default(),
+        std::env::var("HARNESS_IMAGE")?,
+        tmp.path().to_owned(),
+        2048,
+        1.,
+        2.try_into()?,
+    );
+    let stop = CancellationToken::new();
+    let check = |code: &str| probe.run(json!({"code":code}), &stop);
+    assert!(check(" ").await.is_err());
+    let first = check(
+        r#"
+#eval IO.FS.writeFile "marker" "scratch"
+#eval 123 * 456
+"#,
+    )
+    .await?;
+    assert!(
+        first.contains("56088") && first.ends_with("--- exit status: 0 ---"),
+        "{first}"
+    );
+    let second = check(
+        r#"
+#eval System.FilePath.pathExists "marker"
+#check Nat.add_comm
+#check noSuchLemma
+"#,
+    )
+    .await?;
+    assert!(second.lines().any(|line| line == "false"), "{second}");
+    assert!(
+        second.contains("Nat.add_comm") && second.ends_with("--- exit status: 1 ---"),
+        "{second}"
+    );
+    assert!(
+        check("#eval 7")
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("no Lean experiments")
+    );
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires Docker and HARNESS_IMAGE"]
 async fn sandbox_isolates_the_attempt() {
     let f = Fixture::new("isolation");
     let root = f.dir.join("root");

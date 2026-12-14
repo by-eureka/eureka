@@ -287,6 +287,7 @@ async fn a_mathematical_planner_has_bounded_read_only_search_and_keeps_citations
     let plan = Plan(Research {
         library: Some(library),
         web_search: Some(web),
+        experiments: None,
     });
     let search = json!({"id":"s1","type":"web_search_call","status":"completed","action":{"type":"search","query":"number theory"}});
     let citation = json!({"type":"url_citation","url":"https://example.org/sum","title":"A sum","start_index":0,"end_index":4});

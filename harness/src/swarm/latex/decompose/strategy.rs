@@ -7,7 +7,7 @@ use anyhow::{Context, Result, ensure};
 use harness::{
     agent::{
         self, Report, ReportKind,
-        research::{Library, Research},
+        research::{Experiments, Library, Research},
     },
     campaign::{plan::digest, review::validate_text},
     storage::{StagedDir, pin},
@@ -243,6 +243,17 @@ impl<'a> Reviewed<'a> {
                 .map(Library::open)
                 .transpose()?,
             web_search: settings.web_search.clone(),
+            experiments: settings.lean_experiments.map(|limit| {
+                Experiments::new(
+                    planner.original.profile.clone(),
+                    claim.runtime.image.clone(),
+                    claim.runtime.packages.clone(),
+                    claim.runtime.memory_mib,
+                    claim.runtime.cpus,
+                    limit,
+                )
+                .into()
+            }),
         };
         let mut prompt = packet.clone();
         if let Some(library) = &tools.library {

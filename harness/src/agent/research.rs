@@ -1,21 +1,49 @@
-//! Read-only capabilities for a mathematical planning session. The controller
-//! chooses the library and web policy. A model can only supply search terms.
+//! Research tools for mathematical planning. None can modify a proof project.
 use crate::{
     responses::{Completion, Content, Item},
+    tools::definition,
     trace::Trace,
 };
-use anyhow::{Result, ensure};
+use anyhow::{Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::num::NonZeroU32;
+use std::{num::NonZeroU32, sync::Arc};
+use tokio_util::sync::CancellationToken;
 
+mod experiment;
 mod library;
+pub use experiment::Experiments;
 pub use library::Library;
 
 #[derive(Default, Clone)]
 pub struct Research {
     pub library: Option<Library>,
     pub web_search: Option<WebSearch>,
+    pub experiments: Option<Arc<Experiments>>,
+}
+
+impl Research {
+    pub(super) fn offer(&self, tools: &mut Vec<Value>) {
+        if let Some(library) = &self.library {
+            tools.push(definition(&library.spec()));
+        }
+        if let Some(lean) = &self.experiments {
+            tools.push(definition(&lean.spec()));
+        }
+    }
+
+    pub(super) async fn call(
+        &self,
+        name: &str,
+        args: Value,
+        stop: &CancellationToken,
+    ) -> Result<String> {
+        match (name, &self.library, &self.experiments) {
+            ("search_library", Some(library), _) => library.search(args).await,
+            ("lean_experiment", _, Some(lean)) => lean.run(args, stop).await,
+            _ => bail!("unknown tool `{name}`"),
+        }
+    }
 }
 
 #[derive(Clone, Deserialize, Serialize)]

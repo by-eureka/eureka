@@ -36,6 +36,8 @@ pub(in crate::swarm::latex) struct Settings {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) library_index: Option<PathBuf>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) lean_experiments: Option<NonZeroU32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) web_search: Option<WebSearch>,
 }
 
