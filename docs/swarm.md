@@ -116,9 +116,18 @@ For a split, the detector first elaborates the locked statement with the new imp
 
 Sometimes a plan gives one worker the whole question under a new name. If Lean sees a bare reference to a single open lemma in the initial proof, the planner gets one chance to reconsider when the attempt and lemma limits allow it. It can keep that plan. The receipt names the lemma in `open_alias`.
 
+For a difficult split, add `--review-lemmas` to ask a fresh Lean planner to check the open statements before dispatch.
+
+~~~bash
+"$HARNESS" swarm latex "${batch[@]}" --decompose 16 --review-lemmas --attempts 5
+~~~
+
+The reviewer gets the source, locked files, outline if any, checked reduction and list of open lemmas. It uses `--proof-model` or the usual `--model`. It can correct hypotheses and their uses, add prerequisites within the lemma limit, or keep the split with `{"amend":[]}`. The controller skips review when no open lemma or planning attempt remains. It offers one review per split. A proposed change spends a planning attempt and must pass the full Lean check. If the corrections fail that check, workers get the original checked split. Review and repairs share the worker token allowance.
+
 Look in the translation directory, or the run directory for a supplied plan.
 
 * `planner-*/` holds the proposals, model usage and any Lean errors. Compare `candidate.lean` with `repaired.lean` when the worker made an edit. `attempt/` contains the repair session.
+* `planner-*/inspection/packet.json` names the open lemmas. A successful review saves the expanded amendment or an empty note in `inspection/result.json`. Compare the proposal with `decomposition/sketch.json` to see which changes passed.
 * `repair.json` records the split under revision and the feedback on it. The planner can correct a few imports or lines with `amend`, or replace the plan. If the same obligations return after a handoff or interruption, it gets that feedback alongside the latest draft. A new proof, refutation or change in the lemma limit calls for a fresh plan. Every correction still needs the full check.
 * `decomposition/plan.json` and `decomposition/conditional/conditional.json` appear for a checked split. The conditional receipt lists the open premises. `replay_imports` identifies complete proofs to replay once their own dependencies close. The conditional check alone certifies no answer.
 * `proof/tasks/` tracks the actual proofs. Each lemma has a private workspace. The parent proof goes back through the comparator with the verified imports. A separate release audit checks the entire result.

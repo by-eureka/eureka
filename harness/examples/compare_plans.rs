@@ -295,6 +295,10 @@ impl Work {
                 if path.join("routing.json").try_exists()? {
                     self.sessions.session(&path)?;
                 }
+                let inspection = path.join("inspection");
+                if inspection.try_exists()? {
+                    self.sessions.session(&inspection)?;
+                }
                 for log in ["candidate.log", "repaired.log"] {
                     if path.join(log).try_exists()? {
                         self.failed_checks += 1;

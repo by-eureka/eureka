@@ -647,6 +647,74 @@ async fn a_bare_reference_invites_one_more_split_but_can_stand() -> Result<()> {
 
 #[tokio::test]
 #[ignore = "requires development Docker image, detector and HARNESS_PACKAGES"]
+async fn a_second_planner_can_correct_a_false_premise_but_cannot_break_the_join() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let repo = dir.path();
+    setup(repo)?;
+    let lemma = "theorem step (n : Nat) (h : n = 1) : n + 1 = 2 := by sorry\n";
+    let solution = TARGET.replace("sorry", "exact step 1 rfl");
+    for (name, initial, change) in [
+        ("fix", "n = n", "n = 1"),
+        ("reject", "n = 1", "n = 3"),
+        ("keep", "n = 1", "n = 1"),
+    ] {
+        let run = repo.join(name);
+        let proposed = lemma.replace("n = 1", initial);
+        let mut replies = reviews("faithful");
+        replies.push(sketch(
+            json!([{"id":"step","theorem":"step","lean":proposed}]),
+            &solution,
+        ));
+        let edits = if name == "keep" {
+            json!([])
+        } else {
+            json!([{"id":"step","edits":[{"old":initial,"new":change}]}])
+        };
+        replies.push(Reply::Items(vec![call(
+            "finish_report",
+            "review",
+            json!({"amend":edits}),
+        )]));
+        replies.push(proof(&lemma.replace("sorry", "omega")));
+        let model = Model::new(replies, false).await;
+        let out = batch(&run, &model.client.config.base_url)?
+            .arg("--repo")
+            .arg(repo)
+            .arg("--plan")
+            .arg(repo.join("plan.json"))
+            .args([
+                "--task",
+                "question",
+                "--decompose",
+                "2",
+                "--attempts",
+                "2",
+                "--review-lemmas",
+            ])
+            .output()
+            .await?;
+        ensure!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let calls = model.finish().await;
+        assert_eq!(calls.len(), 6);
+        let packet: Value =
+            serde_json::from_str(calls[4]["input"][0]["content"][0]["text"].as_str().unwrap())?;
+        assert_eq!(packet["open"], json!(["step"]));
+        assert_eq!(packet["checked"]["lemmas"][0]["lean"], proposed);
+        assert_eq!(
+            fs::read_to_string(run.join("decomposition/step.lean"))?,
+            lemma
+        );
+        assert_eq!(result(&run)?["status"], "verified");
+    }
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires development Docker image, detector and HARNESS_PACKAGES"]
 async fn only_a_checked_reduction_can_send_work_to_peers() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let repo = dir.path();
@@ -1145,10 +1213,7 @@ async fn a_stalled_proof_can_split_on_restart_and_keep_its_solved_sibling() -> R
     );
     assert_eq!(
         prior["conditional_proof"],
-        format!(
-            "import Proofs.Accepted.«step»\n{}",
-            TARGET.replace("sorry", "exact addOne.trans successor")
-        )
+        TARGET.replace("sorry", "exact addOne.trans successor")
     );
     assert!(prior["lemmas"][1].get("proof_of_negation").is_none());
     let impact: Value =

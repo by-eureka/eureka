@@ -161,7 +161,7 @@ pub(super) struct Receipt {
     plan_sha256: String,
     candidate_sha256: String,
     #[serde(default)]
-    replay_imports: Vec<String>,
+    pub(super) replay_imports: Vec<String>,
     pub(super) open_alias: Option<String>,
 }
 

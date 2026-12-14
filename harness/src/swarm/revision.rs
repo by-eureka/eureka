@@ -90,6 +90,14 @@ impl Prior {
     fn artifact(&self, id: &str) -> Option<&str> {
         self.report.tasks.get(id)?.committed_digest()
     }
+
+    /// Use the same dependency check for planning as for publishing the
+    /// revision. A planner can keep a familiar ID while changing its claim.
+    pub fn reusable(&self, plan: &Plan, repo: &Path) -> Result<BTreeSet<String>> {
+        Ok(select(plan, &keys(plan, repo)?, std::slice::from_ref(self))
+            .into_keys()
+            .collect())
+    }
 }
 
 /// Visit parents first. A prior remains eligible for a dependent only if

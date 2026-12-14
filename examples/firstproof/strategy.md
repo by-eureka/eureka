@@ -139,11 +139,30 @@ The two translations and their reviews took 40 turns and 72,014 output tokens. P
 
 Does “the degrees ... do not depend on $n$” require the same actual degree at each size? I gave Flash a stronger statement with one polynomial of total degree exactly six for every $n \ge 5$. I also supplied the seven checked lemmas from the previous run. Flash observed that if the degree is lower, adding the sixth power of a diagonal variable leaves the test unchanged. Every admissible input is zero at that coordinate. Comparator accepted the eight targets. This took four review turns and 26 turns of planning and proof.
 
+### When to keep a draft
+
+A fresh run from the same LaTeX chose a uniform degree bound and allowed the number of output coordinates to vary. The strategist chose a flattening argument. After 198 turns a prover returned a draft with two local Lean errors and the last part of the argument still to write. A counterexample search was inconclusive. I compared two continuations from that point.
+
+| Remaining work | Additional Flash turns | Additional output tokens | Final audit |
+| --- | ---: | ---: | --- |
+| Let the swarm replan | 232 | 495,746 | 281 declarations, 7 targets |
+| Continue the saved file | 28 | 49,654 | 252 declarations, 5 targets |
+
+Both passed comparator. In the first run Flash kept three proofs and separated the generic polynomial from the argument for a single mode. Starting at the LaTeX, it took 11 turns for translation and review and another 536 turns for planning and proof. In the second run I selected the checkpoint, disabled replanning and set a 30-turn limit. The prover fixed both errors and used row permutations for the remaining modes. This was a comparison of two continuations with different limits. A local compiler error can be a poor reason to start a new mathematical argument.
+
 ### The tree counterexample
 
 We also tried restarting from a stalled Flash plan for the tree. The plan required every nonzero lattice vector to have norm at least the minimum weight. After a prover handed back that step, a different Flash worker found and proved a counterexample in 69 turns. Take a star with centre weight 2 and leaf weights 2, 2, 2 and 3. The vector `(2, 1, 1, 1, 1)` has squared norm 1. The comparator accepted the negation of the proposed lemma. The next strategist received the proof, kept the bilinearity result and switched to comparing two summands of the exceptional vertex. That still left a gap in the integer minimization argument. We count the restart separately from A. A refuted premise earns no credit for solving the question.
 
 In another fresh run, I set `outline_review_turns` to 20. The strategist made the same false minimum-weight claim. In six turns the reviewer found the same five-vertex star before any proof worker started. The Lean planner discarded that claim and kept the weight-one case. Almost the entire remaining argument still went to a single worker. This check can detect a gap without finding a good decomposition.
+
+### What a second reader can catch
+
+I supplied a different argument for the tree and four previously proved Flash lemmas. In one split Lean accepted the reduction from seven premises. Four were false. One case allowed a zero summand, two graph lemmas allowed extra edges, and a sum estimate treated an integer recurrence as an arbitrary rational sequence. For example, a triangle can have a spanning tree whose parent map misses an edge. The energy of the missing edge disappears from the sum. Flash workers proved all four negations and the comparator accepted them.
+
+In a separate test I gave a fresh Flash session the proposed files without those counterexamples. It identified all four omissions. A second planner also fixed them without seeing the reader's notes. It missed two uses in the final proof. A Beam worker repaired those calls in eleven turns. This motivated [optional lemma review](../../docs/swarm.md#ask-for-a-proof-plan). The review can still miss a problem. Only a checked proof closes a premise.
+
+In the tensor run with eight intermediate results, a slice identity had the same corner twice. The resulting lemma was provable but too restrictive to apply. The final worker proved the right identity privately and supplied a new argument. An independent reader later spotted the repeated corner. Counting completed workers alone would miss the duplicated effort.
 
 ### A smaller test of mathematical search
 

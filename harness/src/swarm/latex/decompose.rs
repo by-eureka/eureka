@@ -3,7 +3,7 @@
 use super::{Batch, Plan, Target, pin, review::Claim};
 use anyhow::{Context, Result, ensure};
 use harness::{
-    agent::{self, Report, ReportKind},
+    agent::{Report, ReportKind},
     campaign::{import_header, plan::Task},
     storage::StagedDir,
 };
@@ -24,11 +24,14 @@ mod replan;
 use replan::Replan;
 
 const INSTRUCTIONS: &str = "Prove the original Lean theorem from smaller lemmas. \
-    Split where the mathematical argument changes. If one step still needs several \
-    independent arguments, give them to separate workers. Avoid restating the goal or \
-    adding trivial placeholders. Put shared definitions alongside a lemma that uses them. \
+    Start with the hardest step of the argument. What would its worker have to discover \
+    or build? Give the independent mathematical results inside that step to separate \
+    workers, even when the final proof uses them only through one lemma. Keep routine \
+    case splits and bookkeeping in the proof. Avoid restating the goal or adding trivial \
+    placeholders. Put shared definitions alongside a lemma that uses them. \
     Each worker sees the project profile, its own hint and the lemmas it imports by task ID. \
-    Give it the key idea when you have one. Check any suggested argument independently. \
+    Give it the key idea when you have one. Read each proposed theorem in isolation. \
+    Are all hypotheses that its proof needs explicit? Test doubtful claims on small cases. \
     Name one theorem per lemma file. You may prove it using its imports. Leave it open if a \
     worker should prove it. Prove any other helpers in full. \
     The kernel checks the reduction before work starts. Use only propext, Classical.choice \
@@ -90,6 +93,29 @@ fn check_import(field: &str, code: &str) -> Result<()> {
 }
 
 impl Planner<'_> {
+    fn lemma_schema(&self) -> Value {
+        json!({
+            "type": "array",
+            "maxItems": self.limit,
+            "description": "Give full Lean files with ordinary library imports. The harness adds \
+                Proofs.Accepted imports from task IDs. A lemma cannot import the root. Abstract \
+                over its definitions or use definitionally equal ones in a fresh namespace.",
+            "items": {
+                "type": "object",
+                "required": ["id", "theorem", "lean"],
+                "additionalProperties": false,
+                "properties": {
+                    "id": {"type":"string", "pattern":"^[A-Za-z0-9_-]{1,80}$"},
+                    "theorem": {"type":"string", "description":"Fully qualified theorem name"},
+                    "lean": {"type":"string", "description":"Lean file declaring this theorem. \
+                        Use by sorry for a worker to prove it or give a complete proof using its imports."},
+                    "imports": {"type":"array", "items":{"type":"string"}, "description":"Prerequisite task IDs"},
+                    "hint": {"type":"string", "description":"Optional mathematical suggestion for this worker"}
+                }
+            }
+        })
+    }
+
     fn question(&self) -> Result<&str> {
         let task = self
             .original
@@ -204,7 +230,7 @@ impl Planner<'_> {
             packet["background"] = root.observation_context(repo, &plan.revision)?.into();
         }
         if let Some(prior) = self.prior {
-            packet["previous_split"] = prior.feedback()?;
+            packet["previous_split"] = prior.feedback(self.root)?;
         }
         Ok(packet)
     }
@@ -251,17 +277,7 @@ impl Report for Planner<'_> {
         let mut schema = json!({
             "type":"object", "required":["lemmas"], "additionalProperties":false,
             "properties":{
-                "lemmas":{"type":"array","maxItems":self.limit,
-                    "description":"Give full Lean files with ordinary library imports. The harness adds Proofs.Accepted imports from task IDs. A lemma cannot import the root. Abstract over its definitions or use definitionally equal ones in a fresh namespace.",
-                    "items":{
-                    "type":"object","required":["id","theorem","lean"],"additionalProperties":false,
-                    "properties":{
-                        "id":{"type":"string","pattern":"^[A-Za-z0-9_-]{1,80}$"},
-                        "theorem":{"type":"string","description":"Fully qualified theorem name"},
-                        "lean":{"type":"string","description":"Lean file declaring this theorem. Use by sorry for a worker to prove it or give a complete proof using its imports."},
-                        "imports":{"type":"array","items":{"type":"string"},"description":"Prerequisite task IDs"},
-                        "hint":{"type":"string","description":"Optional mathematical suggestion for this worker"}
-                    }}},
+                "lemmas": self.lemma_schema(),
                 "solution":{"type":"string","description":"Full original file with only the proof filled in. Required for a split. Omit for ordinary proof search."}
             }
         });
@@ -386,10 +402,17 @@ impl Batch {
         if let Some(model) = &self.workers.proof_model {
             runtime.model = model.clone();
         }
-        let client = runtime.model_client()?;
+        let claim = Claim {
+            runtime: &runtime,
+            ..*claim
+        };
         let mut remaining = self.attempts;
+        let mut selected = None;
         while remaining > 0 {
             if !matches!(next, amend::Next::Check(_)) && runtime.at_limit() {
+                if selected.is_some() {
+                    break;
+                }
                 return Err(harness::budget::Exhausted.into());
             }
             remaining -= 1;
@@ -398,34 +421,16 @@ impl Batch {
                 .prefix("planner-")
                 .tempdir_in(dir)?
                 .keep();
-            let first_plan = prior.is_none() && !matches!(next, amend::Next::Repair(_));
-            let mut sketch = if let amend::Next::Check(proposal) = next {
-                proposal
-            } else {
-                let repair;
-                let (form, instructions): (&dyn Report, _) =
-                    if let amend::Next::Repair(feedback) = &next {
-                        repair = feedback.attach(&planner, &mut packet);
-                        (&repair, amend::INSTRUCTIONS)
-                    } else {
-                        (&planner, INSTRUCTIONS)
-                    };
-                let report = agent::report(
-                    &client,
-                    runtime.max_turns,
-                    instructions,
-                    &packet.to_string(),
-                    form,
-                    &attempt,
-                    stop,
-                )
+            let first_plan =
+                prior.is_none() && selected.is_none() && !matches!(next, amend::Next::Repair(_));
+            let mut sketch = next
+                .propose(&planner, &claim, &mut packet, &attempt, stop)
                 .await?;
-                serde_json::from_str(&report)?
-            };
             // Declining to split after a handoff keeps the editable draft
             // and every proof already checked in the active run.
             if sketch.lemmas.is_empty()
                 && sketch.solution.trim().is_empty()
+                && selected.is_none()
                 && prior.is_some_and(|p| p.latest.viable() && p.latest.has_handoff())
             {
                 return Ok(None);
@@ -436,9 +441,8 @@ impl Batch {
                 let proposed = Target::lock(claim.repo, stage.path(), expanded, target.id.clone())?;
                 let reduction = reduction::Reduction {
                     claim: Claim {
-                        runtime: &runtime,
                         plan: &proposed.plan,
-                        ..*claim
+                        ..claim
                     },
                     hash: &proposed.hash,
                     decision: &reviewed.files.decision,
@@ -462,17 +466,36 @@ impl Batch {
                     next = amend::Next::revise(dir, &context, sketch, diagnostics)?;
                     continue;
                 }
+                // A replacement spends a planning attempt and must pass the
+                // same reduction check. Retain the checked files until it does.
+                if self.review_lemmas
+                    && selected.is_none()
+                    && remaining > 0
+                    && !runtime.at_limit()
+                    && let Some(change) =
+                        reduction.inspect(&planner, &packet, &sketch, stop).await?
+                {
+                    selected = Some((stage, sketch));
+                    next = amend::Next::Check(change);
+                    continue;
+                }
             }
-            pin(
-                &stage.path().join("sketch.json"),
-                &serde_json::to_vec(&sketch)?,
-            )?;
-            stage.publish()?;
-            return planner.prepare(claim.repo, &dest, &sketch).map(Some);
+            if !sketch.lemmas.is_empty() || selected.is_none() {
+                selected = Some((stage, sketch));
+            }
+            break;
         }
-        // Retain the rejected drafts and diagnostics, but never schedule them.
-        eprintln!("{}: no proposed split passed the Lean check", target.id);
-        Ok(None)
+        let Some((stage, sketch)) = selected else {
+            // Never schedule a rejected split.
+            eprintln!("{}: no proposed split passed the Lean check", target.id);
+            return Ok(None);
+        };
+        pin(
+            &stage.path().join("sketch.json"),
+            &serde_json::to_vec(&sketch)?,
+        )?;
+        stage.publish()?;
+        planner.prepare(claim.repo, &dest, &sketch).map(Some)
     }
 }
 

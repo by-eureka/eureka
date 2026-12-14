@@ -1,13 +1,15 @@
 //! Check the proposed reduction before scheduling a single premise. Only
 //! failures in the proof of the root are eligible for a local Beam repair.
-use super::{Claim, Sketch};
+use super::{Claim, Planner, Sketch, amend};
 use crate::swarm::{conditional, job::Seed};
 use anyhow::{Context, Result, ensure};
 use harness::{
+    agent,
     campaign::{attempts, import_header, plan::Plan},
     storage::pin,
 };
 use serde::Deserialize;
+use serde_json::{Value, json};
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -31,6 +33,56 @@ pub(super) struct Reduction<'a> {
 }
 
 impl Reduction<'_> {
+    /// Ask once, after elaboration. The planner receives the actual open
+    /// contracts. An empty response keeps the checked reduction intact.
+    pub(super) async fn inspect(
+        &self,
+        planner: &Planner<'_>,
+        packet: &Value,
+        sketch: &Sketch,
+        stop: &CancellationToken,
+    ) -> Result<Option<Sketch>> {
+        let receipt = conditional::Receipt::read(&self.output)?;
+        let repair = amend::Repair::new(planner, sketch, self.claim.repo)?;
+        let open: Vec<_> = sketch
+            .lemmas
+            .iter()
+            .map(|l| &l.id)
+            .filter(|id| !repair.is_verified(id) && !receipt.replay_imports.contains(id))
+            .collect();
+        if open.is_empty() {
+            return Ok(None);
+        }
+        let request = json!({
+            "question":packet["question"], "root":planner.root, "files":packet["files"],
+            "profile":packet["profile"], "outline":packet["unverified_mathematical_outline"],
+            "checked":sketch, "open":open,
+        })
+        .to_string();
+        let dir = self.attempt.join("inspection");
+        pin(&dir.join("packet.json"), request.as_bytes())?;
+        let runtime = self.claim.runtime;
+        let review = amend::Review(repair);
+        eprintln!("{}: reviewing {} open lemmas", self.claim.id, open.len());
+        let result = agent::report(
+            &runtime.model_client()?,
+            runtime.max_turns,
+            amend::REVIEW,
+            &request,
+            &review,
+            &dir,
+            stop,
+        )
+        .await;
+        match result {
+            Err(e) if e.is::<agent::ReportTurnLimit>() || e.is::<harness::budget::Exhausted>() => {
+                Ok(None)
+            }
+            Ok(note) if note.is_empty() => Ok(None),
+            other => Ok(Some(serde_json::from_str(&other?)?)),
+        }
+    }
+
     /// A proof consisting of one unfinished lemma can pass every logical
     /// check while handing the original problem to a single worker.
     pub(super) fn review_split(&self, sketch: &Sketch) -> Result<Option<String>> {

@@ -9,8 +9,8 @@ use anyhow::{Context, Result, ensure};
 use harness::campaign::{
     Status,
     attempts::{exhausted_stub, latest},
-    closure,
-    plan::Task,
+    closure, import_header,
+    plan::{Plan, Task},
 };
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -33,10 +33,26 @@ pub(super) struct Replan<'a> {
 }
 
 impl Replan<'_> {
-    pub(super) fn feedback(&self) -> Result<Value> {
+    pub(super) fn reusable(&self, plan: &Plan, repo: &Path) -> Result<BTreeSet<String>> {
+        self.latest.source.reusable(plan, repo)
+    }
+
+    pub(super) fn feedback(&self, root: &str) -> Result<Value> {
         let mut packet = self.latest.feedback()?;
         if let Some(solution) = self.solution {
-            packet["conditional_proof"] = solution.into();
+            // A new split can retire those imports. Show the proof in the
+            // same format the planner must return, without the old header.
+            let plan = &self.latest.source.plan;
+            let task = plan
+                .tasks
+                .iter()
+                .find(|t| t.id == root)
+                .context("missing root")?;
+            let header = import_header(&task.imports);
+            packet["conditional_proof"] = solution
+                .strip_prefix(&header)
+                .context("previous reduction imports changed")?
+                .into();
         }
         self.earlier.include_in(&mut packet);
         Ok(packet)
@@ -732,10 +748,20 @@ mod tests {
         let answer = planner.accept(request("step"))?;
         let saved: Sketch = serde_json::from_str(&answer)?;
         assert!(saved.reuse.is_empty());
-        let repair = super::super::amend::Repair {
-            planner: &planner,
-            previous: &saved,
-        };
+        let repair = super::super::amend::Repair::new(&planner, &saved, &repo)?;
+        assert!(repair.is_verified("step"));
+        let mut changed = saved.clone();
+        changed
+            .lemmas
+            .iter_mut()
+            .find(|l| l.id == "base")
+            .unwrap()
+            .lean
+            .push('\n');
+        let review = super::super::amend::Repair::new(&planner, &changed, &repo)?;
+        assert!(!review.is_verified("base"));
+        assert!(!review.is_verified("step"));
+        assert!(review.is_verified("op"));
         assert!(
             repair
                 .accept(json!({"amend":[{"id":"step","imports":[]}]}))

@@ -68,6 +68,9 @@ pub struct Batch {
     /// Let a planner propose up to N new lemmas after review or a stalled proof round.
     #[arg(long, value_name = "N", default_value_t = 0)]
     decompose: u8,
+    /// Spend a spare planning attempt checking open lemmas for missing hypotheses or useful splits.
+    #[arg(long, requires = "decompose", conflicts_with = "review_only")]
+    review_lemmas: bool,
     /// Configure a mathematical strategist. With --decompose it can propose Lean reductions.
     #[arg(long, value_name="FILE", value_parser = decompose::Settings::read, conflicts_with="review_only")]
     math_planner: Option<decompose::Settings>,
@@ -151,6 +154,10 @@ impl Batch {
     }
 
     pub async fn run(mut self, stop: CancellationToken) -> Result<()> {
+        ensure!(
+            !self.review_lemmas || self.decompose > 0,
+            "--review-lemmas needs a positive --decompose limit"
+        );
         ensure!(
             (1..=Semaphore::MAX_PERMITS).contains(&self.workers.jobs),
             "invalid --jobs count"
@@ -635,6 +642,7 @@ mod tests {
             "--input p.tex --references notes",
             "--input p.tex --writeups edition",
             "--input p.tex --decompose 3 --challenge-stalled",
+            "--input p.tex --decompose 4 --review-lemmas",
             "--input p.tex --library core",
             "--plan plan.json --task root --input p.tex",
             "--repo src --plan plan.json --task root",
@@ -654,6 +662,7 @@ mod tests {
             "--repo src --input p.tex --plan plan.json --task root",
             "--input p.tex --attempts 0",
             "--input p.tex --proof-tokens 0",
+            "--input p.tex --review-lemmas",
             "--input p.tex --seconds 0",
             "--input p.tex --decision reviewed.json",
             "--input p.tex --writeups edition --review-only",
