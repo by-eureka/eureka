@@ -95,13 +95,36 @@ For a cost estimate add `--rates rates.json` after `--`. Set prices per million 
 
 ## What the runs showed
 
-A fresh run of C on commit `0af26ad` with the settings above and previously checked decisions gave the following results. Each task used one worker attempt.
+For the controlled runs on commit `0af26ad`, I supplied the checked decisions and set the same 1,250,000 output token allowance for A and C. In A the strategist used high effort, up to 20 turns and 65,536 tokens per turn, with library search and no Lean experiments. Provers used the settings above. The example configuration now lets the strategist try ideas in Lean. I ran each condition once. Elapsed time includes contention with other jobs.
 
-| Question | Verified tasks | Flash turns | Output tokens | Elapsed seconds |
-| --- | ---: | ---: | ---: | ---: |
-| Weighted tree | 16/16 | 320 | 412,257 | 1,853 |
-| Determinant tensor | 21/21 | 393 | 280,243 | 1,566 |
+| Question | Plan | Root | Flash turns | Output tokens | Elapsed seconds |
+| --- | --- | --- | ---: | ---: | ---: |
+| Weighted tree | C | Verified | 320 | 412,257 | 1,853 |
+| Determinant tensor | C | Verified | 393 | 280,243 | 1,566 |
+| Determinant tensor | A | Open | 340 | 1,250,000 | 4,547 |
+
+Each curated task took one attempt, 16 for the tree and 21 for the tensor. In the tensor run with plan A, three workers spent a combined 468,966 tokens proving versions of the same injectivity result. Only one finished.
+
+### Where the tensor argument came from
+
+Flash proposed testing the $5 \times 5$ minors of restricted matrix flattenings of the tensor. The outline left a gap in the converse. A prover found a way to compare two column blocks and sent the argument back to the planner. The rank bound gives a common subspace $M$ of dimension at most four. For every index $a$, it contains the graph of $w \mapsto r_a w$ on the three-dimensional row space $H_a$. Here $r_a$ is the ratio of the two block multipliers. If $r_a \ne r_b$, then
+
+$$
+(u,v) \mapsto (u+v, r_a u+r_b v)
+$$
+
+injects $H_a \times H_b$ into $M$. This would put six independent vectors in a space of dimension at most four. That forces the ratios to agree. The next plan separated this dimension argument from the work of establishing the required spaces and maps.
+
+I restarted from the first handoff and four rejected revisions of the split, with a newer harness (`1cc58f7`). Flash reused three checked tasks and proved injectivity once for all the modes. The comparator accepted the full theorem against the same lock. The audit covered 241 declarations and 14 targets, including two `True` declarations used to share definitions.
+
+The proof uses four families of minors of degree at most five. It does not need the outline's claim that the full flattenings fail on constant tuples. That claim was mistaken. A determinant with four rows from the same three-row matrix is already zero.
+
+The successful branch recorded 22 Flash sessions, 349 turns and 937,780 output tokens including the shared history. The ledger charged 970,548. Two other restarts with different remaining allowances ran out of tokens. I selected the checkpoint. I kept the curated plan and prior solutions outside the model inputs. These restarts show one way to finish from a promising partial argument. Counting them as fresh runs would overstate how often the swarm finds the argument.
+
+### The tree counterexample
 
 We also tried restarting from a stalled Flash plan for the tree. The plan required every nonzero lattice vector to have norm at least the minimum weight. After a prover handed back that step, a different Flash worker found and proved a counterexample in 69 turns. Take a star with centre weight 2 and leaf weights 2, 2, 2 and 3. The vector `(2, 1, 1, 1, 1)` has squared norm 1. The comparator accepted the negation of the proposed lemma. The next strategist received the proof, kept the bilinearity result and switched to comparing two summands of the exceptional vertex. That still left a gap in the integer minimization argument. We count the restart separately from A. A refuted premise earns no credit for solving the question.
+
+### A smaller test of mathematical search
 
 A smaller test isolates [one of the tree lemmas](b2-06/lemmas/Potential.lean). With a hint about Cramer's rule, Flash proved it in 18 turns and 10,453 output tokens. Given just the statement, one Flash strategy produced six lemmas and a detour through the rationals. That run took 93 turns and 64,298 output tokens. In a later run with Lean experiments, Flash checked that the determinant criterion works over an integral domain. It stayed over the integers and supplied a direct proof in 15 turns and 15,010 output tokens. All three proofs passed replay. There were changes to the harness between runs. These observations explain a proof choice and give no estimate of the average benefit of the tool.
