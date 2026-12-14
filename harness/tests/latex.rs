@@ -895,6 +895,13 @@ async fn a_stalled_proof_can_split_on_restart_and_keep_its_solved_sibling() -> R
     assert_eq!(calls.len(), 1);
     let prior = feedback(&calls[0])?;
     assert_eq!(prior["exhausted"], json!(["step"]));
+    assert_eq!(
+        prior["conditional_proof"],
+        format!(
+            "import Proofs.Accepted.«step»\n{}",
+            TARGET.replace("sorry", "exact addOne.trans successor")
+        )
+    );
     assert!(prior["lemmas"][1].get("proof_of_negation").is_none());
     let impact: Value =
         serde_json::from_slice(&fs::read(work.join("revision-2/proof/impact.json"))?)?;

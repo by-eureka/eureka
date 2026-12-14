@@ -110,7 +110,9 @@ If the prover records a concrete concern with `flag_finding` and fails, the next
 * If the last round refutes a lemma, the question stays `unproved` and `results.json` names the `refuted_lemma`. The evidence stays in that run.
 * An inconclusive refutation leaves the plan in place. A subsequent prover resumes from the last positive draft. In a split only the planner's lemmas are eligible for this retry. The reviewed question and operator-supplied contracts stay fixed.
 
-With `--decompose`, the next round or restart gives the planner the reviewed question again, the previous lemma files and statuses, and the checked proof of each negation. The planner may choose another reduction, try a direct proof, or leave the question to an ordinary prover. It can name verified lemmas in `reuse`. The controller restores their exact declarations and prerequisites and checks the new reduction against the original review.
+With `--decompose`, the next round or restart gives the planner the reviewed question again, the previous conditional proof, the lemma files and statuses, and the checked proof of each negation. It can name verified lemmas from that split in `reuse`. The controller restores their exact declarations and prerequisites and checks the new reduction against the original review.
+
+A direct attempt in between two splits can hide why the first one failed. The planner also gets up to 64 KiB of earlier refuted or stalled lemmas from the same translation. Checked negations come first. A file and its evidence travel together or stay on disk. These older IDs are local to their own split. They give the planner context only.
 
 Each replacement goes in `revision-1/`, `revision-2/` and so on. Inspect `proof/impact.json` there to see which proofs carried over under the usual `swarm revise` rules. If you restart without `--decompose` after a refutation, the controller follows any saved revision and tries the original plan in `fallback/` when no replacement exists. It resumes a started fallback even if you later set `--decompose`.
 

@@ -5,7 +5,8 @@ use crate::swarm::{
     revision::{Prior, revise},
 };
 use anyhow::{Context, Result, ensure};
-use harness::campaign::{Status, attempts::exhausted_stub, closure};
+use harness::campaign::{Status, attempts::exhausted_stub, closure, plan::Task};
+use serde::Serialize;
 use serde_json::{Value, json};
 use std::{
     collections::BTreeSet,
@@ -13,6 +14,38 @@ use std::{
     path::{Path, PathBuf},
 };
 use tokio_util::sync::CancellationToken;
+
+mod history;
+use history::History;
+
+/// The last split supplies reusable proofs. Older attempts are advice only.
+#[derive(Clone, Copy)]
+pub(super) struct Replan<'a> {
+    pub latest: &'a Retired,
+    solution: Option<&'a str>,
+    earlier: &'a History,
+}
+
+impl Replan<'_> {
+    pub(super) fn feedback(&self) -> Result<Value> {
+        let mut packet = self.latest.feedback()?;
+        if let Some(solution) = self.solution {
+            packet["conditional_proof"] = solution.into();
+        }
+        self.earlier.include_in(&mut packet);
+        Ok(packet)
+    }
+}
+
+#[derive(Serialize, PartialEq)]
+struct Premise {
+    id: String,
+    lean: String,
+    imports: Vec<String>,
+    status: Status,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    proof_of_negation: Option<String>,
+}
 
 pub(super) struct Retired {
     source: Prior,
@@ -101,24 +134,37 @@ impl Retired {
             .collect()
     }
 
-    pub(super) fn feedback(&self) -> Result<Value> {
-        let mut lemmas = Vec::new();
-        for task in &self.source.plan.tasks {
-            if !self.proposed.contains(&task.id) {
-                continue;
-            }
-            let record = &self.source.report.tasks[&task.id];
-            let contract = task.contract.as_ref().context("missing proposed lemma")?;
-            let mut entry = json!({
-                "id": task.id, "lean": contract.text, "imports": task.imports, "status": record.status,
-            });
-            if record.status == Status::Refuted {
-                let proof = record.evidence.as_ref().context("missing refutation")?;
-                entry["proof_of_negation"] =
-                    String::from_utf8(proof.read(&self.source.run)?)?.into();
-            }
-            lemmas.push(entry);
-        }
+    fn premise(&self, task: &Task) -> Result<Premise> {
+        let record = &self.source.report.tasks[&task.id];
+        let contract = task.contract.as_ref().context("missing proposed lemma")?;
+        let proof_of_negation = if record.status == Status::Refuted {
+            let proof = record.evidence.as_ref().context("missing refutation")?;
+            Some(String::from_utf8(proof.read(&self.source.run)?)?)
+        } else {
+            None
+        };
+        Ok(Premise {
+            id: task.id.clone(),
+            lean: contract.text.clone(),
+            imports: task.imports.clone(),
+            status: record.status,
+            proof_of_negation,
+        })
+    }
+
+    fn premises(&self) -> impl Iterator<Item = &Task> {
+        self.source
+            .plan
+            .tasks
+            .iter()
+            .filter(|task| self.proposed.contains(&task.id))
+    }
+
+    fn feedback(&self) -> Result<Value> {
+        let lemmas = self
+            .premises()
+            .map(|task| self.premise(task))
+            .collect::<Result<Vec<_>>>()?;
         let mut packet = json!({"lemmas":lemmas});
         let reason = match &self.reason {
             Reason::Refuted => {
@@ -193,6 +239,7 @@ impl Batch {
             .unwrap_or(Strategy::Search);
         let mut run = dir.join("proof");
         let mut index = 0;
+        let mut earlier = History::default();
         loop {
             ensure!(!stop.is_cancelled(), "proof interrupted");
             index += 1;
@@ -202,9 +249,11 @@ impl Batch {
             // selected revision. The old proof remains resumable.
             let saved = next.join("decomposition/sketch.json").try_exists()?
                 || next_run.join("report.json").try_exists()?;
-            let lemmas = match &strategy {
-                Strategy::Split { lemmas, .. } => lemmas,
-                _ if self.decompose > 0 || saved => &BTreeSet::new(),
+            let (lemmas, solution) = match &strategy {
+                Strategy::Split {
+                    lemmas, solution, ..
+                } => (lemmas, Some(solution.as_str())),
+                _ if self.decompose > 0 || saved => (&BTreeSet::new(), None),
                 _ => return Ok((strategy, run)),
             };
             let target = strategy.target(original);
@@ -229,14 +278,20 @@ impl Batch {
                 fs::create_dir_all(&next)?;
             }
 
+            let prior = Replan {
+                latest: &previous,
+                solution,
+                earlier: &earlier,
+            };
             let proposal = self
-                .strategy(claim, &next, original, decision, stop, Some(&previous))
+                .strategy(claim, &next, original, decision, stop, Some(prior))
                 .await?;
             strategy = match proposal {
                 Some(replacement) => replacement,
                 None if viable => return Ok((strategy, run)),
                 None => Strategy::Search,
             };
+            earlier.remember(&previous)?;
             if !next_run.try_exists()? {
                 revise(
                     claim.repo,
@@ -413,7 +468,11 @@ mod tests {
             original: &initial,
             root: "root",
             limit: 1,
-            prior: Some(&prior),
+            prior: Some(Replan {
+                latest: &prior,
+                solution: None,
+                earlier: &History::default(),
+            }),
         };
         assert_eq!(
             planner.schema()["properties"]["reuse"]["items"]["enum"],
@@ -441,10 +500,38 @@ mod tests {
         duplicate["lemmas"] = json!([{"id":"base", "theorem":"changed", "lean":"edited"}]);
         assert!(planner.accept(duplicate).is_err());
 
+        // A direct search can intervene between this refutation and the
+        // next split. Only the counterexample survives as planning context.
+        let mut earlier = History::default();
+        earlier.remember(&prior)?;
+        let direct = Retired {
+            source: Prior::open(&repo, &target.plan, &run)?,
+            proposed: BTreeSet::new(),
+            reason: Reason::Exhausted(vec!["root".into()]),
+        };
+        let next = Planner {
+            prior: Some(Replan {
+                latest: &direct,
+                solution: None,
+                earlier: &earlier,
+            }),
+            ..planner
+        };
+        let feedback = next.packet(&repo)?["previous_split"].clone();
+        assert_eq!(feedback["exhausted"], json!(["root"]));
+        assert_eq!(feedback["lemmas"], json!([]));
+        let old = &feedback["earlier_attempts"]["lemmas"];
+        assert_eq!(old.as_array().unwrap().len(), 1);
+        assert_eq!(old[0]["id"], "bad");
+        assert_eq!(old[0]["proof_of_negation"], "bad");
+        assert!(next.accept(request("base")).is_err());
+        assert!(next.accept(request("bad")).is_err());
+
         // The controller could have read the report before another process
         // touched the candidate. Check the actual bytes sent to the planner.
         fs::write(run.join("bad"), "edited")?;
         assert!(prior.feedback().is_err());
+        assert!(earlier.remember(&prior).is_err());
         Ok(())
     }
 }

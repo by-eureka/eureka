@@ -18,7 +18,7 @@ use tokio_util::sync::CancellationToken;
 
 mod reduction;
 mod replan;
-use replan::Retired;
+use replan::Replan;
 
 const INSTRUCTIONS: &str = "Find the simplest useful division of this proof. Give independent \
     workers smaller Lean theorems and prove the original theorem from them. Choose the fewest \
@@ -55,7 +55,7 @@ struct Planner<'a> {
     original: &'a Plan,
     root: &'a str,
     limit: u8,
-    prior: Option<&'a Retired>,
+    prior: Option<Replan<'a>>,
 }
 
 /// A double-escaped file can survive a repair round if the only feedback
@@ -184,6 +184,7 @@ impl Planner<'_> {
         Ok(Strategy::Split {
             target,
             conditional,
+            solution,
             lemmas: sketch.lemmas.iter().map(|l| l.id.clone()).collect(),
         })
     }
@@ -218,7 +219,7 @@ impl Report for Planner<'_> {
             }
         });
         if let Some(prior) = self.prior {
-            let names = prior.available();
+            let names = prior.latest.available();
             if !names.is_empty() {
                 schema["properties"]["reuse"] = json!({
                     "type":"array","items":{"type":"string","enum":names},
@@ -241,7 +242,10 @@ impl Report for Planner<'_> {
             check_import(&lemma.id, &lemma.lean)?;
         }
         if !sketch.reuse.is_empty() {
-            self.prior.context("no prior split")?.resolve(&mut sketch)?;
+            self.prior
+                .context("no prior split")?
+                .latest
+                .resolve(&mut sketch)?;
         }
         if !sketch.lemmas.is_empty() {
             self.expand(&sketch)?;
@@ -256,6 +260,7 @@ pub(super) enum Strategy {
     Split {
         target: Target,
         conditional: PathBuf,
+        solution: String,
         lemmas: BTreeSet<String>,
     },
 }
@@ -279,7 +284,7 @@ impl Batch {
         target: &Target,
         decision: &Path,
         stop: &CancellationToken,
-        prior: Option<&Retired>,
+        prior: Option<Replan<'_>>,
     ) -> Result<Option<Strategy>> {
         let dest = dir.join("decomposition");
         let saved = dest.join("sketch.json");
