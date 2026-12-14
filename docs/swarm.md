@@ -23,6 +23,8 @@ The batch reserves one slot per active question, up to `--jobs`. With spare capa
 
 Check the quantifier order, the exact hypotheses, and both directions of any equivalence. Look for a concrete object that one reading allows and the other forbids. A `gap` can trigger a new translation with that finding. An `inconclusive` review stops that question. Review-only mode succeeds if all the questions have decisions, including adverse ones. Use the paths in `results.json` to see the selected translations.
 
+For an algorithm, follow one step through its helper definitions. Check what quantity the theorem bounds and where the computation incurs that cost. In a test about computing `2n` by repeated addition, a reviewer accepted a step that copied the loop index into a counter. It also rejected a valid helper that updated `(value, count)` to `(value + 2, count + 1)`. Doubling the work inside a step would leave the copied index unchanged. This kind of check needs the definitions in `review/packet/blind.json`, even when the final formula looks right. Lean checks that formula under the stated cost model.
+
 To prove the questions judged faithful, repeat the command without `--review-only`. Add `--decompose 4` to [let Flash propose lemmas](#ask-for-a-proof-plan) before proof search.
 
 ~~~bash
