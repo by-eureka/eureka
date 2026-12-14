@@ -172,6 +172,16 @@ async fn a_replacement_translation_inherits_the_draft_and_objections_privately()
                 json!({"note":format!("One plus one equals {n}.")}),
             )]));
         }
+        let concerns = if verdict == "gap" {
+            vec!["Check the definition of expected."]
+        } else {
+            vec![]
+        };
+        replies.push(Reply::Items(vec![call(
+            "finish_report",
+            "check_definitions",
+            json!({"concerns":concerns}),
+        )]));
         replies.push(Reply::Items(vec![call("finish_report", "review", json!({
             "findings":[{"lines":[1,1],"declaration":"Swarm.proposal","verdict":verdict,
                          "evidence":format!("The question asks for 2 and Lean gives {answer}.")}]
@@ -194,17 +204,21 @@ async fn a_replacement_translation_inherits_the_draft_and_objections_privately()
         String::from_utf8_lossy(&out.stderr)
     );
     let requests = model.finish().await;
-    assert_eq!(requests.len(), 9);
+    assert_eq!(requests.len(), 11);
     for (i, request) in requests.iter().enumerate() {
         let text = request["input"].to_string();
-        // The comparison gets background inline. Drafts get a file and both
-        // independent readers must make do with their original input.
-        assert_eq!(text.contains(definition), matches!(i, 3 | 8));
+        // The reference check sees only the note and the independent reading.
+        assert_eq!(text.contains(definition), matches!(i, 3 | 4 | 9 | 10));
+        if matches!(i, 3 | 9) {
+            assert!(text.contains("One plus one") && !text.contains(SOURCE));
+            assert!(!text.contains("Swarm.proposal"));
+        }
+        assert_eq!(text.contains("Check the definition of expected."), i == 4);
         assert_eq!(
             text.contains("The next successor is two."),
-            matches!(i, 4 | 5)
+            matches!(i, 5 | 6)
         );
-        assert_eq!(text.contains("Lean gives 3."), matches!(i, 4 | 5));
+        assert_eq!(text.contains("Lean gives 3."), matches!(i, 5 | 6));
         assert!(!text.contains("The previous draft used three."));
     }
     let duplicate = work.join("p001/translation-2");
@@ -217,8 +231,13 @@ async fn a_replacement_translation_inherits_the_draft_and_objections_privately()
         fs::read(work.join("p001/translation-1/review/decision.json"))?
     );
     assert!(!duplicate.join("review/comparison.json").exists());
+    assert!(!duplicate.join("review/definitions.json").exists());
     assert!(!duplicate.join("proof").exists());
     let retry = work.join("p001/translation-3");
+    assert_eq!(
+        serde_json::from_slice::<Value>(&fs::read(retry.join("review/definitions.json"))?)?,
+        json!([])
+    );
     let receipt: Value = serde_json::from_slice(&fs::read(retry.join("draft/tasks/p001.json"))?)?;
     let draft = retry
         .join("draft")

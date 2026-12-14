@@ -23,6 +23,8 @@ use std::{
 use tokio::{process::Command, sync::Semaphore};
 use tokio_util::sync::CancellationToken;
 
+mod definitions;
+
 const READ_LEAN: &str = "Translate the target into a textbook theorem for a mathematician who \
     does not read Lean. Explain local definitions where they are used, so the reader can tell \
     which objects qualify and how the conclusion is evaluated. Keep dependencies, multiplicities \
@@ -43,12 +45,14 @@ const READ_SOURCE: &str = "Restate the whole question, including requests made i
 const COMPARE: &str = "Compare the numbered question with the extracted Lean types and definitions. \
     The two independent readings are fallible aids. Resolve their disagreements from the originals. \
     Use any background to check named definitions. It can be wrong. Cite the question's \
-    lines and distinguish its requirements from claims in the background. \
+    lines and distinguish its requirements from claims in the background. Test each \
+    suggested discrepancy against the full definitions. Discard unsupported objections. \
     The compact rendering hides implicit arguments. Consult the full expressions for their meaning. \
     Check that the target covers each request in the source. Attribute only what the cited \
     lines actually say to the source. If Lean supplies an answer, explain how proving it \
     would answer the request. Identify any new construction as the proposal's choice. \
-    For a construction, follow the definitions through helper functions. For a cost request, \
+    For a construction, follow the definitions through helper functions. Check what the \
+    rule can access independently of the properties of its output. For a cost request, \
     give the actual update or counting rule. Which earlier cost does it use? Distinguish the \
     input size from the previous cost even when they happen to be equal. A counter updated \
     alongside each operation suffices. A formula independent of the work leaves a gap. \
@@ -449,6 +453,19 @@ impl Claim<'_> {
                 "lean_reading": card.readback,
             });
             q.source.include_background(&mut data);
+            if !q.source.measurements.is_empty() {
+                let concerns = self
+                    .check_definitions(
+                        root,
+                        &q.source.measurements,
+                        &card.readback,
+                        stop.child_token(),
+                    )
+                    .await?;
+                if !concerns.is_empty() {
+                    data["possible_discrepancies"] = json!(concerns);
+                }
+            }
             let note = self
                 .report(
                     root,
