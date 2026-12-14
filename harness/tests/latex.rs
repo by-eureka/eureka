@@ -459,6 +459,14 @@ async fn review_precedes_proof_and_the_release_survives_only_an_unchanged_replay
     Ok(())
 }
 
+fn clipped() -> Reply {
+    Reply::Terminal(
+        "response.incomplete",
+        vec![],
+        json!({"incomplete_details":{"reason":"max_output_tokens"}}),
+    )
+}
+
 fn proof(content: &str) -> Reply {
     Reply::Items(vec![
         call(
@@ -816,13 +824,6 @@ async fn a_stalled_proof_can_split_on_restart_and_keep_its_solved_sibling() -> R
     let repo = dir.path();
     setup(repo)?;
     let work = repo.join("work");
-    let clipped = || {
-        Reply::Terminal(
-            "response.incomplete",
-            vec![],
-            json!({"incomplete_details":{"reason":"max_output_tokens"}}),
-        )
-    };
     let mut replies = reviews("faithful");
     replies.push(clipped());
     let model = Model::new(replies, false).await;
@@ -839,7 +840,15 @@ async fn a_stalled_proof_can_split_on_restart_and_keep_its_solved_sibling() -> R
 
     let base = "theorem addOne : (1 : Nat) + 1 = Nat.succ 1 := by sorry\n";
     let step = "theorem successor : Nat.succ 1 = 2 := by sorry\n";
-    let opts = ["--jobs", "1", "--max-empty-turns", "1", "--decompose", "2"];
+    let opts = [
+        "--jobs",
+        "1",
+        "--max-empty-turns",
+        "1",
+        "--decompose",
+        "2",
+        "--challenge-stalled",
+    ];
     let model = Model::new(
         vec![
             sketch(json!([]), r"import Std\ntheorem answer : 1 + 1 = 2 := rfl"),
@@ -874,6 +883,57 @@ async fn a_stalled_proof_can_split_on_restart_and_keep_its_solved_sibling() -> R
     let failed = result(&work)?;
     assert_eq!(failed["status"], "unproved");
     assert!(failed.get("refuted_lemma").is_none());
+
+    // A fresh worker can test a generated premise without a finding.
+    // Its report cannot settle the premise in either direction.
+    let model = Model::new(
+        vec![Reply::Items(vec![call(
+            "finish_report",
+            "inconclusive",
+            json!({"note":"No witness found."}),
+        )])],
+        false,
+    )
+    .await;
+    assert!(
+        !run_with(repo, &work, &model.client.config.base_url, &opts)
+            .await?
+            .status
+            .success()
+    );
+    let calls = model.finish().await;
+    assert_eq!(calls.len(), 1);
+    let input = calls[0]["input"].to_string();
+    assert!(input.contains("EurekaRefutationSolution"));
+    assert!(!input.contains("concern.json"));
+    let receipt = || -> Result<Value> {
+        Ok(serde_json::from_slice(&fs::read(
+            work.join("revision-1/proof/tasks/step.json"),
+        )?)?)
+    };
+    let challenge = receipt()?;
+    assert_eq!(challenge["refuting"], true);
+    assert_eq!(challenge["status"], "failed");
+    assert!(challenge["evidence"].is_null());
+    assert!(!work.join("revision-2").exists());
+
+    // An inconclusive search restores the untouched positive seed. A second
+    // stall should be eligible for replanning even with the option enabled.
+    let model = Model::new(vec![clipped()], false).await;
+    assert!(
+        !run_with(repo, &work, &model.client.config.base_url, &opts)
+            .await?
+            .status
+            .success()
+    );
+    let calls = model.finish().await;
+    assert_eq!(calls.len(), 1);
+    assert!(
+        !calls[0]["input"]
+            .to_string()
+            .contains("EurekaRefutationSolution")
+    );
+    assert_eq!(receipt()?["seed"], challenge["seed"]);
 
     // A rejected repair does not retire the previous reduction. The
     // second reply has to go to the step worker, with base already solved.
@@ -939,7 +999,15 @@ async fn a_new_reduction_can_keep_checked_lemmas_but_never_their_refuted_sibling
     let repo = dir.path();
     setup(repo)?;
     let work = repo.join("work");
-    let opts = ["--jobs", "1", "--decompose", "2"];
+    let opts = [
+        "--jobs",
+        "1",
+        "--decompose",
+        "2",
+        "--challenge-stalled",
+        "--max-empty-turns",
+        "1",
+    ];
 
     let good = "theorem addOne : (1 : Nat) + 1 = Nat.succ 1 := by sorry\n";
     let mut replies = reviews("faithful");
@@ -948,17 +1016,7 @@ async fn a_new_reduction_can_keep_checked_lemmas_but_never_their_refuted_sibling
         {"id":"bad", "theorem":"bad", "lean":"theorem bad : False := by sorry\n", "imports":["base"]}
     ]), &TARGET.replace("sorry", "exact False.elim bad")));
     replies.push(proof(&good.replace("sorry", "rfl")));
-    replies.push(Reply::Items(vec![
-        call(
-            "flag_finding",
-            "issue",
-            json!({
-                "path":"p.tex", "line":1, "claim":"The proposed premise is False.",
-                "evidence":"Its negation follows by introduction.", "assumptions":"None."
-            }),
-        ),
-        call("submit", "unfinished", json!({})),
-    ]));
+    replies.push(clipped());
     let model = Model::new(replies, false).await;
     assert!(
         !run_with(repo, &work, &model.client.config.base_url, &opts)
@@ -987,7 +1045,9 @@ async fn a_new_reduction_can_keep_checked_lemmas_but_never_their_refuted_sibling
             .status
             .success()
     );
-    assert_eq!(model.finish().await.len(), 1);
+    let calls = model.finish().await;
+    assert_eq!(calls.len(), 1);
+    assert!(!calls[0]["input"].to_string().contains("concern.json"));
     assert_eq!(result(&work)?["refuted_lemma"], "bad");
     assert!(!work.join("revision-1").exists());
 

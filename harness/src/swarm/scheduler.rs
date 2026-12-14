@@ -8,7 +8,7 @@ use anyhow::{Context, Result, ensure};
 use harness::{
     campaign::{
         Evidence, Record, Report, Status,
-        attempts::{failed_to_start, retry_candidate},
+        attempts::{exhausted_stub, failed_to_start, retry_candidate},
         checkpoint,
         plan::{Plan, Ready, Task},
         snapshot,
@@ -16,7 +16,7 @@ use harness::{
     coordination::{Agent, Board, Peer},
 };
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::BTreeMap,
     fs,
     path::{Path, PathBuf},
 };
@@ -35,7 +35,21 @@ pub(super) struct BatchPlan<'a> {
     pub(super) draft: Option<&'a str>,
     pub(super) root_kind: Kind,
     /// Only a model's conjecture can switch a retry to the disprove workflow.
-    pub(super) conjectures: BTreeSet<&'a str>,
+    pub(super) conjectures: BTreeMap<&'a str, Challenge>,
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum Challenge {
+    OnFinding,
+    OnFirstStall,
+}
+
+impl Challenge {
+    /// The first proof starts from the contract. A challenge keeps that
+    /// file as a seed, so a later retry cannot cycle back here.
+    pub(super) fn on_stall(self, previous: &Record) -> bool {
+        matches!(self, Self::OnFirstStall) && previous.seed.is_none() && !previous.refuting
+    }
 }
 
 pub(super) async fn schedule(
@@ -333,12 +347,16 @@ impl Run<'_> {
         let Some(batch) = self.batch else {
             return Ok(Kind::Standard);
         };
-        if batch.conjectures.contains(task.id.as_str())
+        if let Some(policy) = batch.conjectures.get(task.id.as_str())
             && !previous.refuting
-            && let Some(notes) =
-                findings::previous(&self.args.run, previous, task, &self.plan.revision)?
         {
-            return Ok(Kind::Disprove(notes.flags));
+            let run = &self.args.run;
+            if let Some(notes) = findings::previous(run, previous, task, &self.plan.revision)? {
+                return Ok(Kind::Disprove(Some(notes.flags)));
+            }
+            if policy.on_stall(previous) && exhausted_stub(run, task, previous)? {
+                return Ok(Kind::Disprove(None));
+            }
         }
         if task.id == batch.root {
             return Ok(batch.root_kind.clone());

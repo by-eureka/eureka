@@ -145,6 +145,8 @@ Inspect the last saved file and the worker's `trace.jsonl` before retrying. A lo
 
 With `--decompose`, a later round can try a different split when every failed prover ran out of turns and returned the unchanged contract. This covers the direct question and lemmas added by the planner. The planner gets the stalled IDs in `previous_split.exhausted` and can reuse verified siblings. Exhaustion says nothing about whether a lemma is true.
 
+Add `--challenge-stalled` to spend the first retry on a counterexample search for a planner's lemma when its prover ran out of turns with the original file. This uses one ordinary proof round, including on restart. It leaves the question and operator-supplied tasks alone. The worker can report an inconclusive search. In that case the next attempt returns to the positive proof. Only a checked negation retires the split as refuted.
+
 An edited seed or candidate, a pending finding, an unsuccessful `disprove` attempt or an unfinished worker keeps the current plan. So does a failed operator-supplied prerequisite. If Lean rejects every proposed replacement, the workers retry the stalled plan with its verified siblings intact. To give them another round without asking for a new split, resume without `--decompose`. The command follows revisions already saved on disk.
 
 ### Inspect a library lookup

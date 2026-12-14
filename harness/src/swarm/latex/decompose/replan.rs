@@ -3,6 +3,7 @@ use super::{Batch, Claim, Lemma, Sketch, Strategy, Target};
 use crate::swarm::{
     findings,
     revision::{Prior, revise},
+    scheduler::Challenge,
 };
 use anyhow::{Context, Result, ensure};
 use harness::campaign::{Status, attempts::exhausted_stub, closure, plan::Task};
@@ -102,6 +103,14 @@ impl Reason {
 }
 
 impl Retired {
+    fn needs_challenge(&self, policy: Challenge) -> bool {
+        let Reason::Exhausted(ids) = &self.reason else {
+            return false;
+        };
+        ids.iter()
+            .any(|id| self.proposed.contains(id) && policy.on_stall(&self.source.report.tasks[id]))
+    }
+
     fn open(
         repo: &Path,
         split: &Target,
@@ -268,7 +277,10 @@ impl Batch {
 
             let viable = matches!(previous.reason, Reason::Exhausted(_));
             if !saved {
-                if self.decompose == 0 && viable {
+                // Keep a stalled split for its optional counterexample search.
+                // A saved replacement always takes precedence on restart.
+                if (self.decompose == 0 && viable) || previous.needs_challenge(self.lemma_policy())
+                {
                     return Ok((strategy, run));
                 }
                 let fallback = dir.join("fallback");
@@ -390,6 +402,9 @@ mod tests {
         assert!(!stalled(&state)?); // The root has no final receipt yet.
         state.tasks.get_mut("root").unwrap().status = Status::Blocked;
         assert!(stalled(&state)?);
+        let first = Retired::open(&repo, &target, &run, &proposed)?.unwrap();
+        assert!(first.needs_challenge(Challenge::OnFirstStall));
+        assert!(!first.needs_challenge(Challenge::OnFinding));
         assert!(Retired::open(&repo, &target, &run, &BTreeSet::new())?.is_none());
         outcome("turn_limit", "error")?;
         assert!(!stalled(&state)?);
@@ -404,6 +419,8 @@ mod tests {
         assert!(!stalled(&state)?);
         fs::write(run.join("seed.lean"), &original)?;
         assert!(stalled(&state)?);
+        let retry = Retired::open(&repo, &target, &run, &proposed)?.unwrap();
+        assert!(!retry.needs_challenge(Challenge::OnFirstStall));
         state.tasks.get_mut("step").unwrap().refuting = true;
         assert!(!stalled(&state)?);
         state.tasks.get_mut("step").unwrap().refuting = false;

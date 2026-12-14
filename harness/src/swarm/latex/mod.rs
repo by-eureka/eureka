@@ -7,7 +7,7 @@ mod review;
 mod target;
 mod writeup;
 
-use super::{BatchPlan, Swarm, Workers, detector, job::Kind, now, schedule};
+use super::{BatchPlan, Swarm, Workers, detector, job::Kind, now, schedule, scheduler::Challenge};
 use anyhow::{Context, Result, ensure};
 use clap::Parser;
 use decompose::Strategy;
@@ -68,6 +68,9 @@ pub struct Batch {
     /// Let a planner propose up to N new lemmas after review or a stalled proof round.
     #[arg(long, value_name = "N", default_value_t = 0)]
     decompose: u8,
+    /// Spend a retry testing a planner's lemma if its first prover ran out of turns without an edit.
+    #[arg(long)]
+    challenge_stalled: bool,
     /// Attempts per question in each phase. A failed draft resumes from its saved Lean.
     #[arg(long, default_value_t = 2, value_parser = clap::value_parser!(u8).range(1..))]
     attempts: u8,
@@ -126,6 +129,14 @@ enum Outcome {
 }
 
 impl Batch {
+    fn lemma_policy(&self) -> Challenge {
+        if self.challenge_stalled {
+            Challenge::OnFirstStall
+        } else {
+            Challenge::OnFinding
+        }
+    }
+
     pub async fn run(mut self, stop: CancellationToken) -> Result<()> {
         ensure!(
             (1..=Semaphore::MAX_PERMITS).contains(&self.workers.jobs),
@@ -428,8 +439,11 @@ impl Batch {
             // Challenge those premises. On a direct attempt only a translator's
             // conjecture can be replaced, never an operator's contract.
             let conjectures = match proposed {
-                Some(ids) => ids.iter().map(String::as_str).collect(),
-                None if self.plan.is_none() => [target.id.as_str()].into(),
+                Some(ids) => ids
+                    .iter()
+                    .map(|id| (id.as_str(), self.lemma_policy()))
+                    .collect(),
+                None if self.plan.is_none() => [(target.id.as_str(), Challenge::OnFinding)].into(),
                 None => Default::default(),
             };
             let batch = BatchPlan {
@@ -452,7 +466,7 @@ impl Batch {
             let refuted = proof.refuted();
             if record.status == Status::Refuted {
                 ensure!(
-                    batch.conjectures.contains(target.id.as_str()),
+                    batch.conjectures.contains_key(target.id.as_str()),
                     "unexpected root refutation"
                 );
                 return Ok(Outcome::Refuted {
@@ -540,6 +554,7 @@ mod tests {
             "--input p.tex",
             "--input p.tex --references notes",
             "--input p.tex --writeups edition",
+            "--input p.tex --decompose 3 --challenge-stalled",
             "--input p.tex --library core",
             "--plan plan.json --task root --input p.tex",
             "--repo src --plan plan.json --task root",
