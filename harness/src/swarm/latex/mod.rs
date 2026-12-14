@@ -19,7 +19,7 @@ use harness::campaign::{
 };
 use harness::storage::pin;
 use input::Inputs;
-use review::{Claim, Gaps};
+use review::{Claim, ReviewHistory};
 use serde::Serialize;
 use std::{
     collections::BTreeMap,
@@ -254,7 +254,7 @@ impl Batch {
                     repo,
                     &self.run,
                     &target,
-                    &Gaps::default(),
+                    &ReviewHistory::default(),
                     &spare,
                     stop.child_token(),
                 )
@@ -335,7 +335,7 @@ impl Batch {
         stop: CancellationToken,
     ) -> Result<Outcome> {
         let mut feedback = None;
-        let mut gaps = Gaps::default();
+        let mut history = ReviewHistory::default();
         let mut revision = 1usize;
         let mut remaining = self.attempts;
         loop {
@@ -369,16 +369,15 @@ impl Batch {
                 continue;
             };
             let outcome = self
-                .solve_locked(repo, &dir, &target, &gaps, spare, stop.child_token())
+                .solve_locked(repo, &dir, &target, &history, spare, stop.child_token())
                 .await?;
             if remaining == 0 {
                 return Ok(outcome);
             }
             let objection = match outcome {
-                Outcome::Reviewed {
-                    verdict: Verdict::Gap,
-                    review,
-                } => Objection::Gap(gaps.record(review.decision)?),
+                Outcome::Reviewed { verdict, review } if history.can_revise(verdict) => {
+                    history.record(review.decision)?
+                }
                 Outcome::Refuted { refutation, .. } => Objection::Refuted(refutation),
                 _ => return Ok(outcome),
             };
@@ -396,7 +395,7 @@ impl Batch {
         repo: &Path,
         dir: &Path,
         target: &Target,
-        gaps: &Gaps,
+        history: &ReviewHistory,
         spare: &Semaphore,
         stop: CancellationToken,
     ) -> Result<Outcome> {
@@ -411,7 +410,7 @@ impl Batch {
             .review(
                 &review_dir,
                 self.decision.as_deref(),
-                gaps,
+                history,
                 spare,
                 stop.child_token(),
             )

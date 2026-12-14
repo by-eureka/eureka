@@ -1412,6 +1412,100 @@ async fn offline_replay_checks_one_ready_task_without_starting_workers() -> Resu
     Ok(())
 }
 
+fn reviewed(
+    statement: &str,
+    source: &str,
+    account: &str,
+    verdict: &str,
+    evidence: &str,
+) -> [Reply; 4] {
+    let read = |s: &str| Reply::Items(vec![call("finish_report", "read", json!({"note":s}))]);
+    [
+        Reply::Items(vec![
+            call(
+                "write_file",
+                "draft",
+                json!({"path":"Proofs/Solution.lean","content":statement}),
+            ),
+            call(
+                "finish_report",
+                "done",
+                json!({"note":"Translation ready."}),
+            ),
+        ]),
+        read(account),
+        read(source),
+        Reply::Items(vec![call(
+            "finish_report",
+            "check",
+            json!({
+                "findings":[{"lines":[1,1],"declaration":"Swarm.proposal","verdict":verdict,
+                    "evidence":evidence}]
+            }),
+        )]),
+    ]
+}
+
+#[tokio::test]
+#[ignore = "requires development Docker image, detector and HARNESS_PACKAGES"]
+async fn an_ambiguity_reaches_the_new_translator_and_comparison_but_neither_reader() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let source = dir.path().join("q.tex");
+    let question = "Is every natural number at least one?";
+    fs::write(&source, question)?;
+    let work = dir.path().join("run");
+    let run = |url: &str| -> Result<Command> {
+        let mut cmd = batch(&work, url)?;
+        cmd.args(["--library", "core", "--input"])
+            .arg(&source)
+            .args(["--jobs", "1", "--review-only", "--attempts", "3"]);
+        Ok(cmd)
+    };
+    let objection = "Does the domain include zero?";
+    let first = "theorem Swarm.proposal : ∀ n : Nat, 1 ≤ n := by sorry\n";
+    let next = "theorem Swarm.proposal : ∀ n : Nat, 0 < n → 1 ≤ n := by sorry\n";
+    let mut replies = Vec::from(reviewed(
+        first,
+        question,
+        "All naturals are positive.",
+        "inconclusive",
+        objection,
+    ));
+    replies.extend(reviewed(
+        next,
+        question,
+        "Positive naturals are at least one.",
+        "inconclusive",
+        "Still uncertain.",
+    ));
+    let model = Model::new(replies, false).await;
+    let out = run(&model.client.config.base_url)?.output().await?;
+    ensure!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let requests = model.finish().await;
+    assert_eq!(requests.len(), 8);
+    for (i, request) in requests.iter().enumerate() {
+        assert_eq!(
+            request["input"].to_string().contains(objection),
+            matches!(i, 4 | 7)
+        );
+    }
+    let decision = work.join("p001/translation-1/review/decision.json");
+    let original = fs::read(&decision)?;
+    let outcome = fs::read(work.join("results.json"))?;
+    let results: Value = serde_json::from_slice(&outcome)?;
+    assert_eq!(results["q.tex"]["verdict"], "inconclusive");
+    assert!(!work.join("p001/translation-2/proof").exists());
+    assert!(!work.join("p001/translation-3").exists());
+    assert!(run("http://127.0.0.1:1")?.status().await?.success());
+    assert_eq!(fs::read(decision)?, original);
+    assert_eq!(fs::read(work.join("results.json"))?, outcome);
+    Ok(())
+}
+
 #[tokio::test]
 #[ignore = "requires development Docker image, detector and HARNESS_PACKAGES"]
 async fn a_counterexample_to_an_answer_goes_back_to_translation() -> Result<()> {
@@ -1428,34 +1522,16 @@ async fn a_counterexample_to_an_answer_goes_back_to_translation() -> Result<()> 
     };
     let wrong = "theorem Swarm.proposal : (0 : Nat) = 1 := by sorry\n";
     let right = "theorem Swarm.proposal : (0 : Nat) ≠ 1 := by sorry\n";
-    let reviewed = |statement: &str, account: &str| {
-        let read = |s: &str| Reply::Items(vec![call("finish_report", "read", json!({"note":s}))]);
-        [
-            Reply::Items(vec![
-                call(
-                    "write_file",
-                    "draft",
-                    json!({"path":"Proofs/Solution.lean","content":statement}),
-                ),
-                call(
-                    "finish_report",
-                    "done",
-                    json!({"note":"Translation ready."}),
-                ),
-            ]),
-            read(account),
-            read("Is zero equal to one?"),
-            Reply::Items(vec![call(
-                "finish_report",
-                "check",
-                json!({
-                    "findings":[{"lines":[1,1],"declaration":"Swarm.proposal","verdict":"faithful",
-                        "evidence":"A proof would decide this equality."}]
-                }),
-            )]),
-        ]
+    let assess = |statement: &str, account: &str| {
+        reviewed(
+            statement,
+            "Is zero equal to one?",
+            account,
+            "faithful",
+            "A proof would decide this equality.",
+        )
     };
-    let mut replies = Vec::from(reviewed(wrong, "Zero equals one."));
+    let mut replies = Vec::from(assess(wrong, "Zero equals one."));
     replies.push(Reply::Items(vec![call(
         "flag_finding",
         "flag",
@@ -1474,7 +1550,7 @@ async fn a_counterexample_to_an_answer_goes_back_to_translation() -> Result<()> 
         ),
         call("submit", "negative", json!({})),
     ]));
-    replies.extend(reviewed(right, "Zero differs from one."));
+    replies.extend(assess(right, "Zero differs from one."));
     replies.push(proof(&right.replace("sorry", "decide")));
     let model = Model::new(replies, false).await;
     let out = run(&model.client.config.base_url)?.output().await?;
