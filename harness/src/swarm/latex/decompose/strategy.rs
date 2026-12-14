@@ -67,12 +67,12 @@ impl Report for Mathematics<'_> {
         }});
         if self.planner.limit > 0 {
             let mut proposal = self.planner.schema();
-            proposal["description"] = format!(
-                "If a split helps, give the Lean statements, dependencies, hints and a proof of the \
-                 original theorem from them. Lean checks this before scheduling. {} \
-                 Omit the proposal to let a Lean planner formalize your argument.",
-                self.planner.description()
-            ).into();
+            proposal["required"] = json!(["lemmas", "solution"]);
+            proposal["description"] =
+                "Include only for a Lean proof of the original theorem. Give the complete file in \
+                 solution and any lemmas it uses with their dependencies and hints. Lean checks a \
+                 split before scheduling. Omit to let a Lean planner formalize your argument."
+                    .into();
             schema["properties"]["proposal"] = proposal;
         }
         schema
@@ -87,6 +87,11 @@ impl Report for Mathematics<'_> {
         if let Some(proposal) = &mut reply.proposal {
             ensure!(self.planner.limit > 0, "this session is for advice only");
             self.planner.validate(proposal)?;
+            // An advisory outline with an empty sketch still needs a Lean
+            // planner. Only that planner can elect to skip decomposition.
+            if proposal.solution.trim().is_empty() {
+                reply.proposal = None;
+            }
         }
         Ok(serde_json::to_string(&reply)?)
     }

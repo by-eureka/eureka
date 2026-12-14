@@ -232,17 +232,16 @@ impl Report for Planner<'_> {
     }
 
     fn description(&self) -> &str {
-        "Return a Lean proof using lemmas, a direct proof with no lemmas, or just {\"lemmas\":[]}. \
-        Give full Lean files, including ordinary library imports. The harness adds all \
-        Proofs.Accepted imports from task IDs. A lemma cannot import the root. \
-        Abstract over its definitions or use definitionally equal ones in a fresh namespace."
+        "Return a Lean proof using lemmas, a direct proof with no lemmas, or just {\"lemmas\":[]}."
     }
 
     fn schema(&self) -> Value {
         let mut schema = json!({
             "type":"object", "required":["lemmas"], "additionalProperties":false,
             "properties":{
-                "lemmas":{"type":"array","maxItems":self.limit,"items":{
+                "lemmas":{"type":"array","maxItems":self.limit,
+                    "description":"Give full Lean files with ordinary library imports. The harness adds Proofs.Accepted imports from task IDs. A lemma cannot import the root. Abstract over its definitions or use definitionally equal ones in a fresh namespace.",
+                    "items":{
                     "type":"object","required":["id","theorem","lean"],"additionalProperties":false,
                     "properties":{
                         "id":{"type":"string","pattern":"^[A-Za-z0-9_-]{1,80}$"},

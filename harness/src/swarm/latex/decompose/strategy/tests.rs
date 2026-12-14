@@ -88,13 +88,26 @@ fn a_strategy_proposal_must_pass_the_same_checks_as_a_workers_plan() -> Result<(
         planner: &planner,
     };
     assert!(matches!(form.kind(), ReportKind::Mathematics(_)));
-    assert!(form.description().contains("correspondence"));
+    assert_eq!(form.schema()["required"], json!(["outline"]));
+    assert_eq!(
+        form.schema()["properties"]["correspondence"]["type"],
+        "string"
+    );
+    assert_eq!(
+        form.schema()["properties"]["proposal"]["required"],
+        json!(["lemmas", "solution"])
+    );
     assert_eq!(
         form.schema()["properties"]["proposal"]["properties"],
         planner.schema()["properties"]
     );
     let skip = json!({"outline":""});
     assert_eq!(form.accept(skip.clone())?, skip.to_string());
+    let outline = json!({"outline":"Try an induction.", "proposal":{"lemmas":[]}});
+    assert_eq!(
+        form.accept(outline)?,
+        json!({"outline":"Try an induction."}).to_string()
+    );
     let lemma =
         json!({"id":"step","theorem":"aux","lean":"theorem aux (n : Nat) : n+0=n := by sorry"});
     let solution = "theorem Swarm.proposal (n : Nat) : n + 0 = n := aux n";
