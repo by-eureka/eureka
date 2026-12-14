@@ -12,6 +12,34 @@ impl std::fmt::Display for CandidateCheck {
     }
 }
 
+impl Observed {
+    /// A joint build sees every premise. Each worker receives only its
+    /// declared prerequisites and their imports. Compare compiled module
+    /// names so aliases, quoted identifiers and comments need no parser.
+    fn check_worker_imports(&self, plan: &Plan, premises: &BTreeSet<String>) -> Result<()> {
+        let mut missing = BTreeMap::new();
+        for id in premises {
+            let available = closure(plan, std::slice::from_ref(id))?;
+            let absent: Vec<_> = self
+                .task_imports(id)?
+                .into_iter()
+                .filter(|name| !available.contains_key(*name))
+                .collect();
+            if !absent.is_empty() {
+                missing.insert(id, absent);
+            }
+        }
+        if !missing.is_empty() {
+            anyhow::bail!(Rejection(format!(
+                "These lemmas import files unavailable to their workers: {}. \
+                 Add the missing task IDs to each lemma's imports or remove the Lean imports.",
+                json!(missing)
+            )));
+        }
+        Ok(())
+    }
+}
+
 #[derive(Parser)]
 /// Check which named open contracts a saved draft uses.
 pub struct Speculate {
@@ -116,6 +144,7 @@ impl Speculate {
                 groups,
             )
             .await?;
+        baseline.check_worker_imports(&plan, &open)?;
         if let Some(path) = &self.decision {
             let [name] = targets.as_slice() else {
                 anyhow::bail!("a source decision needs a single root theorem");

@@ -734,7 +734,15 @@ async fn only_a_checked_reduction_can_send_work_to_peers() -> Result<()> {
     let instance = json!([{"id":"left","theorem":"replacement","lean":
         "instance (priority := high) : HAdd Nat Nat Nat := ⟨fun _ _ => 2⟩\ntheorem replacement : (1 : Nat) + 1 = 2 := by sorry\n"
     }]);
+    // Lake can build this package as a whole. An isolated right worker
+    // would have no access to the left file.
+    let sibling = json!([
+        {"id":"left","theorem":"addOne","lean":left},
+        {"id":"right","theorem":"succOne","lean":
+            "import Proofs.Accepted.«left»\ntheorem succOne : Nat.succ 1 = 2 := by sorry\n"},
+    ]);
     for (name, premises, bad) in [
+        ("sibling", &sibling, solution.as_str()),
         ("open", &lemmas, TARGET),
         ("changed", &lemmas, "theorem answer : True := by trivial\n"),
         (
@@ -762,14 +770,19 @@ async fn only_a_checked_reduction_can_send_work_to_peers() -> Result<()> {
         assert!(!other.join("decomposition/conditional").exists());
         assert!(!other.join("proof/tasks/left.json").exists());
         assert_eq!(result(&other)?["sha256"], digest(SOLUTION.as_bytes()));
-        if name == "instance" {
+        if name == "instance" || name == "sibling" {
             let planner = fs::read_dir(other)?
                 .flatten()
                 .find(|entry| entry.file_name().to_string_lossy().starts_with("planner-"))
                 .unwrap()
                 .path();
             let log = fs::read_to_string(planner.join("candidate.log"))?;
-            assert!(log.contains("stale statement"), "{log}");
+            let expected = if name == "instance" {
+                "stale statement"
+            } else {
+                r#"{"right":["left"]}"#
+            };
+            assert!(log.contains(expected), "{log}");
         }
     }
 

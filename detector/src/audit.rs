@@ -393,10 +393,7 @@ impl Audit {
                     })
                     .map(|d| json!({"task":id,"name":d.name})),
             );
-            let used = observed.imports[&owner]
-                .iter()
-                .filter_map(|m| m.strip_prefix("Proofs.Accepted."))
-                .collect::<BTreeSet<_>>();
+            let used = observed.task_imports(id)?;
             let declared = t
                 .imports
                 .iter()
@@ -506,6 +503,16 @@ impl Package {
     }
 }
 impl Observed {
+    fn task_imports(&self, id: &str) -> Result<BTreeSet<&str>> {
+        Ok(self
+            .imports
+            .get(&module(id))
+            .with_context(|| format!("missing import inventory for {id}"))?
+            .iter()
+            .filter_map(|name| name.strip_prefix("Proofs.Accepted."))
+            .collect())
+    }
+
     /// The probe emits imports as pairs. Deserialize the potentially large
     /// proof tables directly instead of building a second JSON tree.
     fn from_probe(bytes: &[u8]) -> Result<Self> {
