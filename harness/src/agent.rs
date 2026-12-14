@@ -220,12 +220,16 @@ async fn run_loop(
         }
         let remaining = config.max_turns - outcome.turns;
         if config.remind_at_limit && !deadline_announced && remaining <= 3 {
-            let finish = if accepts_report {
+            let finish = if specs.iter().any(|tool| tool["name"] == "submit") {
+                "submit your completed proof for independent verification"
+            } else if accepts_report {
                 "finish_report with the checked claims and remaining gaps"
             } else {
-                "submit your completed proof for independent verification"
+                "finish with your checked result for the lead"
             };
-            items.push(Item::user(format!("{remaining} model turns remain in this task. Prioritize completing the assignment: {finish}.")));
+            items.push(Item::user(format!(
+                "{remaining} model turns remain in this task. Please {finish}."
+            )));
             deadline_announced = true;
         }
         outcome.turns += 1;

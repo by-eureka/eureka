@@ -502,6 +502,54 @@ async fn golf_verification_at_the_limit_counts_all_files_and_keeps_the_submissio
 }
 
 #[tokio::test]
+async fn a_swarm_proof_spending_its_final_turn_on_an_edit_gets_checked() {
+    use crate::coordination::{Board, Peer};
+    for (workflow, role, expected) in [
+        (Workflow::Disprove, Role::Lead, "verified"),
+        (Workflow::Autoprove, Role::Lead, "verified"),
+        (Workflow::Autoprove, Role::Subagent, "not_submitted"),
+        (Workflow::Autoformalize, Role::Lead, "not_submitted"),
+    ] {
+        let mut run = Run::new(
+            workflow,
+            vec![Reply::Items(vec![write("Main.lean", SHORT)])],
+        )
+        .await;
+        let board = Board::open(
+            run.dir.path(),
+            "fixture",
+            std::iter::once(Peer {
+                id: "question".into(),
+                capability: "prove",
+                assignment: "prove".into(),
+                targets: vec![],
+            }),
+        )
+        .unwrap();
+        let h = Arc::get_mut(&mut run.h).unwrap();
+        h.agent.max_turns = 1;
+        h.swarm = Some(SwarmTask {
+            agent: board.activate("question", "test", &[]).unwrap(),
+            tools: vec![],
+            helper_budget: 0.into(),
+            helper_model: None,
+        });
+        let result = run.attempt("last", role, None).await;
+        let saved = run.saved(&result.id);
+        assert_eq!(saved["termination"], "turn_limit");
+        assert_eq!(saved["submitted"], false);
+        assert_eq!(saved["status"], expected);
+        assert_eq!(
+            run.events()
+                .iter()
+                .any(|e| e["event"] == "verification_start" && e["trigger"] == "swarm_turn_limit"),
+            expected == "verified"
+        );
+        run.model.finish().await;
+    }
+}
+
+#[tokio::test]
 async fn a_shorter_candidate_is_saved_without_verification_if_cancelled_during_capture() {
     let mut run = Run::new(
         Workflow::Golf,

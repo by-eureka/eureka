@@ -3,7 +3,8 @@
 //! `run_attempt` takes every attempt through the same steps: copy the template,
 //! write the seed, start and attach a sandbox, run the agent, cancel and join
 //! its helpers, stop the sandbox, freeze and save the declared proof files, and
-//! verify it if a lead submitted. The file is frozen only after every writer
+//! verify a submission or an eligible lead's last draft at the turn limit.
+//! The file is frozen only after every writer
 //! has stopped, and saved before the verifier runs. Helpers never publish; the
 //! lead gets their proof sources back. Attempts save their files under
 //! `<pool>/attempts/<id>/`, which no sandbox can see.
@@ -544,9 +545,20 @@ impl Harness {
                     None
                 }
             };
-            let shorter_at_limit = result.termination == "turn_limit"
+            let at_limit = role == Role::Lead
+                && result.termination == "turn_limit"
                 && outcome.error.is_none()
-                && !stop.is_cancelled()
+                && !stop.is_cancelled();
+            // A lead can use its last turn for the final edit. Check the
+            // frozen file directly without spending another model turn.
+            let trigger = if result.submitted && role == Role::Lead {
+                Some("submit")
+            } else if at_limit
+                && self.swarm.is_some()
+                && matches!(self.workflow, Workflow::Autoprove | Workflow::Disprove)
+            {
+                Some("swarm_turn_limit")
+            } else if at_limit
                 && frozen
                     .as_ref()
                     .zip(starting_lines)
@@ -557,22 +569,30 @@ impl Harness {
                             .map(|bytes| source_lines(bytes))
                             .sum::<usize>()
                             < initial
-                    });
-            let verify_lead = (result.submitted && role == Role::Lead) || shorter_at_limit;
+                    })
+            {
+                Some("shorter_at_turn_limit")
+            } else {
+                None
+            };
             // Persist progress before any verifier process can fail.
             let mut pending = result.report();
-            pending["status"] = json!(if verify_lead { "verifying" } else { "captured" });
+            pending["status"] = json!(if trigger.is_some() {
+                "verifying"
+            } else {
+                "captured"
+            });
             result.save_receipt(&pending)?;
             result.verdict = match (outcome.error, frozen) {
                 // Something broke (model, cleanup, capture). That says nothing
                 // about the proof, so it's Failed rather than Rejected.
                 (Some(error), _) => Verdict::Failed(error),
                 (None, Some(_)) if result.termination == "reported" => Verdict::Reported,
-                (None, Some(frozen)) if verify_lead => {
+                (None, Some(frozen)) if trigger.is_some() => {
                     self.trace.event(
                         &id,
                         "verification_start",
-                        json!({"candidate": result.candidate, "trigger": if shorter_at_limit { "shorter_at_turn_limit" } else { "submit" }}),
+                        json!({"candidate": result.candidate, "trigger": trigger}),
                     );
                     match verify_candidate(frozen, &result.artifacts).await {
                         Ok(v) => Verdict::Verified(v),

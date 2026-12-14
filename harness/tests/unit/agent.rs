@@ -307,16 +307,26 @@ async fn an_interrupted_or_oversized_reading_never_approves_an_excerpt() -> Resu
 
 #[tokio::test]
 async fn swarm_turn_reminder_names_the_available_completion_tool_once() {
-    for (tool, name, reminder) in [
+    for (tools, name, reminder) in [
         (
-            Arc::new(Submit) as Arc<dyn Tool>,
+            vec![Arc::new(Submit) as Arc<dyn Tool>],
             "submit",
             "submit your completed proof",
         ),
         (
-            Arc::new(FinishReport(Workflow::Review)),
+            vec![Arc::new(FinishReport(Workflow::Review))],
             "finish_report",
             "finish_report with the checked claims",
+        ),
+        (
+            vec![Arc::new(FinishReport(Workflow::Disprove)), Arc::new(Submit)],
+            "submit",
+            "submit your completed proof",
+        ),
+        (
+            vec![Arc::new(Finish)],
+            "finish",
+            "finish with your checked result",
         ),
     ] {
         let mut attempt = Attempt::new().await;
@@ -330,7 +340,7 @@ async fn swarm_turn_reminder_names_the_available_completion_tool_once() {
             false,
         )
         .await;
-        let outcome = attempt.run(&model, &[tool]).await;
+        let outcome = attempt.run(&model, &tools).await;
         assert_eq!(outcome.turns, 3);
         let requests = model.finish().await;
         for (turn, request) in requests.iter().enumerate() {
