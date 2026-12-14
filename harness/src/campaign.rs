@@ -224,6 +224,7 @@ pub fn closure<'a>(plan: &'a Plan, roots: &[String]) -> Result<BTreeMap<String, 
 pub struct Module {
     pub id: String,
     pub reference: String,
+    pub theorems: Vec<String>,
     pub evidence: Evidence,
 }
 
@@ -256,6 +257,7 @@ pub fn imported_modules(task: &Task, plan: &Plan, report: &Report) -> Result<Vec
         modules.push(Module {
             id,
             reference,
+            theorems: parent.targets(),
             evidence: record
                 .evidence
                 .as_ref()

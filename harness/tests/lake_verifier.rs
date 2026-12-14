@@ -271,6 +271,7 @@ fn identical_import_names_keep_the_challenge_independent_of_worker_definitions()
     Manifest::WithImports {
         files: vec![primary.as_str().into()],
         contracts: vec![dep.into()],
+        imported_theorems: vec![],
     }
     .write(&template)
     .unwrap();

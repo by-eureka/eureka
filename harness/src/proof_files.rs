@@ -33,6 +33,10 @@ pub enum Manifest {
     WithImports {
         files: Vec<String>,
         contracts: Vec<String>,
+        /// These comparator targets belong to the imports. Retain them
+        /// when replacing a local conjecture by its negation.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        imported_theorems: Vec<String>,
     },
 }
 
@@ -52,19 +56,30 @@ impl Manifest {
             .with_context(|| format!("write {}", path.display()))
     }
 
-    pub(crate) fn retarget(root: &Path, target: String) -> Result<()> {
-        let files = vec![target];
-        match Self::read(root)? {
-            Some(Self::WithImports { contracts, .. }) => Self::WithImports { files, contracts },
-            _ => Self::Files(files),
+    pub fn imported_theorems(&self) -> &[String] {
+        match self {
+            Self::Files(_) => &[],
+            Self::WithImports {
+                imported_theorems, ..
+            } => imported_theorems,
         }
-        .write(root)
+    }
+
+    pub(crate) fn retarget(root: &Path, target: String) -> Result<Self> {
+        let mut manifest = Self::read(root)?.unwrap_or_else(|| Self::Files(vec![]));
+        let (Self::Files(files) | Self::WithImports { files, .. }) = &mut manifest;
+        *files = vec![target];
+        manifest.write(root)?;
+        Ok(manifest)
     }
 
     /// Called on a fresh, unmodified pool snapshot before executing any
     /// candidate code. Contract files are inert data in all worker projects.
     pub(crate) fn restore_contracts(root: &Path, challenge: &str) -> Result<()> {
-        let Some(Self::WithImports { files, contracts }) = Self::read(root)? else {
+        let Some(Self::WithImports {
+            files, contracts, ..
+        }) = Self::read(root)?
+        else {
             return Ok(());
         };
         for name in contracts {

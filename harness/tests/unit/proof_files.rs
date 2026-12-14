@@ -53,6 +53,7 @@ fn the_reference_restores_only_fixed_imports_and_survives_retargeting() -> Resul
         Manifest::WithImports {
             files: vec![solution.into()],
             contracts: vec![file.into()],
+            imported_theorems: vec!["Lemma.parent".into()],
         }
         .write(root)
     };
@@ -74,7 +75,10 @@ fn the_reference_restores_only_fixed_imports_and_survives_retargeting() -> Resul
     assert!(extra.is_empty());
     assert!(Manifest::restore_contracts(root, challenge).is_err());
     std::fs::write(root.join("Lemma.lean.contract"), "contract")?;
-    Manifest::retarget(root, "Refute.lean".into())?;
+    assert_eq!(
+        Manifest::retarget(root, "Refute.lean".into())?.imported_theorems(),
+        ["Lemma.parent"]
+    );
     Manifest::restore_contracts(root, challenge)?;
     assert_eq!(std::fs::read_to_string(root.join(import))?, "contract");
     assert_eq!(std::fs::read_to_string(root.join(solution))?, "original");

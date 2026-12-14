@@ -106,22 +106,7 @@ impl Assignment {
         root: &Path,
         template: &Path,
     ) -> Result<Vec<(String, [usize; 2])>> {
-        let challenge = match &self.task.contract {
-            Some(c) => &c.text,
-            None => match self.profile.library {
-                plan::Library::Core => "-- Draft the assigned declarations here.\n",
-                plan::Library::Mathlib => {
-                    "import Mathlib\n\n-- Draft the assigned declarations here.\n"
-                }
-            },
-        };
-        project::write(
-            template,
-            &self.profile,
-            challenge,
-            &self.task.targets(),
-            &self.task.imports,
-        )?;
+        project::write(template, root, &self.profile, &self.task, &self.modules)?;
         self.write_context(repo, root, template)
     }
 
@@ -165,21 +150,6 @@ impl Assignment {
             ));
         }
         fs::write(template.join("handoffs.txt"), handoffs)?;
-        if !self.modules.is_empty() {
-            fs::create_dir(template.join("Proofs/Accepted"))?;
-            let mut contracts = Vec::new();
-            for module in &self.modules {
-                let name = format!("Proofs/Accepted/{}.lean", module.id);
-                fs::write(template.join(format!("{name}.contract")), &module.reference)?;
-                fs::write(template.join(&name), module.evidence.read(root)?)?;
-                contracts.push(name);
-            }
-            harness::proof_files::Manifest::WithImports {
-                files: vec!["Proofs/Solution.lean".into()],
-                contracts,
-            }
-            .write(template)?;
-        }
         if !self.task.claims.is_empty() {
             fs::write(
                 template.join("claims.txt"),
@@ -315,7 +285,7 @@ impl Job {
             ),
             (
                 !self.assignment.modules.is_empty(),
-                "Read imported modules at Proofs/Accepted/<id>.lean. Omit Lean's «» around task IDs in file paths.",
+                "Imported theorems in config.json are already supplied. Read them at Proofs/Accepted/<id>.lean, omitting Lean's «» around task IDs in file paths.",
             ),
             (
                 !self.assignment.statements.is_empty(),

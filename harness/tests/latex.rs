@@ -765,9 +765,12 @@ async fn offline_replay_checks_one_ready_task_without_starting_workers() -> Resu
     let mut puzzle: Value = serde_json::from_slice(&fs::read(&plan)?)?;
     let question = puzzle["tasks"][0].clone();
     let mut tasks = vec![question.clone()];
+    // The proof of answer changes from sorry to rfl. It occurs in the
+    // definition used by both the new target and the later refutation.
+    let witness = "def witness : {n : Nat // 1 + 1 = n} := ⟨2, answer⟩\n";
     for (id, parent, claim) in [
-        ("copy", "question", "1 + 1 = (2 : Nat)"),
-        ("wrong", "question", "False"),
+        ("copy", "question", "witness.val = 2"),
+        ("wrong", "copy", "witness.val = 3"),
         ("child", "wrong", "False"),
     ] {
         let mut task = question.clone();
@@ -776,9 +779,10 @@ async fn offline_replay_checks_one_ready_task_without_starting_workers() -> Resu
         task["imports"] = json!([parent]);
         let file = format!("{id}.lean");
         task["contract"] = json!({"file":file,"theorems":[id]});
+        let prelude = if id == "copy" { witness } else { "" };
         fs::write(
             repo.join(file),
-            format!("theorem {id} : {claim} := by sorry\n"),
+            format!("{prelude}theorem {id} : {claim} := by sorry\n"),
         )?;
         tasks.push(task);
     }
@@ -816,8 +820,10 @@ async fn offline_replay_checks_one_ready_task_without_starting_workers() -> Resu
     };
     let read =
         |path: &str| -> Result<Value> { Ok(serde_json::from_slice(&fs::read(work.join(path))?)?) };
-    let copy = "import Proofs.Accepted.«question»\ntheorem copy : 1 + 1 = (2 : Nat) := answer\n";
-    let waiting = check("copy", copy, false)?;
+    let copy = format!(
+        "import Proofs.Accepted.«question»\n{witness}theorem copy : witness.val = 2 := rfl\n"
+    );
+    let waiting = check("copy", &copy, false)?;
     assert!(!waiting.status.success());
     assert!(String::from_utf8(waiting.stderr)?.contains("still needs question"));
     assert!(!work.join("attempts").exists());
@@ -835,10 +841,17 @@ async fn offline_replay_checks_one_ready_task_without_starting_workers() -> Resu
             .status
             .success()
     );
+    let altered = copy.replace("⟨2, answer⟩", "⟨1 + 1, rfl⟩");
+    let rejected = check("copy", &altered, false)?;
+    assert!(!rejected.status.success());
+    assert!(
+        String::from_utf8(rejected.stderr)?
+            .contains("does not match between challenge and target 'witness'")
+    );
     assert_eq!(read("report.json")?, previous);
     assert!(!work.join("tasks/copy.json").exists());
-    assert!(check("copy", copy, false)?.status.success());
-    let negative = "import Proofs.Challenge\n\ntheorem EurekaRefutation.refutation : ¬ (type_of% @wrong) := fun h => h\n";
+    assert!(check("copy", &copy, false)?.status.success());
+    let negative = "import Proofs.Challenge\n\ntheorem EurekaRefutation.refutation : ¬ (type_of% @wrong) := by decide\n";
     assert!(check("wrong", negative, true)?.status.success());
     let report = read("report.json")?;
     let tasks = &report["tasks"];
@@ -874,7 +887,7 @@ async fn offline_replay_checks_one_ready_task_without_starting_workers() -> Resu
     );
     let review = read("review/index.json")?;
     let totals = &review["totals"];
-    assert_eq!(totals["attempts"], 4);
+    assert_eq!(totals["attempts"], 5);
     assert_eq!(totals["turns"], 0);
     assert_eq!(totals["missing_receipts"], 0);
     assert_eq!(totals["verified_contracts"], 2);

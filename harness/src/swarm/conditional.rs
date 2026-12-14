@@ -110,6 +110,7 @@ impl Speculate {
             modules.push(Module {
                 id: id.clone(),
                 reference: accepted.clone(),
+                theorems: t.targets(),
                 evidence: Evidence {
                     candidate: path,
                     sha256: digest(accepted.as_bytes()),

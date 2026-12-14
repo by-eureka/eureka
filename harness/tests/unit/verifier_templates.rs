@@ -212,6 +212,31 @@ fn preparing_a_refutation_changes_only_the_generated_project_and_declared_target
 }
 
 #[test]
+fn a_refutation_rechecks_imported_theorems_but_cannot_negate_them() {
+    let mut p = Project::new();
+    p.config["theorem_names"] = json!(["Math.α", "support"]);
+    p.save();
+    crate::proof_files::Manifest::WithImports {
+        files: vec!["Proofs/Solution.lean".into()],
+        contracts: vec!["Proofs/Support.lean".into()],
+        imported_theorems: vec!["support".into()],
+    }
+    .write(p.root())
+    .unwrap();
+    assert!(refutation_template(p.root(), Some("support")).is_err());
+    let scratch = refutation_template(p.root(), None).unwrap();
+    let root = scratch.path().join("project");
+    let config: Value =
+        serde_json::from_slice(&fs::read(root.join("config.json")).unwrap()).unwrap();
+    assert_eq!(
+        config["theorem_names"],
+        json!(["EurekaRefutation.refutation", "support"])
+    );
+    let challenge = fs::read_to_string(root.join("Proofs/EurekaRefutationChallenge.lean")).unwrap();
+    assert!(challenge.contains("¬ (type_of% @_root_.«Math».«α»)"));
+}
+
+#[test]
 fn refutations_require_one_unambiguous_theorem_and_preserve_existing_modules() {
     let mut p = Project::new();
     p.config["theorem_names"] = json!(["one", "two"]);

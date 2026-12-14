@@ -105,25 +105,29 @@ pub fn refutation_template(
     worktrees::copy_template(template, &root, &options)?;
     let config_file = root.join("config.json");
     let config_text = std::fs::read_to_string(&config_file)?;
-    let base = validate_config(&root, &config_text)?;
-    let theorem = match (requested, base.theorem_names.as_slice()) {
-        (Some(name), names) if names.iter().any(|n| n == name) => name,
-        (Some(name), _) => anyhow::bail!("unknown configured theorem: {name}"),
-        (None, [only]) => only,
-        _ => anyhow::bail!("select one configured theorem with --refute THEOREM"),
-    };
+    let mut base = validate_config(&root, &config_text)?;
     let prefix = base
         .challenge_module
         .rsplit_once('.')
         .map_or(String::new(), |(p, _)| format!("{p}."));
     let challenge = format!("{prefix}EurekaRefutationChallenge");
     let solution = format!("{prefix}EurekaRefutationSolution");
+    let solution_path = solution.replace('.', "/") + ".lean";
+    let manifest = crate::proof_files::Manifest::retarget(&root, solution_path)
+        .context("write refutation proof-files.json")?;
+    let imported: std::collections::BTreeSet<_> = manifest.imported_theorems().iter().collect();
+    base.theorem_names.retain(|name| !imported.contains(name));
+    let theorem = match (requested, base.theorem_names.as_slice()) {
+        (Some(name), names) if names.iter().any(|n| n == name) => name,
+        (Some(name), _) => anyhow::bail!("unknown configured theorem: {name}"),
+        (None, [only]) => only,
+        _ => anyhow::bail!("select one configured theorem with --refute THEOREM"),
+    };
     let source = format!(
         "import {}\n\ntheorem EurekaRefutation.refutation : ¬ (type_of% @_root_.{}) := by\n  sorry\n",
         quoted_name(&base.challenge_module)?,
         quoted_name(theorem)?
     );
-    let solution_path = solution.replace('.', "/") + ".lean";
     for module in [&challenge, &solution] {
         use std::io::Write;
         let path = root.join(module.replace('.', "/") + ".lean");
@@ -134,11 +138,11 @@ pub fn refutation_template(
     let mut config: serde_json::Value = serde_json::from_str(&config_text)?;
     config["challenge_module"] = challenge.into();
     config["solution_module"] = solution.into();
-    config["theorem_names"] = serde_json::json!(["EurekaRefutation.refutation"]);
+    let mut targets = vec!["EurekaRefutation.refutation".to_string()];
+    targets.extend_from_slice(manifest.imported_theorems());
+    config["theorem_names"] = targets.into();
     config["definition_names"] = serde_json::json!([]);
     std::fs::write(config_file, serde_json::to_vec_pretty(&config)?)?;
-    crate::proof_files::Manifest::retarget(&root, solution_path)
-        .context("write refutation proof-files.json")?;
     Ok(scratch)
 }
 
