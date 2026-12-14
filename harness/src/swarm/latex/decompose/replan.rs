@@ -63,7 +63,7 @@ enum Reason {
     /// A revised plan can already have proofs before the first root attempt.
     Prepared,
     Refuted,
-    Exhausted(Vec<String>),
+    Stalled(Vec<String>),
 }
 
 impl Reason {
@@ -99,10 +99,9 @@ impl Reason {
             return Ok(Some(Self::Prepared));
         }
 
-        // A different split can help if every failed prover exhausted its
-        // turns on the original file. Preserve partial work and give a
-        // flagged counterexample its ordinary disprove attempt first.
-        let mut exhausted = Vec::new();
+        // Never discard an edit just because a worker ran out of turns.
+        // A prover can explicitly return its draft for another plan.
+        let mut stalled = Vec::new();
         for task in &source.plan.tasks {
             let record = &source.report.tasks[&task.id];
             if matches!(record.status, Status::Verified | Status::Blocked) {
@@ -113,18 +112,22 @@ impl Reason {
             } else {
                 proposed.contains(&task.id)
             };
-            if record.status != Status::Failed
-                || !replaceable
-                || !exhausted_stub(&source.run, task, record)?
+            if !replaceable
+                || record.refuting
                 || findings::previous(&source.run, record, task, &source.plan.revision)?
                     .and_then(findings::Notes::counterexamples)
                     .is_some()
             {
                 return Ok(None);
             }
-            exhausted.push(task.id.clone());
+            match record.status {
+                Status::NeedsPlan => {}
+                Status::Failed if exhausted_stub(&source.run, task, record)? => {}
+                _ => return Ok(None),
+            }
+            stalled.push(task.id.clone());
         }
-        Ok((!exhausted.is_empty()).then_some(Self::Exhausted(exhausted)))
+        Ok((!stalled.is_empty()).then_some(Self::Stalled(stalled)))
     }
 }
 
@@ -134,11 +137,21 @@ impl Retired {
     }
 
     fn needs_challenge(&self, policy: Challenge) -> bool {
-        let Reason::Exhausted(ids) = &self.reason else {
+        let Reason::Stalled(ids) = &self.reason else {
             return false;
         };
-        ids.iter()
-            .any(|id| self.proposed.contains(id) && policy.on_stall(&self.source.report.tasks[id]))
+        ids.iter().any(|id| {
+            let record = &self.source.report.tasks[id];
+            record.status == Status::Failed && self.proposed.contains(id) && policy.on_stall(record)
+        })
+    }
+
+    pub(super) fn has_handoff(&self) -> bool {
+        self.source
+            .report
+            .tasks
+            .values()
+            .any(|r| r.status == Status::NeedsPlan)
     }
 
     fn open(
@@ -206,10 +219,17 @@ impl Retired {
             .collect::<Result<Vec<_>>>()?;
         let mut packet = json!({"lemmas":lemmas});
         for (id, record) in &self.source.report.tasks {
-            if matches!(record.status, Status::Failed | Status::Refuted)
-                && let Some(attempt) = latest(&self.source.run, record)?
+            if matches!(
+                record.status,
+                Status::Failed | Status::Refuted | Status::NeedsPlan
+            ) && let Some(attempt) = latest(&self.source.run, record)?
             {
                 packet["last_attempts"][id] = json!(attempt);
+            }
+            if record.status == Status::NeedsPlan {
+                let evidence = record.evidence.as_ref().context("missing partial proof")?;
+                let draft = String::from_utf8(evidence.read(&self.source.run)?)?;
+                packet["unverified_handoffs"][id] = json!({"note":evidence.note,"draft":draft});
             }
         }
         let reason = match &self.reason {
@@ -232,10 +252,17 @@ impl Retired {
                 "The comparator accepted a proof of a proposed lemma's negation. \
                 Use the counterexample to change the argument."
             }
-            Reason::Exhausted(ids) => {
-                packet["exhausted"] = json!(ids);
-                "The failed provers exhausted their turns with unchanged Lean files. \
-                 This gives no counterexample. Break down the stalled goals or try a different reduction."
+            Reason::Stalled(ids) => {
+                let exhausted: Vec<_> = ids
+                    .iter()
+                    .filter(|id| self.source.report.tasks[*id].status == Status::Failed)
+                    .collect();
+                if !exhausted.is_empty() {
+                    packet["exhausted"] = json!(exhausted);
+                }
+                "A worker requested a new plan or exhausted its turns without an edit. \
+                 Check any handoff independently. This gives no counterexample. \
+                 Break down the stalled goals or try a different reduction."
             }
         };
         packet["task"] = format!(
@@ -420,6 +447,57 @@ mod tests {
     }
 
     #[test]
+    fn a_mathematical_handoff_can_request_a_split_but_never_release_a_dependency() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let (repo, plan) = question(dir.path(), vec![task("root", &["step"]), task("step", &[])])?;
+        let target = Target::lock(
+            &repo,
+            &dir.path().join("locked"),
+            plan.clone(),
+            "root".into(),
+        )?;
+        let run = dir.path().join("work");
+        fs::create_dir(&run)?;
+        fs::File::create(run.join("swarm.lock"))?;
+        let path = run.join("report.json");
+        let mut report = snapshot(&path, &plan, target.hash.clone())?;
+        let text = "theorem step : True := by\n  have p : True := trivial\n  sorry";
+        fs::write(run.join("draft.lean"), text)?;
+        let note = "The second inequality still needs a bound.";
+        report.tasks.insert(
+            "step".into(),
+            Record {
+                status: Status::NeedsPlan,
+                evidence: Some(Evidence {
+                    candidate: "draft.lean".into(),
+                    sha256: digest(text.as_bytes()),
+                    note: note.into(),
+                }),
+                ..Record::default()
+            },
+        );
+        report.tasks.get_mut("root").unwrap().status = Status::Blocked;
+        checkpoint(&path, &report)?;
+        assert!(!report.tasks["step"].status.complete());
+        assert!(report.tasks["step"].committed_digest().is_none());
+        let previous =
+            Retired::open(&repo, &target, &run, &BTreeSet::from(["step".to_owned()]))?.unwrap();
+        assert!(previous.has_handoff());
+        assert!(previous.available().is_empty());
+        assert!(!previous.needs_challenge(Challenge::OnFirstStall));
+        let feedback = previous.feedback()?;
+        assert_eq!(
+            feedback["unverified_handoffs"]["step"],
+            json!({"note":note,"draft":text})
+        );
+        assert!(feedback.get("exhausted").is_none());
+        fs::write(run.join("draft.lean"), "different")?;
+        assert!(previous.feedback().is_err());
+        assert!(snapshot(&path, &plan, target.hash).is_err());
+        Ok(())
+    }
+
+    #[test]
     fn a_stall_requires_an_unchanged_prover_and_no_work_in_flight() -> Result<()> {
         let tmp = tempfile::tempdir()?;
         let dir = tmp.path();
@@ -586,11 +664,12 @@ mod tests {
         // next split. Only the counterexample survives as planning context.
         let mut earlier = History::default();
         earlier.remember(&prior)?;
-        let direct = Retired {
+        let mut direct = Retired {
             source: Prior::open(&repo, &target.plan, &run)?,
             proposed: BTreeSet::new(),
-            reason: Reason::Exhausted(vec!["root".into()]),
+            reason: Reason::Stalled(vec!["root".into()]),
         };
+        direct.source.report.tasks.get_mut("root").unwrap().status = Status::Failed;
         let next = Planner {
             prior: Some(Replan {
                 latest: &direct,

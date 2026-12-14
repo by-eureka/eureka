@@ -21,6 +21,8 @@ pub enum Status {
     Verified,
     /// Comparator accepted the negation. This cannot discharge a dependency.
     Refuted,
+    /// The lead handed a partial proof to the planner. It cannot be imported.
+    NeedsPlan,
     Failed,
     Blocked,
 }
@@ -167,7 +169,8 @@ pub fn snapshot(path: &Path, plan: &Plan, hash: String) -> Result<Report> {
             record.status != Status::Refuted || record.refuting,
             "missing refutation attempt for {id}"
         );
-        if record.status.complete() || record.status == Status::Refuted {
+        if record.status.complete() || matches!(record.status, Status::Refuted | Status::NeedsPlan)
+        {
             let ev = record.evidence.as_ref().context("missing evidence")?;
             ev.read(path.parent().unwrap())
                 .with_context(|| format!("task {id}"))?;

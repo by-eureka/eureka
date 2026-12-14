@@ -393,6 +393,14 @@ impl Batch {
                 .await?;
                 serde_json::from_str(&report)?
             };
+            // Declining to split after a handoff keeps the editable draft
+            // and every proof already checked in the active run.
+            if sketch.lemmas.is_empty()
+                && sketch.solution.trim().is_empty()
+                && prior.is_some_and(|p| p.latest.viable() && p.latest.has_handoff())
+            {
+                return Ok(None);
+            }
             let stage = StagedDir::new(&dest)?;
             if !sketch.lemmas.is_empty() {
                 let (expanded, solution) = planner.expand(&sketch)?;

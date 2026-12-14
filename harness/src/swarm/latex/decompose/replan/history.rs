@@ -17,7 +17,7 @@ impl History {
     pub(super) fn remember(&mut self, split: &Retired) -> Result<()> {
         for task in split.premises() {
             let refuted = split.source.report.tasks[&task.id].status == Status::Refuted;
-            let stalled = matches!(&split.reason, Reason::Exhausted(ids) if ids.contains(&task.id));
+            let stalled = matches!(&split.reason, Reason::Stalled(ids) if ids.contains(&task.id));
             if refuted || stalled {
                 self.push(split.premise(task)?)?;
             }

@@ -142,6 +142,7 @@ pub(super) fn draft(
         outline: None,
         assignment: Assignment::conditional(plan, task, modules),
         can_challenge: false,
+        can_replan: false,
         seed: None,
         agent,
         helper_budget: 0,

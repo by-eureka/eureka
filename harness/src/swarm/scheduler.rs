@@ -34,6 +34,7 @@ pub(super) struct BatchPlan<'a> {
     pub(super) root: &'a str,
     pub(super) draft: Option<&'a str>,
     pub(super) outline: Option<&'a str>,
+    pub(super) can_replan: bool,
     pub(super) root_kind: Kind,
     /// Only a model's conjecture can switch a retry to the disprove workflow.
     pub(super) conjectures: BTreeMap<&'a str, Challenge>,
@@ -166,7 +167,12 @@ fn resume(root: &Path, plan: &Plan, report: &Report) -> Result<Board> {
         }),
     )?;
     for (id, record) in &report.tasks {
-        if record.status.complete() || matches!(record.status, Status::Failed | Status::Refuted) {
+        if record.status.complete()
+            || matches!(
+                record.status,
+                Status::Failed | Status::Refuted | Status::NeedsPlan
+            )
+        {
             let generation = record
                 .attempt
                 .as_ref()
@@ -334,6 +340,12 @@ impl Run<'_> {
                 && self
                     .batch
                     .is_some_and(|b| b.conjectures.contains_key(id.as_str())),
+            can_replan: !refuting
+                && self.batch.is_some_and(|b| {
+                    b.can_replan
+                        && ((id == b.root && b.conjectures.is_empty())
+                            || b.conjectures.contains_key(id.as_str()))
+                }),
             seed: seed.map(if seed_as_text {
                 Seed::Reference
             } else {

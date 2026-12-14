@@ -499,6 +499,7 @@ impl Batch {
                 root: &target.id,
                 draft,
                 outline: reviewed.advice(),
+                can_replan: self.decompose > 0,
                 conjectures,
                 root_kind: match &target.notes {
                     Some(notes) => Kind::WithAdvice(notes.flags.clone()),

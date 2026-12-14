@@ -9,11 +9,13 @@ use harness::{
         statement_context,
     },
     coordination::Agent,
+    tools::{FinishReport, Tool},
     workflow::Workflow,
 };
 use std::{
     fs,
     path::{Path, PathBuf},
+    sync::Arc,
 };
 use tokio_util::sync::CancellationToken;
 
@@ -232,6 +234,8 @@ pub(super) struct Job {
     pub outline: Option<String>,
     /// Only a prover working on a generated conjecture can pass it to disprove.
     pub can_challenge: bool,
+    /// Only a batch with a planner can accept a mathematical handoff.
+    pub can_replan: bool,
     pub seed: Option<Seed>,
     pub agent: Agent,
     pub helper_budget: u8,
@@ -372,6 +376,15 @@ impl Job {
                         .into(),
                 );
             }
+            if self.can_replan {
+                lines.push(
+                    "If you reach a mathematical obstacle that needs a new plan, save useful \
+                     Lean work and use finish_report to explain the missing step. This ends \
+                     the attempt and sends the draft to the planner. Handle routine compiler \
+                     errors yourself."
+                        .into(),
+                );
+            }
             lines.push("Submit the complete proof as soon as it checks.".into());
         }
         lines.join("\n")
@@ -431,20 +444,30 @@ impl Job {
             self.attempt.join("findings.json"),
             self.can_challenge,
         );
+        let mut tools: Vec<Arc<dyn Tool>> = vec![Arc::new(findings)];
+        if workflow == Workflow::Autoprove && self.can_replan {
+            tools.push(Arc::new(FinishReport(workflow)));
+        }
         let task = harness::search::SwarmTask {
             agent: self.agent,
-            tools: vec![std::sync::Arc::new(findings)],
+            tools,
             helper_budget: usize::from(self.helper_budget).into(),
             helper_model: self.helper_model,
         };
         let result = run_worker(cli, Some(task), stop).await?;
         let (status, candidate, note) = match result {
             Completion::Reported(reports)
-                if workflow == Workflow::Autoformalize && reports.len() == 1 =>
+                if reports.len() == 1
+                    && (workflow == Workflow::Autoformalize
+                        || (workflow == Workflow::Autoprove && self.can_replan)) =>
             {
                 let value: serde_json::Value = serde_json::from_slice(&fs::read(&reports[0])?)?;
                 (
-                    Status::Reported,
+                    if workflow == Workflow::Autoformalize {
+                        Status::Reported
+                    } else {
+                        Status::NeedsPlan
+                    },
                     PathBuf::from(
                         value["candidate"]
                             .as_str()
