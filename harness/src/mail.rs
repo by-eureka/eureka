@@ -52,12 +52,12 @@ impl Tool for MailTool {
         let (name, description, schema) = match self.1 {
             Action::List => (
                 "list_peers",
-                "List up to 32 task IDs in lexical order. For another page set after to the last returned ID.",
+                "List up to 32 other unfinished tasks by ID. Set after to the last ID for another page. Use coordinate discover to search all assignments.",
                 json!({"type":"object","properties":{"after":{"type":"string"}},"additionalProperties":false}),
             ),
             Action::Send => (
                 "send_message",
-                "Send a peer one useful observation or question (up to 2048 UTF-8 bytes).",
+                "Queue a useful observation or question for an unfinished task (up to 2048 UTF-8 bytes).",
                 json!({"type":"object","properties":{"to":{"type":"string"},"body":{"type":"string"}},"required":["to","body"],"additionalProperties":false}),
             ),
             Action::Read => (
@@ -98,7 +98,7 @@ impl Tool for MailTool {
                         "swarm_message",
                         json!({"from":agent.id(),"to":to,"body":body}),
                     );
-                    Ok("delivered".into())
+                    Ok("queued".into())
                 }
                 Action::Read => agent.inbox(match args.get("offset") {
                     None => 0,

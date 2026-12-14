@@ -351,7 +351,7 @@ impl Job {
             );
         }
         if self.agent.has_peers() {
-            lines.push("If another task can use a specific observation, send it directly. No status updates or self-messages needed.".into());
+            lines.push("Prerequisite files and notes are handed off automatically. Use direct messages only for a useful observation another task would otherwise miss.".into());
         }
         lines.push("Use flag_finding only for a concrete issue tied to source lines.".into());
         if workflow.drafts_source() {

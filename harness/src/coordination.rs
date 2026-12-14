@@ -58,6 +58,10 @@ enum Op {
     Inbox {
         offset: i64,
     },
+    #[serde(skip_deserializing)]
+    Peers {
+        after: Option<String>,
+    },
     Read {
         key: String,
     },
@@ -162,6 +166,8 @@ impl Board {
           CREATE TABLE IF NOT EXISTS edges(parent INTEGER NOT NULL,child INTEGER NOT NULL,relation TEXT NOT NULL,PRIMARY KEY(parent,child,relation));
           CREATE TABLE IF NOT EXISTS deliveries(seq INTEGER PRIMARY KEY,action INTEGER NOT NULL);
           CREATE TABLE IF NOT EXISTS agents(id TEXT PRIMARY KEY, capability TEXT NOT NULL, generation TEXT, state TEXT NOT NULL);
+          CREATE VIEW IF NOT EXISTS recipients AS
+            SELECT id FROM agents WHERE state NOT IN ('verified','reported','refuted');
           CREATE TABLE IF NOT EXISTS catalog(id TEXT PRIMARY KEY,assignment TEXT NOT NULL,targets TEXT NOT NULL);
           CREATE TABLE IF NOT EXISTS events(seq INTEGER PRIMARY KEY, channel TEXT NOT NULL, sender TEXT NOT NULL, body TEXT NOT NULL);
           CREATE INDEX IF NOT EXISTS channels ON events(channel,seq);
@@ -400,7 +406,11 @@ impl Agent {
     fn apply(&self, op: Op, nonce: Option<&str>, after: &[i64]) -> Result<Value> {
         let write = !matches!(
             &op,
-            Op::Observe { .. } | Op::Read { .. } | Op::Discover { .. } | Op::Inbox { .. }
+            Op::Observe { .. }
+                | Op::Read { .. }
+                | Op::Discover { .. }
+                | Op::Inbox { .. }
+                | Op::Peers { .. }
         );
         let mut db = self.board.connection()?;
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -470,11 +480,11 @@ impl Agent {
                 ensure!(already_sent < 32, "task message limit reached");
                 ensure!(
                     tx.query_row(
-                        "SELECT EXISTS(SELECT 1 FROM agents WHERE id=?)",
+                        "SELECT EXISTS(SELECT 1 FROM recipients WHERE id=?)",
                         [&to],
                         |r| r.get::<_, bool>(0)
                     )?,
-                    "unknown recipient"
+                    "unknown recipient or task already finished: {to}"
                 );
                 self.emit(&tx, format!("agent/{to}"), &msg)?
             }
@@ -509,6 +519,16 @@ impl Agent {
                 let events = q.query_map(params![channel,offset], |r|Ok(json!({"seq":r.get::<_,i64>(0)?,"from":r.get::<_,String>(1)?,"body":r.get::<_,String>(2)?})))?
                     .collect::<rusqlite::Result<Vec<_>>>()?;
                 json!({"events":events,"next_offset":offset+events.len() as i64})
+            }
+            Op::Peers { after } => {
+                // Filter before LIMIT so a page of completed work cannot hide the next lead.
+                let mut q = tx.prepare(
+                    "SELECT id FROM recipients WHERE id > ? AND id <> ? ORDER BY id LIMIT 32",
+                )?;
+                let ids = q.query_map(params![after.unwrap_or_default(), self.id], |r| {
+                    r.get::<_, String>(0)
+                })?;
+                json!(ids.collect::<rusqlite::Result<Vec<_>>>()?)
             }
             Op::Discover {
                 capability,
@@ -669,22 +689,15 @@ impl Agent {
         Ok(())
     }
 
-    pub(crate) fn peers(&self, after: Option<&str>) -> Result<Vec<Value>> {
-        let page = self.apply(
-            Op::Discover {
-                capability: None,
-                query: None,
+    pub(crate) fn peers(&self, after: Option<&str>) -> Result<Value> {
+        let mut page = self.apply(
+            Op::Peers {
                 after: after.map(str::to_owned),
             },
             None,
             &[],
         )?;
-        Ok(page["value"]
-            .as_array()
-            .context("invalid peer response")?
-            .iter()
-            .map(|p| p["id"].clone())
-            .collect())
+        Ok(page["value"].take())
     }
 
     pub(crate) fn inbox(&self, offset: i64) -> Result<String> {
@@ -849,6 +862,69 @@ mod tests {
     }
 
     #[test]
+    fn mail_follows_open_work_while_discovery_keeps_completed_tasks() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let board = Board::open(
+            root.path(),
+            "plan",
+            (0..38).map(|i| Peer {
+                id: format!("t{i:02}"),
+                capability: "prove",
+                assignment: String::new(),
+                targets: vec![],
+            }),
+        )?;
+        let sender = board.activate("t00", "sender", &[])?;
+        let lead = board.activate("t01", "lead", &[])?;
+        board.reconcile("t02", "carried", "verified", Some("proof"))?;
+        board
+            .activate("t03", "draft", &[])?
+            .finish("reported", true, Some("draft"))?;
+        board
+            .activate("t04", "negative", &[])?
+            .finish("refuted", false, None)?;
+        board
+            .activate("t05", "failed", &[])?
+            .finish("failed", false, None)?;
+        let page = sender.peers(None)?;
+        assert_eq!(page.as_array().unwrap().len(), 32);
+        assert_eq!(page[0], "t01");
+        assert_eq!(page[1], "t05");
+        assert_eq!(sender.peers(page[31].as_str())?, json!(["t36", "t37"]));
+
+        let note = || Op::Send {
+            to: "t01".into(),
+            body: "one tip".into(),
+        };
+        let receipt = sender.apply(note(), Some("tip"), &[])?;
+        lead.finish("verified", true, Some("proof"))?;
+        assert_eq!(sender.apply(note(), Some("tip"), &[])?, receipt);
+        assert!(sender.send("t01", "too late").is_err());
+        assert_eq!(sender.peers(None)?[0], "t05");
+        let catalog = sender.apply(
+            Op::Discover {
+                capability: None,
+                query: Some("t01".into()),
+                after: None,
+            },
+            None,
+            &[],
+        )?;
+        assert_eq!(catalog["value"][0]["state"], "verified");
+        let graph = Board::graph(root.path())?;
+        assert_eq!(
+            graph["nodes"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|n| n["kind"] == "send")
+                .count(),
+            1
+        );
+        Ok(())
+    }
+
+    #[test]
     fn completion_retries_and_recovery_preserve_the_current_result() -> Result<()> {
         let root = tempfile::tempdir()?;
         let board = Board::open(
@@ -981,7 +1057,8 @@ mod tests {
         let readback: Value = serde_json::from_str(&b.inbox(0)?)?;
         assert_eq!(readback["messages"][0], json!({"from":"a","body":"lemma"}));
         assert!(b.inbox(2).is_err());
-        assert_eq!(b.peers(Some("a"))?, vec![json!("b")]);
+        assert_eq!(b.peers(None)?, json!(["a"]));
+        assert_eq!(b.peers(Some("a"))?, json!([]));
         let catalog = b.apply(
             Op::Discover {
                 capability: Some("prove".into()),

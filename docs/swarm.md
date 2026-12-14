@@ -141,7 +141,9 @@ The coordinator uses an explicit dependency graph so a run can be inspected, bou
 
 ## Share discoveries and reuse proofs
 
-Leads on a multi-task plan can address one another by task ID. Use `list_peers`, `send_message` and `read_messages` for direct notes. A lead can send up to 32 per attempt, each up to 2048 UTF-8 bytes. Between turns the lead gets a count and an inbox offset for new notes. Opening the inbox returns the text as unverified tool output and records which notes were read. A restarted lead can revisit earlier notes. Helpers work on their own copies and return their work to their lead.
+Leads receive prerequisite files and notes automatically. For additional observations, `list_peers` lists other unfinished tasks, including those waiting to start. Use `coordinate` with `discover` to search the full catalog, including completed work. `send_message` queues a note by task ID and checks that the recipient is still unfinished. A lead can send up to 32 per attempt, each up to 2048 UTF-8 bytes.
+
+Between turns the lead gets a count and an inbox offset for new notes. Opening the inbox with `read_messages` returns the text as unverified tool output and records which notes were read. A restarted lead can revisit earlier notes. Helpers work on their own copies and return their work to their lead.
 
 The `coordinate` tool uses the same board. It also supports discovery, broadcasts, topic subscriptions, event cursors and shared entries with revisions and expiring locks. Writes take a top-level `request_id`. Retrying an identical request returns its original action ID.
 
