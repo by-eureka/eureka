@@ -52,7 +52,9 @@ a=(--run "$out/a" --plan "$base/question.json")
 c=(--run "$out/c" --plan "$base/plan.json")
 "$HARNESS" swarm latex "${common[@]}" "${a[@]}" --review-only
 "$HARNESS" swarm latex "${common[@]}" "${c[@]}" --review-only
-cat "runs/public/bench/$id.tex" "$base/Challenge.lean"
+cat "runs/public/bench/$id.tex"
+echo
+cat "$base/Challenge.lean"
 jq '{verdict, source_reading, card, rationale}' "$out"/{a,c}/review/decision.json
 cmp "$out/a/locked/$root.lean" "$out/c/locked/$root.lean"
 ~~~
