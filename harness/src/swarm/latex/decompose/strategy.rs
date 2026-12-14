@@ -257,7 +257,17 @@ impl<'a> Reviewed<'a> {
             &path,
             stop,
         )
-        .await?;
+        .await;
+        let answer = match answer {
+            Err(e) if e.is::<agent::ReportTurnLimit>() => {
+                eprintln!(
+                    "{}: mathematical planning ran out of turns. Continuing without new advice.",
+                    self.target.id
+                );
+                return Ok(None);
+            }
+            other => other?,
+        };
         let reply = serde_json::from_str(&answer)?;
         self.record(&path, &reply);
         Ok(Some(reply))

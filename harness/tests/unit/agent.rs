@@ -345,7 +345,9 @@ async fn a_mathematical_planner_has_bounded_read_only_search_and_keeps_citations
     assert!(hit.contains("matches") && !hit.contains("partial"));
     assert!(hit.contains("nat_sum") && !hit.contains("other"));
     let last = &calls[2];
-    assert_eq!(last["tools"].as_array().unwrap().len(), 2);
+    assert_eq!(last["tools"].as_array().unwrap().len(), 1);
+    assert_eq!(last["tools"][0]["name"], "finish_report");
+    assert!(last["input"].to_string().contains("Last turn."));
     assert!(last.get("max_tool_calls").is_none());
     assert_eq!(last["input"][6], reference);
     assert!(
@@ -522,6 +524,7 @@ async fn an_interrupted_or_oversized_reading_never_approves_an_excerpt() -> Resu
         .await
         .unwrap_err();
         assert!(error.to_string().contains(reason), "{error}");
+        assert_eq!(error.is::<ReportTurnLimit>(), reason == "turn_limit");
         assert_eq!(model.finish().await.len(), expected);
         let result: Value = serde_json::from_slice(&fs::read(dir.path().join("result.json"))?)?;
         assert_eq!(result["status"], "failed");

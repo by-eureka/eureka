@@ -107,6 +107,12 @@ pub enum ReportKind {
     Writeup,
 }
 
+/// Optional advice may run out of turns. A required report (in particular
+/// a statement assessment) must still fail closed.
+#[derive(Debug, thiserror::Error)]
+#[error("no report, termination \"turn_limit\"")]
+pub struct ReportTurnLimit;
+
 enum Tools<'a> {
     Workspace {
         ctx: &'a Ctx,
@@ -184,10 +190,11 @@ pub async fn report(
     });
     trace.event(session.id, "attempt_end", receipt);
     trace.check()?;
-    if outcome.termination == Termination::OutputLimit {
-        return Err(crate::budget::Exhausted.into());
+    match outcome.termination {
+        Termination::OutputLimit => Err(crate::budget::Exhausted.into()),
+        Termination::TurnLimit => Err(ReportTurnLimit.into()),
+        _ => result,
     }
-    result
 }
 
 async fn attempt(
@@ -282,8 +289,17 @@ async fn run_loop(
         }
         outcome.turns += 1;
         requests += 1;
-        let mut body = client.body(instructions, &items, &specs, Some(ctx.id));
-        if let Some(web) = &web {
+        // A final lookup would have no following turn to use its result.
+        // finish_report is the first tool in every report session.
+        let final_report = remaining == 1 && matches!(ctx.tools, Tools::Report(_, Some(_)));
+        let offered = if final_report {
+            items.push(Item::user("Last turn. Use finish_report now with the argument or gap you found. An empty outline is fine."));
+            &specs[..1]
+        } else {
+            &specs[..]
+        };
+        let mut body = client.body(instructions, &items, offered, Some(ctx.id));
+        if !final_report && let Some(web) = &web {
             web.configure(&mut body);
         }
         let started = Instant::now();
