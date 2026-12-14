@@ -114,6 +114,7 @@ async fn concurrent_sandbox_cleanup_shares_success_and_retries_failure() {
             pids: 16,
             tools: None,
             env: vec![],
+            local: None,
         },
         "lead",
         root,

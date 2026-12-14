@@ -12,7 +12,7 @@ use crate::beam::{Beam, ExtraServer, ToolSpec};
 use crate::proof_files::{self, MAX_FILE, Sources};
 use crate::responses::{Client, Usage};
 use crate::runtime;
-use crate::sandbox::{Sandbox, SandboxSpec, WORK};
+use crate::sandbox::{Sandbox, SandboxSpec};
 use crate::tools::{
     ApplyPatch, BeamTool, Ctx, ExtraTool, Finish, FinishReport, LeanCheck, ReadFile, ReadGuide,
     Role, Shell, Submit, Tool, WriteFile,
@@ -325,7 +325,7 @@ impl Harness {
                 }
                 let beam = tokio::time::timeout(
                     Duration::from_secs(30),
-                    Beam::spawn(runtime::mcp(&s), WORK),
+                    Beam::spawn(runtime::mcp(&s), s.work()),
                 )
                 .await
                 .context("Beam startup timeout")??;
@@ -650,8 +650,11 @@ impl Harness {
             }
         }
         // Also catches containers left by a panicking task, after every task joins.
+        // Local attempts leave nothing running once their tasks have joined.
         let pruned = if let Some(tapis) = &self.sandbox.tapis {
             tapis.prune().await
+        } else if self.sandbox.local.is_some() {
+            Ok(())
         } else {
             crate::sandbox::prune(&self.sandbox.run_id)
                 .await

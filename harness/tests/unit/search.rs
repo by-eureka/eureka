@@ -100,6 +100,7 @@ impl Run {
                 pids: 12,
                 tools: None,
                 env: vec![],
+                local: None,
                 tapis: Some(TapisSpec {
                     backend: Path::new(env!("CARGO_MANIFEST_DIR"))
                         .join("tests/fixtures/orchestration_pod.py"),
@@ -1415,4 +1416,19 @@ async fn docker_shell_watchdog_closes_the_writer_after_a_stalled_exec() {
         fs::read_to_string(state.join("removals")).unwrap(),
         format!("rm -f {}\n", sandbox.name())
     );
+}
+
+#[tokio::test]
+async fn local_attempts_leave_no_containers_to_prune() {
+    let mut run = Run::new(Workflow::Prove, vec![]).await;
+    let h = Arc::get_mut(&mut run.h).unwrap();
+    h.sandbox.tapis = None;
+    h.sandbox.local = Some(crate::sandbox::Local { user: None });
+    // Without lake the attempt stops at startup, before any model request.
+    h.sandbox.env = vec![("PATH".into(), "/nonexistent".into())];
+    let result = run.h.independent(1, "lead", None).await;
+    let receipt = run.saved("attempt-000001");
+    assert_eq!(receipt["termination"], "startup_error", "{receipt}");
+    assert_eq!(format!("{result:?}"), "Ok((None, []))");
+    assert!(run.model.finish().await.is_empty());
 }

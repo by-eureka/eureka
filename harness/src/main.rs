@@ -9,7 +9,7 @@ use clap::Parser;
 use harness::agent::AgentConfig;
 use harness::responses::{Client, ModelConfig, headers_from_env};
 use harness::runtime;
-use harness::sandbox::SandboxSpec;
+use harness::sandbox::{Local, SandboxSpec};
 use harness::search::Harness;
 use harness::workflow::{Guides, Workflow};
 use harness::{prompt, proof_files, trace, verify, writeup};
@@ -49,6 +49,13 @@ struct Cli {
     /// Execute attempts in TACC Pods using the supplied trusted scripts/tapis-pod.py.
     #[arg(long)]
     tapis_backend: Option<PathBuf>,
+    /// Where attempts run: one Docker container each, or local processes on a
+    /// host that is itself a disposable container with the image's runtime.
+    #[arg(long, value_enum, default_value_t = SandboxKind::Docker)]
+    sandbox: SandboxKind,
+    /// With --sandbox local, run attempt commands as this user (the harness must be root).
+    #[arg(long, value_name = "UID:GID", value_parser = parse_user)]
+    sandbox_user: Option<(u32, u32)>,
     /// Docker network; use an internal network to enable optional retrieval.
     #[arg(long, default_value = "none")]
     network: String,
@@ -135,6 +142,18 @@ struct Cli {
     dont_give_up: bool,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
+enum SandboxKind {
+    Docker,
+    Local,
+}
+
+fn parse_user(text: &str) -> Result<(u32, u32), String> {
+    text.split_once(':')
+        .and_then(|(uid, gid)| Some((uid.parse().ok()?, gid.parse().ok()?)))
+        .ok_or_else(|| format!("expected UID:GID, found `{text}`"))
+}
+
 impl Cli {
     fn validate(&self) -> Result<()> {
         anyhow::ensure!(
@@ -148,8 +167,17 @@ impl Cli {
         if self.verify_only.is_none() {
             anyhow::ensure!(self.agents > 0, "--agents must be positive");
             anyhow::ensure!(
-                self.tapis_backend.is_none() || self.network == "none",
+                (self.tapis_backend.is_none() && self.sandbox == SandboxKind::Docker)
+                    || self.network == "none",
                 "custom Docker networks are local to the Docker backend"
+            );
+            anyhow::ensure!(
+                self.tapis_backend.is_none() || self.sandbox == SandboxKind::Docker,
+                "choose either --tapis-backend or --sandbox local"
+            );
+            anyhow::ensure!(
+                self.sandbox_user.is_none() || self.sandbox == SandboxKind::Local,
+                "--sandbox-user requires --sandbox local"
             );
         }
         Ok(())
@@ -294,7 +322,11 @@ async fn run(cli: Cli) -> Result<ExitCode> {
             })
         })
         .transpose()?;
-    let image = if tapis.is_some() {
+    let local = (cli.sandbox == SandboxKind::Local).then_some(Local {
+        user: cli.sandbox_user,
+    });
+    // Only Docker attempts start from the image; others have its runtime installed.
+    let image = if tapis.is_some() || local.is_some() {
         cli.image.clone()
     } else {
         runtime::validate_image(&cli.image, &template)
@@ -330,6 +362,7 @@ async fn run(cli: Cli) -> Result<ExitCode> {
                 }
                 None => None,
             },
+            local,
         },
         trace: Arc::new(trace::Trace::open(&cli.trace)?),
         agent: AgentConfig {

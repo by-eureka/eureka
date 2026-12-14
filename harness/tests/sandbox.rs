@@ -54,6 +54,7 @@ impl Fixture {
             pids: 64,
             tools: None,
             env: vec![("HARNESS_TEST_VAR".into(), "visible".into())],
+            local: None,
         }
     }
 }

@@ -150,6 +150,48 @@ fn agent_options_are_validated_only_for_agent_runs() {
     parse(&["--tapis-backend", "backend.py"])
         .validate()
         .unwrap();
+    for (flags, expected) in [
+        (
+            &["--sandbox", "local", "--network", "private"][..],
+            "custom Docker networks are local to the Docker backend",
+        ),
+        (
+            &["--sandbox", "local", "--tapis-backend", "backend.py"][..],
+            "choose either --tapis-backend or --sandbox local",
+        ),
+        (
+            &["--sandbox-user", "1001:1001"][..],
+            "--sandbox-user requires --sandbox local",
+        ),
+    ] {
+        assert_eq!(
+            parse(flags).validate().unwrap_err().to_string(),
+            expected,
+            "{flags:?}"
+        );
+    }
+    let local = parse(&["--sandbox", "local", "--sandbox-user", "1001:1002"]);
+    local.validate().unwrap();
+    assert_eq!(local.sandbox_user, Some((1001, 1002)));
+    for user in ["1001", "a:1", "1:"] {
+        let error = Cli::try_parse_from([
+            "harness",
+            "--template",
+            ".",
+            "--packages",
+            ".",
+            "--store",
+            ".",
+            "--sandbox-user",
+            user,
+        ])
+        .unwrap_err()
+        .to_string();
+        assert!(
+            error.contains(&format!("expected UID:GID, found `{user}`")),
+            "{error}"
+        );
+    }
     parse(
         &[
             remote.as_slice(),

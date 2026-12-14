@@ -4,6 +4,12 @@
 //! default; an internal Docker network can connect optional retrieval services.
 //! Only the attempt root is writable. Prepared dependencies are mounted read-only.
 //!
+//! Hosts that are themselves a disposable container without Docker, such as
+//! First Proof's test machines, run attempts as [`Local`] processes instead. The
+//! host container is then the isolation boundary: attempts share its network
+//! and resource limits, and run as a separate user that cannot read the
+//! harness's credentials.
+//!
 //! Nothing is cleaned up on drop. Callers must `close` the sandbox before
 //! freezing the workspace, and `prune` removes whatever a run left behind.
 
@@ -40,11 +46,29 @@ pub struct SandboxSpec {
     pub env: Vec<(String, String)>,
     /// Resolved controller image and internal network for optional TACC tools.
     pub tools: Option<(String, String)>,
+    /// Run attempts as local processes instead of Docker containers.
+    pub local: Option<Local>,
+}
+
+/// Attempts run in their workspace on this machine, with the image's runtime
+/// installed here.
+#[derive(Clone, Debug)]
+pub struct Local {
+    /// Run commands as this `uid:gid`, which owns the attempt workspace. The
+    /// harness must run as root to switch, and keeps its credentials to itself.
+    pub user: Option<(u32, u32)>,
+}
+
+struct LocalAttempt {
+    work: PathBuf,
+    home: PathBuf,
+    user: Option<(u32, u32)>,
 }
 
 pub struct Sandbox {
     name: String,
     pod: Option<crate::tapis::TapisPod>,
+    local: Option<LocalAttempt>,
     env: Vec<(String, String)>,
     closed: OnceCell<()>,
 }
@@ -67,9 +91,13 @@ impl Sandbox {
             return Ok(Self {
                 name,
                 pod: Some(pod),
+                local: None,
                 env: vec![],
                 closed: OnceCell::new(),
             });
+        }
+        if let Some(local) = &spec.local {
+            return Self::create_local(spec, local, root);
         }
         let root = std::fs::canonicalize(root)?;
         let packages = std::fs::canonicalize(&spec.packages)?;
@@ -105,6 +133,7 @@ impl Sandbox {
         let sandbox = Self {
             name,
             pod: None,
+            local: None,
             env: spec.env.clone(),
             closed: OnceCell::new(),
         };
@@ -172,14 +201,89 @@ impl Sandbox {
         Ok(Some(cmd))
     }
 
+    /// The workspace shares the prepared packages through a link, the image's
+    /// paths are replaced by the attempt's own, and a private home stands in
+    /// for the container's `/tmp`.
+    fn create_local(spec: &SandboxSpec, local: &Local, root: &Path) -> Result<Self> {
+        let work = std::fs::canonicalize(root)?;
+        let packages = std::fs::canonicalize(&spec.packages)?;
+        let link = work.join(".lake/packages");
+        std::fs::create_dir_all(work.join(".lake"))?;
+        if !link.is_symlink() {
+            // An empty mount point from the template is replaced; anything else is an error.
+            if link.is_dir() {
+                std::fs::remove_dir(&link).context("replace .lake/packages with a link")?;
+            }
+            std::os::unix::fs::symlink(&packages, &link)?;
+        }
+        // Removed again if the attempt cannot take it over.
+        let home = tempfile::Builder::new().prefix("harness-home-").tempdir()?;
+        if let Some((uid, gid)) = local.user {
+            for path in [work.as_path(), home.path()] {
+                chown_tree(path, uid, gid)?;
+                allow_traversal(path)?;
+            }
+        }
+        let home = home.keep();
+        let mut env: Vec<_> = spec
+            .env
+            .iter()
+            .filter(|(key, _)| key != "BEAM_SESSION_ROOT" && key != "HOME")
+            .cloned()
+            .collect();
+        env.push((
+            "BEAM_SESSION_ROOT".into(),
+            work.join(".beam").display().to_string(),
+        ));
+        env.push(("HOME".into(), home.display().to_string()));
+        Ok(Self {
+            name: format!(
+                "local-{}-{}",
+                spec.run_id,
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            ),
+            pod: None,
+            local: Some(LocalAttempt {
+                work,
+                home,
+                user: local.user,
+            }),
+            env,
+            closed: OnceCell::new(),
+        })
+    }
+
     pub fn name(&self) -> &str {
         &self.name
+    }
+
+    /// Where commands run: `/work` in a container, the attempt root locally.
+    pub fn work(&self) -> PathBuf {
+        self.local
+            .as_ref()
+            .map_or_else(|| PathBuf::from(WORK), |local| local.work.clone())
     }
 
     /// A command executed inside the container, in `/work`, with stdio piped.
     pub fn command(&self, program: &str, args: &[&str]) -> Command {
         if let Some(pod) = &self.pod {
             return pod.command(program, args);
+        }
+        if let Some(local) = &self.local {
+            // Only `env` is passed in, never the harness's own environment.
+            let mut cmd = Command::new(program);
+            cmd.args(args)
+                .current_dir(&local.work)
+                .env_clear()
+                .envs(self.env.iter().map(|(key, value)| (key, value)));
+            if let Some((uid, gid)) = local.user {
+                cmd.uid(uid).gid(gid);
+            }
+            cmd.stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .kill_on_drop(true);
+            return cmd;
         }
         // Only `env` is passed in, never the host environment.
         let mut cmd = Command::new("docker");
@@ -259,7 +363,12 @@ impl Sandbox {
             pod.file(path.as_str(), 0, Some(bytes)).await?;
             return Ok(());
         }
-        Ok(worktrees::replace_beneath(root, path, bytes)?)
+        worktrees::replace_beneath(root, path, bytes)?;
+        // The attempt's commands must still be able to edit what a tool wrote.
+        if let Some((uid, gid)) = self.local.as_ref().and_then(|local| local.user) {
+            std::os::unix::fs::lchown(root.join(path.as_str()), Some(uid), Some(gid))?;
+        }
+        Ok(())
     }
 
     /// A pod has no host bind mount. Capture only the candidate, into the private
@@ -278,6 +387,14 @@ impl Sandbox {
             .get_or_try_init(|| async {
                 if let Some(pod) = &self.pod {
                     return pod.close().await;
+                }
+                if let Some(local) = &self.local {
+                    return match std::fs::remove_dir_all(&local.home) {
+                        Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+                            Err(error).context("remove attempt home")
+                        }
+                        _ => Ok(()),
+                    };
                 }
                 let mut cmd = Command::new("docker");
                 cmd.args(["rm", "-f", &self.name]);
@@ -306,6 +423,34 @@ pub async fn prune(run_id: &str) -> Result<usize> {
         run(rm).await?;
     }
     Ok(ids.len())
+}
+
+/// Hand a workspace to the attempt user without following links out of it.
+/// Let another user reach `path` through private parents, such as the store's
+/// attempt directories: add search permission for others where it is missing,
+/// never read or write. Every attempt runs as the same user, so attempts are
+/// separated from the controller, not from each other.
+fn allow_traversal(path: &Path) -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    for dir in path.ancestors().skip(1) {
+        let mode = std::fs::metadata(dir)?.permissions().mode();
+        if mode & 0o001 == 0 {
+            std::fs::set_permissions(dir, std::fs::Permissions::from_mode(mode | 0o001))
+                .context(format!("let attempts reach {}", dir.display()))?;
+        }
+    }
+    Ok(())
+}
+
+fn chown_tree(path: &Path, uid: u32, gid: u32) -> Result<()> {
+    std::os::unix::fs::lchown(path, Some(uid), Some(gid))
+        .with_context(|| format!("chown {}", path.display()))?;
+    if std::fs::symlink_metadata(path)?.is_dir() {
+        for entry in std::fs::read_dir(path)? {
+            chown_tree(&entry?.path(), uid, gid)?;
+        }
+    }
+    Ok(())
 }
 
 /// Run a docker CLI command to completion; stdout on success, stderr in the error.
@@ -381,6 +526,7 @@ mod tests {
             pids: 64,
             env: Vec::new(),
             tools: tools.then(|| ("tools-image".into(), "agents".into())),
+            local: None,
         }
     }
 
@@ -447,14 +593,148 @@ mod tests {
         );
     }
 
+    fn local_spec(dir: &Path, user: Option<(u32, u32)>) -> SandboxSpec {
+        let packages = dir.join("packages");
+        std::fs::create_dir_all(&packages).unwrap();
+        std::fs::write(packages.join("marker"), "prepared").unwrap();
+        SandboxSpec {
+            image: "unused".into(),
+            tapis: None,
+            network: "none".into(),
+            packages,
+            run_id: "unit".into(),
+            memory_mib: 64,
+            cpus: 1.0,
+            pids: 16,
+            env: vec![
+                ("PATH".into(), "/usr/bin:/bin".into()),
+                ("BEAM_SESSION_ROOT".into(), "/work/.beam".into()),
+                ("HOME".into(), "/tmp/home".into()),
+                ("HARNESS_TEST_VAR".into(), "visible".into()),
+            ],
+            tools: None,
+            local: Some(Local { user }),
+        }
+    }
+
+    #[tokio::test]
+    async fn local_attempts_run_in_their_workspace_with_only_the_given_environment() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("root");
+        std::fs::create_dir_all(root.join(".lake/packages")).unwrap();
+        let meta = std::fs::metadata(dir.path()).unwrap();
+        let spec = local_spec(dir.path(), Some((meta.uid(), meta.gid())));
+        // A private parent, like the store's attempt directories.
+        use std::os::unix::fs::PermissionsExt;
+        let private = std::fs::Permissions::from_mode(0o700);
+        std::fs::set_permissions(dir.path(), private).unwrap();
+        let sandbox = Sandbox::create(&spec, "lead", &root).await.unwrap();
+        let work = std::fs::canonicalize(&root).unwrap();
+        assert_eq!(sandbox.work(), work);
+        assert!(sandbox.name().starts_with("local-unit-"));
+        // The attempt's user can now traverse it, but not list it.
+        let mode = std::fs::metadata(dir.path()).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o701);
+        let home = sandbox.local.as_ref().unwrap().home.clone();
+        let output = sandbox
+            .shell(
+                "pwd; env | sort; cat .lake/packages/marker",
+                Duration::from_secs(10),
+            )
+            .await
+            .unwrap();
+        let expected = format!(
+            "{work}\nBEAM_SESSION_ROOT={work}/.beam\nHARNESS_TEST_VAR=visible\nHOME={home}\nPATH=/usr/bin:/bin\n",
+            work = work.display(),
+            home = home.display(),
+        );
+        assert!(output.starts_with(&expected), "{output}");
+        assert!(output.contains("prepared"), "{output}");
+        assert!(output.ends_with("--- exit status: 0 ---"), "{output}");
+        let path = worktrees::RelPath::new("Writeup.tex").unwrap();
+        sandbox.write_file(&work, &path, b"x\n").await.unwrap();
+        let output = sandbox
+            .shell(
+                "echo y >> Writeup.tex && cat Writeup.tex",
+                Duration::from_secs(10),
+            )
+            .await
+            .unwrap();
+        assert!(output.starts_with("x\ny\n"), "{output}");
+        assert_eq!(
+            sandbox.read_file(&work, &path, 16).await.unwrap(),
+            b"x\ny\n"
+        );
+        sandbox.collect_target(&work, &path).await.unwrap();
+        // A second attempt on a prepared workspace keeps the link.
+        let again = Sandbox::create(&local_spec(dir.path(), None), "helper", &root)
+            .await
+            .unwrap();
+        let output = again
+            .shell("cat .lake/packages/marker", Duration::from_secs(10))
+            .await
+            .unwrap();
+        assert!(output.starts_with("prepared"), "{output}");
+        again.write_file(&work, &path, b"z").await.unwrap();
+        for attempt in [&sandbox, &again] {
+            attempt.close().await.unwrap();
+            attempt.close().await.unwrap();
+        }
+        assert!(!home.exists());
+    }
+
+    #[tokio::test]
+    async fn local_attempts_report_workspaces_and_homes_they_cannot_take_over() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("root");
+        std::fs::create_dir_all(root.join(".lake/packages/stale")).unwrap();
+        let error = Sandbox::create(&local_spec(dir.path(), None), "lead", &root)
+            .await
+            .err()
+            .unwrap();
+        assert!(
+            format!("{error:#}").starts_with("replace .lake/packages with a link"),
+            "{error:#}"
+        );
+        std::fs::remove_dir_all(root.join(".lake")).unwrap();
+        // Only root can give the workspace to another user.
+        let unprivileged = std::fs::metadata(dir.path()).unwrap().uid() != 0;
+        let refused = Sandbox::create(&local_spec(dir.path(), Some((0, 0))), "lead", &root).await;
+        assert_eq!(
+            refused
+                .err()
+                .map(|error| format!("{error:#}").starts_with("chown ")),
+            unprivileged.then_some(true)
+        );
+        let sandbox = Sandbox::create(&local_spec(dir.path(), None), "lead", &root)
+            .await
+            .unwrap();
+        let home = sandbox.local.as_ref().unwrap().home.clone();
+        std::fs::remove_dir_all(&home).unwrap();
+        std::fs::write(&home, "not a directory").unwrap();
+        let error = sandbox.close().await.unwrap_err();
+        assert!(
+            format!("{error:#}").starts_with("remove attempt home"),
+            "{error:#}"
+        );
+        std::fs::remove_file(&home).unwrap();
+        let gone = Sandbox::create(&local_spec(dir.path(), None), "lead", &root)
+            .await
+            .unwrap();
+        std::fs::remove_dir_all(&gone.local.as_ref().unwrap().home).unwrap();
+        gone.close().await.unwrap();
+    }
+
     #[test]
     fn beam_server_starts_in_the_attempt_workspace_with_the_image_environment() {
         let sandbox = Sandbox {
             name: "proof-attempt".into(),
             pod: None,
+            local: None,
             env: crate::runtime::env(),
             closed: OnceCell::new(),
         };
+        assert_eq!(sandbox.work(), Path::new(WORK));
         let cmd = crate::runtime::mcp(&sandbox);
         let cmd = cmd.as_std();
         assert_eq!(cmd.get_program(), "docker");

@@ -44,6 +44,7 @@ pub async fn context(dir: &Path) -> Ctx {
             pids: 16,
             tools: None,
             env: vec![],
+            local: None,
         },
         "lead",
         &root,
