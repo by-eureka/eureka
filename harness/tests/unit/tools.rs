@@ -92,6 +92,95 @@ async fn tools_advertise_their_argument_names_and_mutability() {
 }
 
 #[tokio::test]
+async fn symbol_search_pages_every_match_in_order_and_keeps_paging_local() {
+    let a = Attempt::new().await;
+    let tool = BeamTool(spec_for(SYMBOLS));
+    let schema = tool.spec().input_schema;
+    assert_eq!(schema["properties"]["offset"]["minimum"], 0);
+    assert_eq!(schema["properties"]["locations"]["type"], "boolean");
+    let rows: Vec<_> = (0..500)
+        .map(|i| {
+            json!({"name":format!("Mathlib.λ_{i}.«with \\ and \"»"),
+                         "location":{"uri":"file:///work/λ.lean","range":{"start":{"line":i}}}})
+        })
+        .collect();
+    let query = json!({"query":"λ"});
+    a.replies(json!([reply(
+        SYMBOLS,
+        query.clone(),
+        json!({"value":rows})
+    )]));
+    for locations in [false, true] {
+        let mut args = query.clone();
+        if locations {
+            args["locations"] = json!(true);
+        }
+        let mut seen = 0;
+        loop {
+            let out = a.call(&tool, args.clone()).await.unwrap();
+            assert!(out.len() < 8192 + 128);
+            let page: Value = serde_json::from_str(&out).unwrap();
+            assert_eq!(page["offset"], seen);
+            assert_eq!(page["total"], rows.len());
+            let entries = page["matches"].as_array().unwrap();
+            assert!(!entries.is_empty());
+            for entry in entries {
+                let row = &rows[seen];
+                assert_eq!(entry, if locations { row } else { &row["name"] });
+                seen += 1;
+            }
+            if page.get("next_offset").is_none() {
+                break;
+            }
+            assert_eq!(page["next_offset"], seen);
+            args["offset"] = json!(seen);
+        }
+        assert_eq!(seen, rows.len());
+    }
+    for call in a.log("mcp.jsonl") {
+        assert_eq!(
+            call["arguments"],
+            json!({"query":"λ","workspace":{"root":a.ctx.root}})
+        );
+    }
+    for offset in [json!(-1), json!("bad"), json!(rows.len() + 1)] {
+        assert!(
+            a.call(&tool, json!({"query":"λ","offset":offset}))
+                .await
+                .is_err()
+        );
+    }
+}
+
+#[test]
+fn symbol_pages_handle_empty_results_and_single_large_names() {
+    let search = SymbolSearch {
+        query: String::new(),
+        offset: 0,
+        locations: false,
+    };
+    let empty = search.page(r#"{"value":[]}"#).unwrap();
+    assert_eq!(
+        serde_json::from_str::<Value>(&empty).unwrap(),
+        json!({"matches":[], "total":0, "offset":0})
+    );
+    let name = "🧮".repeat(5000);
+    let result = json!({"value":[{"name":name},{"name":"x"}]});
+    let page = search.page(&result.to_string()).unwrap();
+    assert_eq!(
+        serde_json::from_str::<Value>(&page).unwrap(),
+        json!({"matches":[name],"total":2,"offset":0,"next_offset":1})
+    );
+    for invalid in [
+        json!({}),
+        json!({"value":[{}]}),
+        json!({"value":[{"name":"\n".repeat(MAX_OUTPUT)}]}),
+    ] {
+        assert!(search.page(&invalid.to_string()).is_err());
+    }
+}
+
+#[tokio::test]
 async fn file_reads_preserve_utf8_across_pages_and_writes_report_bytes() {
     let a = Attempt::new().await;
     let text = format!("{}λ🧮\r\nlast line", "a".repeat(MAX_OUTPUT - 129));

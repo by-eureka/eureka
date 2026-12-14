@@ -117,15 +117,82 @@ fn truncate(mut text: String) -> String {
 
 pub struct BeamTool(pub ToolSpec);
 
+const SYMBOLS: &str = "lean_workspace_symbols";
+
 impl Tool for BeamTool {
     fn spec(&self) -> ToolSpec {
-        self.0.clone()
+        let mut tool = self.0.clone();
+        if tool.name == SYMBOLS {
+            let props = &mut tool.input_schema["properties"];
+            props["offset"] = json!({"type":"integer","minimum":0,
+                "description":"Continue the same query at next_offset. Defaults to 0."});
+            props["locations"] = json!({"type":"boolean",
+                "description":"Include the full source locations. By default only names are returned."});
+        }
+        tool
     }
     fn call<'a>(&'a self, args: Value, ctx: &'a Ctx) -> BoxFuture<'a, Result<String>> {
         Box::pin(async move {
+            if self.0.name == SYMBOLS {
+                let search: SymbolSearch = serde_json::from_value(args)?;
+                let result = ctx
+                    .beam
+                    .call(SYMBOLS, &json!({"query": search.query}))
+                    .await?;
+                return search.page(&result);
+            }
             let args = normalize_probe(&self.0.name, args, ctx);
             ctx.beam.call(&self.0.name, &args).await.map(truncate)
         })
+    }
+}
+
+/// Beam returns all matches, including a URI and range per name. Page whole
+/// matches in Beam order so a broad Mathlib search never cuts a name in half.
+#[derive(serde::Deserialize)]
+struct SymbolSearch {
+    query: String,
+    #[serde(default)]
+    offset: usize,
+    #[serde(default)]
+    locations: bool,
+}
+
+impl SymbolSearch {
+    fn page(&self, result: &str) -> Result<String> {
+        let reply: Value = serde_json::from_str(result)?;
+        let symbols = reply["value"]
+            .as_array()
+            .context("expected workspace symbols")?;
+        let remaining = symbols
+            .get(self.offset..)
+            .context("offset exceeds symbol count")?;
+        let mut matches = Vec::new();
+        let mut bytes = 0;
+        for symbol in remaining {
+            let entry = if self.locations {
+                symbol
+            } else {
+                symbol.get("name").context("missing symbol name")?
+            };
+            bytes += entry.to_string().len() + 1;
+            // Aim for 8 KiB but allow a single long match up to the tool limit.
+            if bytes > 8192 && !matches.is_empty() {
+                break;
+            }
+            anyhow::ensure!(
+                bytes <= MAX_OUTPUT - 128,
+                "symbol too large at offset {}",
+                self.offset
+            );
+            matches.push(entry);
+        }
+        let next = self.offset + matches.len();
+        let mut page = json!({"matches":matches, "total":symbols.len(), "offset":self.offset});
+        if next < symbols.len() {
+            page["next_offset"] = json!(next);
+        }
+        Ok(page.to_string())
     }
 }
 
