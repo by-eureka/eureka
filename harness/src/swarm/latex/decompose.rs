@@ -72,9 +72,15 @@ fn check_import(field: &str, code: &str) -> Result<()> {
         .trim_start()
         .strip_prefix("import ")
         .and_then(|s| s.split_once(r"\n"))
-        && module
-            .chars()
-            .all(|c| c.is_alphanumeric() || "_. '".contains(c))
+        && module.split('.').all(|segment| {
+            if let Some(id) = segment.strip_prefix('«').and_then(|s| s.strip_suffix('»')) {
+                id.chars().all(|c| c.is_alphanumeric() || "_-".contains(c))
+            } else {
+                segment
+                    .chars()
+                    .all(|c| c.is_alphanumeric() || "_ '".contains(c))
+            }
+        })
     {
         anyhow::bail!(
             r"{field} has a literal \n after its import. Use actual line breaks in the Lean file. In JSON encode each newline once as \n."
@@ -503,6 +509,7 @@ mod tests {
             json!({"lemmas":[],"root":"other"}),
             json!({"lemmas":[dependent],"solution":solution}),
             json!({"lemmas":[],"solution":r"import Mathlib\ntheorem root : True := trivial"}),
+            json!({"lemmas":[],"solution":r"import Proofs.Accepted.«prior-result»\nimport Mathlib"}),
             json!({"lemmas":[{"id":"bad","theorem":"aux","lean":r"import A.B\n\ntheorem aux : True := by sorry"}],"solution":solution}),
         ] {
             assert!(planner.accept(invalid).is_err());
