@@ -259,7 +259,7 @@ The comparator checks the named theorems throughout the import closure. A permut
 
 Use `private` for helpers that only one proof needs. Two workers on the weighted tree question each proved a lemma called `Split.gram_symm`. Each file passed its own check. Lean refused to import them together. Making the local helpers private and checking the edited files against their contracts resolved the conflict. Put shared lemmas in a common dependency.
 
-Other dependency artifacts arrive as plain text in the worker's `handoffs.txt` and `handoff-<id>.txt`.
+Read `handoffs.txt` for the exact paths of the imported modules, including transitive imports. For example, `Proofs.Accepted.«sum-step»` lives at `Proofs/Accepted/sum-step.lean`. A prerequisite outside the import graph arrives as plain text in `handoff-<id>.txt`. A counterexample worker may also have `previous-draft.txt`, an unchecked attempt at the positive proof.
 
 Read the [PETSc trial results and public API reproduction](../examples/petsc-swarm/README.md) for the measured input size, retries, and verified cross-module witness.
 

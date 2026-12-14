@@ -241,6 +241,11 @@ pub fn import_header(ids: &[String]) -> String {
         .collect()
 }
 
+/// Lean quotes task IDs in module names. The filesystem uses the ID as is.
+pub fn module_file(id: &str) -> String {
+    format!("Proofs/Accepted/{id}.lean")
+}
+
 pub fn closure<'a>(plan: &'a Plan, roots: &[String]) -> Result<BTreeMap<String, &'a Task>> {
     let by_id: BTreeMap<_, _> = plan.tasks.iter().map(|t| (t.id.as_str(), t)).collect();
     let mut todo = if roots.is_empty() {

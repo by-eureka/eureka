@@ -8,7 +8,7 @@ use anyhow::{Context, Result, bail, ensure};
 use harness::{
     agent::{self, Report},
     campaign::{
-        checkpoint,
+        checkpoint, module_file,
         review::{
             Card, Decision, SourceReading, Verdict, fingerprint, source_fingerprint, validate_text,
         },
@@ -234,7 +234,7 @@ impl Audit {
         );
         let mut proof = BTreeMap::new();
         for name in self.targets.keys() {
-            let path = format!("Proofs/Accepted/{name}.lean");
+            let path = module_file(name);
             let bytes = candidate_bytes(project, Path::new(&path))?;
             ensure!(
                 self.sources.get(&path) == Some(&digest(&bytes)),
@@ -604,7 +604,7 @@ impl Claim<'_> {
             audit.targets == audit.baseline_targets,
             "incomplete contract comparison"
         );
-        let module = format!("Proofs/Accepted/{}.lean", self.id);
+        let module = module_file(self.id);
         ensure!(
             audit
                 .sources

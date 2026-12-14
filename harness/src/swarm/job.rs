@@ -4,7 +4,7 @@ use crate::{Cli, Completion, WorkerOptions, run_worker};
 use anyhow::{Context, Result, bail};
 use harness::{
     campaign::{
-        Evidence, Module, Report, Status, candidate_bytes, imported_modules,
+        Evidence, Module, Report, Status, candidate_bytes, imported_modules, module_file,
         plan::{self, Plan, Task, digest},
         statement_context,
     },
@@ -44,9 +44,11 @@ pub(super) enum Kind {
 
 impl Assignment {
     pub(super) fn ready(plan: &Plan, task: &Task, report: &Report, kind: Kind) -> Result<Self> {
+        let modules = imported_modules(task, plan, report)?;
         let inputs = task
             .depends_on
             .iter()
+            .filter(|id| !modules.iter().any(|m| &m.id == *id))
             .map(|id| {
                 let r = &report.tasks[id];
                 Ok((
@@ -63,7 +65,7 @@ impl Assignment {
             task: task.clone(),
             profile: plan.profile.clone(),
             revision: plan.revision.clone(),
-            modules: imported_modules(task, plan, report)?,
+            modules,
             statements: statement_context(task, plan),
             catalog: catalog(task, plan, report),
             inputs,
@@ -148,6 +150,14 @@ impl Assignment {
             fs::write(template.join("challenge.txt"), note)?;
         }
         let mut handoffs = String::new();
+        for module in &self.modules {
+            handoffs.push_str(&format!(
+                "{} (import), {}\n{}\n",
+                module.id,
+                module_file(&module.id),
+                module.evidence.note
+            ));
+        }
         for (id, status, e) in &self.inputs {
             let dest = format!("handoff-{id}.txt");
             fs::write(template.join(&dest), e.read(root)?)?;
@@ -318,12 +328,8 @@ impl Job {
                 "An inconclusive counterexample search left notes in challenge.txt. Check any useful ideas independently.",
             ),
             (
-                !self.assignment.inputs.is_empty(),
-                "See handoffs.txt for prerequisite results and files.",
-            ),
-            (
-                !self.assignment.modules.is_empty(),
-                "Imported theorems in config.json are already supplied. Read them at Proofs/Accepted/<id>.lean, omitting Lean's «» around task IDs in file paths.",
+                !self.assignment.inputs.is_empty() || !self.assignment.modules.is_empty(),
+                "Read handoffs.txt for prerequisite results and exact file paths. Imported theorems in config.json are already supplied.",
             ),
             (
                 !self.assignment.statements.is_empty(),

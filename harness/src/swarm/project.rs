@@ -3,7 +3,7 @@ use crate::{Cli, WorkerOptions};
 use anyhow::Result;
 use harness::{
     campaign::{
-        Module, import_header,
+        Module, import_header, module_file,
         plan::{Library, Profile, Task},
     },
     proof_files::Manifest,
@@ -116,7 +116,7 @@ fn write_imports(template: &Path, root: &Path, modules: &[Module]) -> Result<Man
     let mut contracts = Vec::new();
     let mut imported_theorems = Vec::new();
     for module in modules {
-        let name = format!("Proofs/Accepted/{}.lean", module.id);
+        let name = module_file(&module.id);
         fs::write(template.join(format!("{name}.contract")), &module.reference)?;
         fs::write(template.join(&name), module.evidence.read(root)?)?;
         contracts.push(name);

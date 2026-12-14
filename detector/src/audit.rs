@@ -2,7 +2,7 @@
 use anyhow::{Context, Result, ensure};
 use clap::Parser;
 use harness::campaign::{
-    Report, Status, checkpoint, closure, import_header,
+    Report, Status, checkpoint, closure, import_header, module_file,
     plan::{Library, Plan, Task, digest},
     snapshot,
 };
@@ -184,7 +184,7 @@ impl Package {
     fn write_project(&self, plan: &Plan, root: &Path) -> Result<BTreeMap<String, String>> {
         let mut sources = BTreeMap::new();
         for (id, bytes) in &self.sources {
-            let path = format!("Proofs/Accepted/{id}.lean");
+            let path = module_file(id);
             publish(&root.join(&path), bytes)?;
             sources.insert(path, digest(bytes));
         }

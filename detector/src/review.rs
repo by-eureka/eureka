@@ -4,7 +4,7 @@ use clap::Parser;
 use harness::campaign::{
     Report, Status,
     attempts::{Attempt, directories, retry_candidate, worker_dir},
-    candidate_bytes, checkpoint, imported_modules,
+    candidate_bytes, checkpoint, imported_modules, module_file,
     plan::{Library, Plan, Task, digest},
     snapshot, statement_context,
 };
@@ -192,14 +192,9 @@ fn packet(
     put("assignment.json", &serde_json::to_vec_pretty(task)?)?;
     put("Proofs/Solution.lean", candidate)?;
     for import in imported_modules(task, plan, report)? {
-        put(
-            &format!("Proofs/Accepted/{}.lean", import.id),
-            &import.evidence.read(run)?,
-        )?;
-        put(
-            &format!("Proofs/Accepted/{}.lean.contract", import.id),
-            import.reference.as_bytes(),
-        )?;
+        let path = module_file(&import.id);
+        put(&path, &import.evidence.read(run)?)?;
+        put(&format!("{path}.contract"), import.reference.as_bytes())?;
     }
     if let Some(reference) = task.contract_source() {
         put("Proofs/Challenge.lean", reference.as_bytes())?;

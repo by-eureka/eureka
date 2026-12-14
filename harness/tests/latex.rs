@@ -763,6 +763,17 @@ async fn only_a_checked_reduction_can_send_work_to_peers() -> Result<()> {
     assert_eq!(conditional["replay_imports"], json!(["right"]));
     let report = read("proof/report.json")?;
     assert_eq!(report["tasks"].as_object().unwrap().len(), 3);
+    let project = work
+        .join("proof")
+        .join(report["tasks"]["question"]["attempt"].as_str().unwrap())
+        .join("template");
+    let handoffs = fs::read_to_string(project.join("handoffs.txt"))?;
+    for id in ["left", "right"] {
+        let path = format!("Proofs/Accepted/{id}.lean");
+        assert!(handoffs.contains(&path));
+        assert!(project.join(path).is_file());
+        assert!(!project.join(format!("handoff-{id}.txt")).exists());
+    }
     assert!(
         report["tasks"]["right"]["evidence"]["note"]
             .as_str()
