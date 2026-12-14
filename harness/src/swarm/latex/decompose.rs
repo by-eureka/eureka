@@ -373,7 +373,8 @@ impl Batch {
         {
             return Ok(None);
         }
-        let mut proposed = advice.and_then(|a| a.proposal);
+        let context = amend::Feedback::context(&planner, &target.hash)?;
+        let mut next = amend::Next::resume(dir, &context, advice.and_then(|a| a.proposal))?;
         if let Some(outline) = reviewed.advice() {
             packet
                 .as_object_mut()
@@ -387,9 +388,8 @@ impl Batch {
         }
         let client = runtime.model_client()?;
         let mut remaining = self.attempts;
-        let mut rejected = None;
         while remaining > 0 {
-            if proposed.is_none() && runtime.at_limit() {
+            if !matches!(next, amend::Next::Check(_)) && runtime.at_limit() {
                 return Err(harness::budget::Exhausted.into());
             }
             remaining -= 1;
@@ -398,19 +398,17 @@ impl Batch {
                 .prefix("planner-")
                 .tempdir_in(dir)?
                 .keep();
-            let mut sketch = if let Some(proposal) = proposed.take() {
+            let mut sketch = if let amend::Next::Check(proposal) = next {
                 proposal
             } else {
                 let repair;
-                let (form, instructions): (&dyn Report, _) = if let Some(previous) = &rejected {
-                    repair = amend::Repair {
-                        planner: &planner,
-                        previous,
+                let (form, instructions): (&dyn Report, _) =
+                    if let amend::Next::Repair(feedback) = &next {
+                        repair = feedback.attach(&planner, &mut packet);
+                        (&repair, amend::INSTRUCTIONS)
+                    } else {
+                        (&planner, INSTRUCTIONS)
                     };
-                    (&repair, amend::INSTRUCTIONS)
-                } else {
-                    (&planner, INSTRUCTIONS)
-                };
                 let report = agent::report(
                     &client,
                     runtime.max_turns,
@@ -450,8 +448,7 @@ impl Batch {
                     .check(&mut sketch, &solution, &mut remaining, stop)
                     .await?
                 {
-                    packet["repair"] = json!({"previous":sketch,"diagnostics":diagnostics});
-                    rejected = Some(sketch);
+                    next = amend::Next::rejected(dir, &context, sketch, diagnostics)?;
                     continue;
                 }
             }

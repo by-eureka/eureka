@@ -131,6 +131,19 @@ impl Reason {
 }
 
 impl Retired {
+    /// Plan repair may continue across new attempts on the same obligations.
+    /// A changed contract, new proof or refutation needs a fresh proposal.
+    pub(super) fn obligations(&self) -> impl Serialize {
+        let report = &self.source.report;
+        let known: Vec<_> = report
+            .tasks
+            .iter()
+            .filter(|(_, r)| matches!(r.status, Status::Verified | Status::Refuted))
+            .map(|(id, r)| (id, r.status))
+            .collect();
+        (&report.plan_sha256, known)
+    }
+
     pub(super) fn viable(&self) -> bool {
         !matches!(self.reason, Reason::Refuted)
     }
@@ -511,6 +524,8 @@ mod tests {
         assert!(after.has_handoff());
         assert!(!after.needs_challenge(Challenge::OnFirstStall));
         assert!(after.available().is_empty());
+        // A failed challenge has no effect on what the planner can assume.
+        assert_eq!(json!(previous.obligations()), json!(after.obligations()));
         let packet = after.feedback()?;
         assert!(packet.get("exhausted").is_none());
         let handoff = &packet["unverified_handoffs"]["step"];
@@ -655,6 +670,11 @@ mod tests {
         checkpoint(&path, &report)?;
         assert!(Retired::open(&repo, &target, &run, &BTreeSet::new()).is_err());
         let prior = open()?.unwrap();
+        let mut changed = open()?.unwrap();
+        changed.source.report.tasks.get_mut("bad").unwrap().status = Status::Failed;
+        assert_ne!(json!(prior.obligations()), json!(changed.obligations()));
+        changed.source.report.tasks.get_mut("bad").unwrap().status = Status::Verified;
+        assert_ne!(json!(prior.obligations()), json!(changed.obligations()));
         let planner = Planner {
             original: &initial,
             root: "root",

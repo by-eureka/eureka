@@ -2,8 +2,10 @@
 //! smaller reply in that case. Only the expanded plan leaves this module.
 use super::{Planner, Report, ReportKind, Sketch};
 use anyhow::{Context, Result, ensure};
-use serde::Deserialize;
+use harness::campaign::{checkpoint, plan::digest};
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use std::{fs, path::Path};
 
 pub(super) const INSTRUCTIONS: &str = "Repair the rejected Lean plan in repair.previous. \
     Read repair.diagnostics. Check missing imports first and fix independent errors in the same pass. \
@@ -15,6 +17,75 @@ pub(super) const INSTRUCTIONS: &str = "Repair the rejected Lean plan in repair.p
 pub(super) struct Repair<'a> {
     pub planner: &'a Planner<'a>,
     pub previous: &'a Sketch,
+}
+
+/// A repeated proof round can bring new evidence about the same gap. Give
+/// the planner the last correction and Lean's response instead of spending
+/// the first attempt checking the strategist's original proposal again.
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Feedback {
+    context_sha256: String,
+    previous: Sketch,
+    diagnostics: String,
+}
+
+impl Feedback {
+    pub(super) fn context(planner: &Planner<'_>, hash: &str) -> Result<String> {
+        let prior = planner.prior.map(|p| p.latest.obligations());
+        Ok(digest(&serde_json::to_vec(&(
+            hash,
+            planner.root,
+            planner.limit,
+            prior,
+        ))?))
+    }
+
+    pub(super) fn attach<'a>(&'a self, planner: &'a Planner<'a>, packet: &mut Value) -> Repair<'a> {
+        packet["repair"] = json!({"previous":self.previous,"diagnostics":self.diagnostics});
+        Repair {
+            planner,
+            previous: &self.previous,
+        }
+    }
+}
+
+pub(super) enum Next {
+    Check(Sketch),
+    Plan,
+    Repair(Feedback),
+}
+
+impl Next {
+    pub(super) fn resume(dir: &Path, context: &str, proposal: Option<Sketch>) -> Result<Self> {
+        let path = dir.join("repair.json");
+        if !path.try_exists()? {
+            return Ok(proposal.map_or(Self::Plan, Self::Check));
+        }
+        // We have already tried the strategist's proposal. If a premise
+        // changed, ask for a new plan using the current proof evidence.
+        let last: Feedback = serde_json::from_slice(&fs::read(path)?)?;
+        Ok(if last.context_sha256 == context {
+            Self::Repair(last)
+        } else {
+            Self::Plan
+        })
+    }
+
+    pub(super) fn rejected(
+        dir: &Path,
+        context: &str,
+        previous: Sketch,
+        diagnostics: String,
+    ) -> Result<Self> {
+        let last = Feedback {
+            context_sha256: context.into(),
+            previous,
+            diagnostics,
+        };
+        checkpoint(&dir.join("repair.json"), &last)?;
+        Ok(Self::Repair(last))
+    }
 }
 
 #[derive(Deserialize)]
@@ -122,9 +193,8 @@ mod tests {
     use super::*;
     use crate::swarm::latex::decompose::{Plan, Task};
 
-    #[test]
-    fn a_local_correction_returns_a_complete_proposal_with_valid_dependencies() -> Result<()> {
-        let original = Plan {
+    fn question() -> Plan {
+        Plan {
             revision: "a".repeat(40),
             profile: Default::default(),
             coverage: vec![],
@@ -132,7 +202,68 @@ mod tests {
                 Task::draft("goal".into(), "q.tex".into(), "Prove it".into())
                     .with_contract("theorem goal : 0 + 1 = 1 := by sorry".into()),
             ],
+        }
+    }
+
+    #[test]
+    fn resume_uses_the_last_repair_with_the_latest_handoff() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path();
+        let original = question();
+        let planner = Planner {
+            original: &original,
+            root: "goal",
+            limit: 2,
+            prior: None,
         };
+        let context = Feedback::context(&planner, "question")?;
+        let first: Sketch = serde_json::from_value(json!({
+            "lemmas":[{"id":"zero", "theorem":"base",
+                "lean":"theorem base (n : Nat) : 0 + n = n := by sorry"}],
+            "solution":"theorem goal : 0 + 1 = 1 := by exact bsae 2"
+        }))?;
+        let resume = |key: &str| Next::resume(path, key, Some(first.clone()));
+        assert!(matches!(Next::resume(path, &context, None)?, Next::Plan));
+        assert!(matches!(resume(&context)?, Next::Check(_)));
+        Next::rejected(path, &context, first.clone(), "unknown bsae".into())?;
+        let mut second = first.clone();
+        second.solution = second.solution.replace("bsae", "base");
+        Next::rejected(path, &context, second.clone(), "type mismatch".into())?;
+        let Next::Repair(last) = resume(&context)? else {
+            panic!("the original proposal should only be checked once")
+        };
+        let mut packet = json!({"previous_split":{"unverified_handoffs":{"goal":"new"}}});
+        let form = last.attach(&planner, &mut packet);
+        assert_eq!(packet["repair"]["previous"], json!(second));
+        assert_eq!(packet["repair"]["diagnostics"], "type mismatch");
+        assert_eq!(
+            packet["previous_split"]["unverified_handoffs"]["goal"],
+            "new"
+        );
+        let fixed: Sketch = serde_json::from_str(&form.accept(json!({
+            "amend":[{"id":"goal","edits":[{"old":"base 2","new":"base 1"}]}]
+        }))?)?;
+        assert!(fixed.solution.ends_with("base 1"));
+        assert_eq!(fixed.lemmas[0].lean, first.lemmas[0].lean);
+        assert!(!path.join("decomposition").exists());
+        let changed = Feedback::context(&planner, "different")?;
+        assert!(matches!(resume(&changed)?, Next::Plan));
+        let changed = Feedback::context(
+            &Planner {
+                limit: 1,
+                ..planner
+            },
+            "question",
+        )?;
+        assert!(matches!(resume(&changed)?, Next::Plan));
+        fs::write(path.join("repair.json"), "{}")?;
+        assert!(resume(&context).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn a_local_correction_returns_a_complete_proposal_with_valid_dependencies() -> Result<()> {
+        let original = question();
         let planner = Planner {
             original: &original,
             root: "goal",

@@ -114,6 +114,7 @@ For a split, the detector first elaborates the locked statement with the new imp
 Look in the translation directory, or the run directory for a supplied plan.
 
 * `planner-*/` holds the proposals, model usage and any Lean errors. Compare `candidate.lean` with `repaired.lean` when the worker made an edit. `attempt/` contains the repair session.
+* `repair.json` records the last rejected split and Lean diagnostics. The planner can correct a few imports or lines with `amend`, or replace the plan. If the same obligations return after a handoff or interruption, it gets that rejection alongside the latest draft. A new proof, refutation or change in the lemma limit calls for a fresh plan. Every correction still needs the full check.
 * `decomposition/plan.json` and `decomposition/conditional/conditional.json` appear for a checked split. The conditional receipt lists the open premises. `replay_imports` identifies complete proofs to replay once their own dependencies close. The conditional check alone certifies no answer.
 * `proof/tasks/` tracks the actual proofs. Each lemma has a private workspace. The parent proof goes back through the comparator with the verified imports. A separate release audit checks the entire result.
 
