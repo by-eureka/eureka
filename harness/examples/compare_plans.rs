@@ -270,8 +270,11 @@ impl Work {
     }
 
     fn revision(&mut self, run: &Path, dir: &Path) -> Result<()> {
-        if dir.join("mathematics").try_exists()? {
-            self.sessions.session(&dir.join("mathematics"))?;
+        for name in ["mathematics", "mathematics/critique"] {
+            let path = dir.join(name);
+            if path.try_exists()? {
+                self.sessions.session(&path)?;
+            }
         }
         if dir
             .join("decomposition/conditional/conditional.json")

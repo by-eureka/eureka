@@ -103,6 +103,7 @@ pub trait Report: Sync {
 pub enum ReportKind {
     Reading,
     Mathematics(Research),
+    OutlineReview(Research),
     ProofPlan,
     Writeup,
 }
@@ -154,6 +155,7 @@ pub async fn report(
     let (role, workflow, research) = match form.kind() {
         ReportKind::Reading => ("Reader", "review", None),
         ReportKind::Mathematics(tools) => ("Mathematician", "outline", Some(tools)),
+        ReportKind::OutlineReview(tools) => ("Reviewer", "check_outline", Some(tools)),
         ReportKind::ProofPlan => ("Planner", "decompose", None),
         ReportKind::Writeup => ("Author", "writeup", None),
     };
@@ -293,7 +295,7 @@ async fn run_loop(
         // finish_report is the first tool in every report session.
         let final_report = remaining == 1 && matches!(ctx.tools, Tools::Report(_, Some(_)));
         let offered = if final_report {
-            items.push(Item::user("Last turn. Use finish_report now with the argument or gap you found. An empty outline is fine."));
+            items.push(Item::user("Last turn. Use finish_report now with the argument or gap you found. An empty report is fine."));
             &specs[..1]
         } else {
             &specs[..]

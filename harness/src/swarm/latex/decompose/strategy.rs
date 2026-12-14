@@ -17,6 +17,7 @@ use serde_json::{Value, json};
 use std::{fs, path::Path};
 use tokio_util::sync::CancellationToken;
 
+mod critique;
 mod settings;
 #[cfg(test)]
 mod tests;
@@ -177,6 +178,12 @@ impl Session {
                 && session.packet_sha256 == digest(&fs::read(path.join("packet.json"))?),
             "mathematical planning context changed"
         );
+        Self::report(path)?
+            .map(|note| serde_json::from_str(&note).context("read strategy"))
+            .transpose()
+    }
+
+    fn report(path: &Path) -> Result<Option<String>> {
         let file = path.join("result.json");
         if !file.try_exists()? {
             return Ok(None);
@@ -185,8 +192,8 @@ impl Session {
         if receipt["status"] != "reported" {
             return Ok(None);
         }
-        let note = receipt["note"].as_str().context("missing strategy")?;
-        Ok(Some(serde_json::from_str(note)?))
+        let note = receipt["note"].as_str().context("missing report")?;
+        Ok(Some(note.to_owned()))
     }
 }
 
@@ -222,9 +229,9 @@ impl<'a> Reviewed<'a> {
         self.outline.take()
     }
 
-    fn record(&mut self, path: &Path, reply: &Advice) {
+    fn record(&mut self, path: &Path, reply: &Advice) -> Result<()> {
         if !reply.outline.is_empty() {
-            self.outline = Some(reply.outline.clone());
+            self.outline = Some(critique::annotate(path, &reply.outline)?);
         }
         if matches!(reply.correspondence, Some(Correspondence::Conflict { .. })) {
             self.files.strategy_findings.push(path.join("result.json"));
@@ -234,6 +241,7 @@ impl<'a> Reviewed<'a> {
                 path.display()
             );
         }
+        Ok(())
     }
 
     pub(super) fn visit(&mut self, dir: &Path) -> Result<Option<Advice>> {
@@ -249,7 +257,7 @@ impl<'a> Reviewed<'a> {
         self.used += 1;
         let reply = Session::restore(&path, &self.target.hash)?;
         if let Some(reply) = &reply {
-            self.record(&path, reply);
+            self.record(&path, reply)?;
         } else {
             eprintln!(
                 "{}: no completed advice in {}. Continuing with the workers.",
@@ -305,6 +313,7 @@ impl<'a> Reviewed<'a> {
             "{}: planning the argument with {}",
             self.target.id, settings.model
         );
+        let critique = critique::Critique(tools.experiments.clone());
         let answer = agent::report(
             &client,
             settings.max_turns.get(),
@@ -329,8 +338,18 @@ impl<'a> Reviewed<'a> {
             }
             other => other?,
         };
-        let reply = serde_json::from_str(&answer)?;
-        self.record(&path, &reply);
+        let reply: Advice = serde_json::from_str(&answer)?;
+        // A saved consultation never spends a second review. A Lean
+        // proposal goes straight to the reduction checker.
+        if let Some(turns) = settings.outline_review_turns
+            && !reply.outline.is_empty()
+            && reply.proposal.is_none()
+        {
+            critique
+                .examine(claim, &path, packet, &reply.outline, turns, stop)
+                .await?;
+        }
+        self.record(&path, &reply)?;
         Ok(Some(reply))
     }
 }

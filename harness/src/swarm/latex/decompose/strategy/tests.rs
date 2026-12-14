@@ -37,6 +37,7 @@ fn search_and_session_limits_are_explicit_per_question() -> Result<()> {
         ("max_output_tokens", json!(0)),
         ("max_sessions", json!(0)),
         ("lean_experiments", json!(0)),
+        ("outline_review_turns", json!(0)),
         ("api_key", Value::Null),
         ("model", json!(" ")),
         ("effort", json!("")),
@@ -224,5 +225,46 @@ fn resume_counts_interrupted_consultations_and_preserves_separate_objections() -
     }
     fs::write(path.join("packet.json"), "different")?;
     assert!(reviewed.visit(root).is_err());
+    Ok(())
+}
+
+#[test]
+fn an_outline_review_can_only_append_an_observation_to_the_same_argument() -> Result<()> {
+    let form = critique::Critique(None);
+    let instructions = form.kind();
+    let ReportKind::OutlineReview(tools) = instructions else {
+        panic!()
+    };
+    assert!(tools.library.is_none() && tools.web_search.is_none());
+    assert!(form.accept(json!({"lemmas":[]})).is_err());
+    assert_eq!(form.accept(json!({"note":""}))?, "");
+    assert!(form.accept(json!({"note":"x".repeat(32769)})).is_err());
+    let note = "The proposed lower bound fails at zero.";
+    assert_eq!(form.accept(form.text_args(note).unwrap())?, note);
+    let dir = tempdir()?;
+    let packet = dir.path().join("critique");
+    fs::create_dir(&packet)?;
+    let outline = "Use induction.";
+    fs::write(
+        packet.join("packet.json"),
+        json!({"idea":outline}).to_string(),
+    )?;
+    let append = || critique::annotate(dir.path(), outline);
+    assert_eq!(append()?, outline);
+    for receipt in [
+        json!({"status":"failed"}),
+        json!({"status":"reported","note":""}),
+    ] {
+        fs::write(packet.join("result.json"), receipt.to_string())?;
+        assert_eq!(append()?, outline);
+    }
+    fs::write(
+        packet.join("result.json"),
+        json!({"status":"reported","note":note}).to_string(),
+    )?;
+    let advice = append()?;
+    assert!(advice.starts_with(outline) && advice.ends_with(note));
+    assert!(advice.contains("unverified"));
+    assert!(critique::annotate(dir.path(), "Different argument").is_err());
     Ok(())
 }
