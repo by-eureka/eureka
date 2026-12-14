@@ -125,7 +125,7 @@ struct WorkerOptions {
         requires = "base_url"
     )]
     header_env: Vec<String>,
-    /// Reasoning effort: low, high, max.
+    /// Reasoning effort: none, low, high, max.
     #[arg(long, default_value = "high")]
     effort: String,
     #[arg(long, default_value_t = 60)]
