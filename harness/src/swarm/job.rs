@@ -308,7 +308,7 @@ impl Job {
             ),
             (
                 matches!(self.assignment.kind, Kind::Conditional),
-                "Prove the assigned theorems against open prerequisites. They will be rechecked after discharge.",
+                "Prove the assigned theorems against the named open prerequisites. Preserve the statement and its definitions. The detector checks this conditional proof again after the prerequisites have proofs.",
             ),
             (
                 self.helper_budget > 0,
@@ -331,7 +331,9 @@ impl Job {
             lines.push("Prerequisite files and notes are handed off automatically. Use direct messages only for a useful observation another task would otherwise miss.".into());
         }
         lines.push("Use flag_finding only for a concrete issue tied to source lines.".into());
-        if workflow.drafts_source() {
+        if matches!(self.assignment.kind, Kind::Conditional) {
+            lines.push("After sync, use finish_report. Mention only unresolved issues in the reduction, if any.".into());
+        } else if workflow.drafts_source() {
             if task.contract.is_none() && task.claims.is_empty() {
                 lines.push(
                     "Name the central theorem Swarm.proposal. Define named objects or use \
