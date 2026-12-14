@@ -1,0 +1,41 @@
+<?xml version='1.0' encoding='UTF-8'?>
+<feed xmlns:opensearch="http://a9.com/-/spec/opensearch/1.1/" xmlns:arxiv="http://arxiv.org/schemas/atom" xmlns="http://www.w3.org/2005/Atom">
+  <id>https://arxiv.org/api/G8kVdCdERfTfL8EJvEWguxj95bY</id>
+  <title>arXiv Query: search_query=all:Erdos AND all:Szekeres AND all:convex&amp;id_list=&amp;start=0&amp;max_results=2</title>
+  <updated>2026-12-14T17:29:50Z</updated>
+  <link href="https://arxiv.org/api/query?search_query=all:Erdos+AND+(all:Szekeres+AND+all:convex)&amp;start=0&amp;max_results=2&amp;id_list=" type="application/atom+xml"/>
+  <opensearch:itemsPerPage>2</opensearch:itemsPerPage>
+  <opensearch:totalResults>12</opensearch:totalResults>
+  <opensearch:startIndex>0</opensearch:startIndex>
+  <entry>
+    <id>http://arxiv.org/abs/1604.08657v2</id>
+    <title>On the Erdos-Szekeres convex polygon problem</title>
+    <updated>2016-08-27T11:13:38Z</updated>
+    <link href="https://arxiv.org/abs/1604.08657v2" rel="alternate" type="text/html"/>
+    <link href="https://arxiv.org/pdf/1604.08657v2" rel="related" type="application/pdf" title="pdf"/>
+    <summary>Let $ES(n)$ be the smallest integer such that any set of $ES(n)$ points in the plane in general position contains $n$ points in convex position. In their seminal 1935 paper, Erdos and Szekeres showed that $ES(n) \leq {2n - 4\choose n-2} + 1 = 4^{n -o(n)}$. In 1960, they showed that $ES(n) \geq 2^{n-2} + 1$ and conjectured this to be optimal. In this paper, we nearly settle the Erdos-Szekeres conjecture by showing that $ES(n) =2^{n +o(n)}$.</summary>
+    <category term="math.CO" scheme="http://arxiv.org/schemas/atom"/>
+    <category term="cs.CG" scheme="http://arxiv.org/schemas/atom"/>
+    <published>2016-04-29T00:44:52Z</published>
+    <arxiv:primary_category term="math.CO"/>
+    <author>
+      <name>Andrew Suk</name>
+    </author>
+  </entry>
+  <entry>
+    <id>http://arxiv.org/abs/math/0611802v1</id>
+    <title>An order-refined and generalized version of the Erdos-Szekeres theorem on convex polygons</title>
+    <updated>2006-11-27T16:26:01Z</updated>
+    <link href="https://arxiv.org/abs/math/0611802v1" rel="alternate" type="text/html"/>
+    <link href="https://arxiv.org/pdf/math/0611802v1" rel="related" type="application/pdf" title="pdf"/>
+    <summary>  The Erdos-Szekeres theorem states that for any natural k there is a natural number g(k) such that any set of at least g(k) points on a plane in general position contains a set of k points that are the extreme points of a convex polytope. We generalize and refine this theorem, having the general-position condition removed and a convex polygon defined as an ordered sequence of points such that the union of the edges of the polygon coincides with the boundary of its convex hull.</summary>
+    <category term="math.CO" scheme="http://arxiv.org/schemas/atom"/>
+    <category term="math.MG" scheme="http://arxiv.org/schemas/atom"/>
+    <published>2006-11-27T16:26:01Z</published>
+    <arxiv:comment>5 pages</arxiv:comment>
+    <arxiv:primary_category term="math.CO"/>
+    <author>
+      <name>Iosif Pinelis</name>
+    </author>
+  </entry>
+</feed>
