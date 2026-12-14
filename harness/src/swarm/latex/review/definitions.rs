@@ -1,6 +1,6 @@
 //! Compare two mathematical descriptions. The reviewer checks any leads
 //! against the Lean expressions before deciding the question.
-use super::{Claim, Source, read};
+use super::{Claim, read};
 use anyhow::Result;
 use harness::{
     agent::Report,
@@ -54,7 +54,7 @@ impl Claim<'_> {
     pub(super) async fn check_definitions(
         &self,
         root: &Path,
-        source: &Source,
+        mut packet: Value,
         reading: &str,
         stop: CancellationToken,
     ) -> Result<Vec<String>> {
@@ -64,17 +64,13 @@ impl Claim<'_> {
             encode(&concerns)?;
             return Ok(concerns);
         }
+        packet["reading"] = reading.into();
         let report = self
             .report(
                 root,
                 "definitions",
                 CHECK,
-                json!({
-                    "question": source.passages[0],
-                    "references": source.measurements,
-                    "reading": reading
-                })
-                .to_string(),
+                packet.to_string(),
                 &CheckDefinitions,
                 stop,
             )

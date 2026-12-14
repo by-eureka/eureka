@@ -142,18 +142,26 @@ struct Question {
 }
 
 impl Question {
-    /// A constructor can redefine a familiar mathematical object. Have
-    /// another reader check its laws even if no references were supplied.
-    fn needs_definition_check(&self) -> bool {
-        !self.source.measurements.is_empty()
-            || self.compact["declarations"]
-                .as_array()
-                .is_some_and(|decls| {
-                    decls.iter().any(|d| {
-                        d.as_object()
-                            .is_some_and(|o| o.keys().any(|key| key.ends_with(".mk")))
-                    })
+    /// A constructor can redefine a familiar mathematical object. Give
+    /// that reader the original use of the term. A comparison with just
+    /// a reference note needs no access to the question.
+    fn definitions(&self) -> Option<Value> {
+        let local = self.compact["declarations"].as_array()?.iter().any(|d| {
+            let Some(name) = d["name"].as_str() else {
+                return false;
+            };
+            d.as_object().is_some_and(|fields| {
+                fields.keys().any(|k| {
+                    k.strip_prefix(name)
+                        .is_some_and(|suffix| suffix.starts_with('.'))
                 })
+            })
+        });
+        let mut packet = json!({"references":self.source.measurements});
+        if local {
+            packet["question"] = self.source.passages[0].clone().into();
+        }
+        (local || !self.source.measurements.is_empty()).then_some(packet)
     }
 
     fn load(dir: &Path) -> Result<Self> {
@@ -472,9 +480,9 @@ impl Claim<'_> {
                 "lean_reading": card.readback,
             });
             q.source.include_background(&mut data);
-            if q.needs_definition_check() {
+            if let Some(definitions) = q.definitions() {
                 let concerns = self
-                    .check_definitions(root, &q.source, &card.readback, stop.child_token())
+                    .check_definitions(root, definitions, &card.readback, stop.child_token())
                     .await?;
                 if !concerns.is_empty() {
                     data["possible_discrepancies"] = json!(concerns);
