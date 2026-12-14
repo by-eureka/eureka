@@ -16,6 +16,7 @@ use std::{
 };
 use tokio_util::sync::CancellationToken;
 
+mod reduction;
 mod replan;
 use replan::Retired;
 
@@ -268,53 +269,6 @@ impl Strategy {
     }
 }
 
-#[derive(Deserialize)]
-struct Rejection {
-    rejected: String,
-}
-
-impl Claim<'_> {
-    async fn check_split(
-        &self,
-        target: &Target,
-        decision: &Path,
-        file: &Path,
-        output: &Path,
-    ) -> Result<Option<Rejection>> {
-        let proposed = Claim {
-            plan: &target.plan,
-            ..*self
-        };
-        let check = proposed
-            .command("speculate")?
-            .arg("--expect-plan-sha256")
-            .arg(&target.hash)
-            .arg("--image")
-            .arg(&self.runtime.image)
-            .arg("--decision")
-            .arg(decision)
-            .arg("--candidate")
-            .arg(file)
-            .arg("--output")
-            .arg(output)
-            .output()
-            .await
-            .context("check conditional proof")?;
-        if check.status.success() {
-            return Ok(None);
-        }
-        // Never copy host stderr into a model request.
-        fs::write(file.with_extension("log"), &check.stderr)?;
-        let rejection = serde_json::from_slice(&check.stdout).with_context(|| {
-            format!(
-                "detector failed: {}",
-                String::from_utf8_lossy(&check.stderr)
-            )
-        })?;
-        Ok(Some(rejection))
-    }
-}
-
 impl Batch {
     /// None means that every proposal failed the Lean check. This is
     /// different from a planner deliberately choosing direct search.
@@ -354,7 +308,9 @@ impl Batch {
             runtime.model = model.clone();
         }
         let client = runtime.model_client()?;
-        for _ in 0..self.attempts {
+        let mut remaining = self.attempts;
+        while remaining > 0 {
+            remaining -= 1;
             ensure!(!stop.is_cancelled(), "planning interrupted");
             let attempt = tempfile::Builder::new()
                 .prefix("planner-")
@@ -370,27 +326,34 @@ impl Batch {
                 stop,
             )
             .await?;
-            let sketch: Sketch = serde_json::from_str(&report)?;
+            let mut sketch: Sketch = serde_json::from_str(&report)?;
             let stage = StagedDir::new(&dest)?;
             if !sketch.lemmas.is_empty() {
                 let (expanded, solution) = planner.expand(&sketch)?;
                 let proposed = Target::lock(claim.repo, stage.path(), expanded, target.id.clone())?;
-                let file = attempt.join("candidate.lean");
-                pin(&file, solution.as_bytes())?;
-                if let Some(error) = claim
-                    .check_split(
-                        &proposed,
-                        decision,
-                        &file,
-                        &stage.path().join("conditional"),
-                    )
+                let reduction = reduction::Reduction {
+                    claim: Claim {
+                        runtime: &runtime,
+                        plan: &proposed.plan,
+                        ..*claim
+                    },
+                    hash: &proposed.hash,
+                    decision,
+                    attempt: &attempt,
+                    output: stage.path().join("conditional"),
+                };
+                if let Some(diagnostics) = reduction
+                    .check(&mut sketch, &solution, &mut remaining, stop)
                     .await?
                 {
-                    packet["repair"] = json!({"previous":sketch,"diagnostics":error.rejected});
+                    packet["repair"] = json!({"previous":sketch,"diagnostics":diagnostics});
                     continue;
                 }
             }
-            pin(&stage.path().join("sketch.json"), report.as_bytes())?;
+            pin(
+                &stage.path().join("sketch.json"),
+                &serde_json::to_vec(&sketch)?,
+            )?;
             stage.publish()?;
             return planner.prepare(claim.repo, &dest, &sketch).map(Some);
         }

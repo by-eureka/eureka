@@ -16,6 +16,12 @@ pub struct Attempt {
     pub status: String,
 }
 
+impl Attempt {
+    fn at_limit(&self) -> bool {
+        matches!(self.termination.as_str(), "turn_limit" | "empty_turn_limit")
+    }
+}
+
 pub fn directories(path: &Path) -> Result<Vec<PathBuf>> {
     let mut dirs = Vec::new();
     for entry in fs::read_dir(path)? {
@@ -44,15 +50,12 @@ pub fn worker_dir(attempt: &Path, store: &str) -> Result<Option<PathBuf>> {
         .filter(|p| p.is_dir()))
 }
 
-fn lead_dir(run: &Path, record: &Record) -> Result<Option<PathBuf>> {
-    let Some(attempt) = &record.attempt else {
-        return Ok(None);
-    };
-    Ok(worker_dir(&run.join(attempt), "store")?.map(|workers| workers.join("attempt-000001")))
+fn lead_dir(attempt: &Path) -> Result<Option<PathBuf>> {
+    Ok(worker_dir(attempt, "store")?.map(|workers| workers.join("attempt-000001")))
 }
 
-fn lead(run: &Path, record: &Record) -> Result<Option<(PathBuf, Attempt)>> {
-    let Some(dir) = lead_dir(run, record)? else {
+fn load_lead(attempt: &Path) -> Result<Option<(PathBuf, Attempt)>> {
+    let Some(dir) = lead_dir(attempt)? else {
         return Ok(None);
     };
     let path = dir.join("result.json");
@@ -62,8 +65,28 @@ fn lead(run: &Path, record: &Record) -> Result<Option<(PathBuf, Attempt)>> {
     Ok(Some((dir, serde_json::from_slice(&fs::read(path)?)?)))
 }
 
+fn lead(run: &Path, record: &Record) -> Result<Option<(PathBuf, Attempt)>> {
+    match &record.attempt {
+        Some(path) => load_lead(&run.join(path)),
+        None => Ok(None),
+    }
+}
+
 pub fn failed_to_start(run: &Path, record: &Record) -> Result<bool> {
     Ok(lead(run, record)?.is_some_and(|(_, a)| a.termination == "startup_error" && a.turns == 0))
+}
+
+/// A drafting worker may have spent its last turn on a useful edit.
+/// Only a clean turn limit allows a caller to check an unreported file.
+pub fn last_edit(attempt: &Path) -> Result<Option<Vec<u8>>> {
+    if let Some((dir, result)) = load_lead(attempt)?
+        && result.status == "not_submitted"
+        && result.at_limit()
+    {
+        let file = dir.strip_prefix(attempt)?.join("candidate.lean");
+        return Ok(Some(candidate_bytes(attempt, &file)?));
+    }
+    Ok(None)
 }
 
 /// A rejected, unchanged stub can justify another decomposition. A draft,
@@ -75,13 +98,7 @@ pub fn exhausted_stub(run: &Path, task: &Task, record: &Record) -> Result<bool> 
     let Some((dir, result)) = lead(run, record)? else {
         return Ok(false);
     };
-    if record.refuting
-        || result.status != "rejected"
-        || !matches!(
-            result.termination.as_str(),
-            "turn_limit" | "empty_turn_limit"
-        )
-    {
+    if record.refuting || result.status != "rejected" || !result.at_limit() {
         return Ok(false);
     }
     let candidate = dir.strip_prefix(run)?.join("candidate.lean");
@@ -100,7 +117,9 @@ pub fn retry_candidate(root: &Path, record: &Record) -> Result<Option<PathBuf>> 
     if record.refuting {
         return Ok(record.seed.clone());
     }
-    if let Some(lead) = lead_dir(root, record)? {
+    if let Some(path) = &record.attempt
+        && let Some(lead) = lead_dir(&root.join(path))?
+    {
         let file = lead.join("candidate.lean");
         if file.try_exists()? {
             return Ok(Some(file.strip_prefix(root)?.to_owned()));
@@ -112,6 +131,36 @@ pub fn retry_candidate(root: &Path, record: &Record) -> Result<Option<PathBuf>> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_clean_limits_allow_an_unreported_draft() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let root = dir.path();
+        let lead = root.join("store/pool/attempts/attempt-000001");
+        fs::create_dir_all(&lead)?;
+        fs::write(lead.join("candidate.lean"), "final edit")?;
+        assert!(last_edit(root)?.is_none());
+        let check = |status: &str, termination: &str| -> Result<Option<Vec<u8>>> {
+            fs::write(
+                lead.join("result.json"),
+                serde_json::to_vec(&Attempt {
+                    turns: 1,
+                    usage: Default::default(),
+                    status: status.into(),
+                    termination: termination.into(),
+                })?,
+            )?;
+            last_edit(root)
+        };
+        assert_eq!(
+            check("not_submitted", "turn_limit")?.unwrap(),
+            b"final edit"
+        );
+        assert!(check("failed", "turn_limit")?.is_none());
+        assert!(check("not_submitted", "cancelled")?.is_none());
+        assert!(check("failed", "error")?.is_none());
+        Ok(())
+    }
 
     #[test]
     fn an_inconclusive_negation_never_replaces_the_proof_draft() -> Result<()> {

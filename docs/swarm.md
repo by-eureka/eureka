@@ -84,11 +84,11 @@ Use this for the first proof attempt or on a [stalled proof](#when-a-worker-runs
 
 The planner sees the original question and the locked Lean files. It can leave the question intact, try a direct proof or propose a list of lemmas and a proof of the question from them. A direct proof goes straight to the comparator. On rejection a prover can repair the saved file with Lean feedback.
 
-For a split, the detector first elaborates the locked statement with the new imports. It checks the existing review against the result because an imported definition or instance can change what a statement means. It then checks the proposed proof, allowing only the named prerequisites to remain open. The planner can use Lean diagnostics to repair a failed split. After `--attempts` rejected splits, the swarm tries the original question directly. A detector failure stops that question.
+For a split, the detector first elaborates the locked statement with the new imports. It checks the existing review against the result because an imported definition or instance can change what a statement means. It then checks the proposed proof, allowing only the named prerequisites to remain open. If the premises fail or change the reviewed statement, the planner gets the diagnostics. If only the proof fails, the next planning attempt goes to a single worker in a private Beam workspace. It starts from the failed proof with the same open premises. The detector checks the entire reduction again before any premise can start. Proposals and repairs share the `--attempts` limit. After spending that budget the swarm tries the original question directly. A detector failure stops that question.
 
 Look in the translation directory, or the run directory for a supplied plan.
 
-* `planner-*/` holds the proposals, model usage and any Lean errors.
+* `planner-*/` holds the proposals, model usage and any Lean errors. Compare `candidate.lean` with `repaired.lean` when the worker made an edit. `attempt/` contains the repair session.
 * `decomposition/plan.json` and `decomposition/conditional/conditional.json` appear for a checked split. The conditional receipt lists the open premises. It is never a proof receipt.
 * `proof/tasks/` tracks the actual proofs. Each lemma has a private workspace. The parent proof goes back through the comparator with the verified imports. A separate release audit checks the entire result.
 

@@ -461,6 +461,103 @@ fn sketch(lemmas: Value, solution: &str) -> Reply {
 
 #[tokio::test]
 #[ignore = "requires development Docker image, detector and HARNESS_PACKAGES"]
+async fn a_proof_error_can_be_repaired_in_beam_before_starting_the_lemmas() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let repo = dir.path();
+    setup(repo)?;
+    let lemma = "theorem addOne : (1 : Nat) + 1 = Nat.succ 1 := by sorry\n";
+    let lemmas = json!([{"id":"step","theorem":"addOne","lean":lemma}]);
+    let broken = TARGET.replace("sorry", "exact addOne.noSuchField");
+    let fixed = TARGET.replace("sorry", "exact addOne");
+    let header = "import Proofs.Accepted.«step»\n";
+    let run = |name: &str, url: &str| -> Result<Command> {
+        let mut cmd = batch(&repo.join(name), url)?;
+        cmd.arg("--repo")
+            .arg(repo)
+            .arg("--plan")
+            .arg(repo.join("plan.json"))
+            .args([
+                "--task",
+                "question",
+                "--jobs",
+                "1",
+                "--decompose",
+                "2",
+                "--attempts",
+                "2",
+            ]);
+        Ok(cmd)
+    };
+    for (name, solution) in [
+        ("fixed", fixed.as_str()),
+        ("changed", "theorem answer : True := trivial\n"),
+    ] {
+        let mut replies = reviews("faithful");
+        replies.push(sketch(lemmas.clone(), &broken));
+        replies.push(Reply::Items(vec![
+            call(
+                "write_file",
+                "write",
+                json!({"path":"Proofs/Solution.lean","content":format!("{header}{solution}")}),
+            ),
+            call(
+                "finish_report",
+                "done",
+                json!({"note":"Check this repair."}),
+            ),
+        ]));
+        // On a rejected repair spend the next proof attempt on the original question.
+        replies.push(if name == "fixed" {
+            proof(&lemma.replace("sorry", "rfl"))
+        } else {
+            proof(SOLUTION)
+        });
+        let model = Model::new(replies, false).await;
+        let out = run(name, &model.client.config.base_url)?.output().await?;
+        ensure!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let calls = model.finish().await;
+        assert_eq!(calls.len(), 6);
+        assert!(
+            calls[4]["tools"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|tool| tool["name"] == "lean_sync")
+        );
+        let work = repo.join(name);
+        let planner = fs::read_dir(&work)?
+            .flatten()
+            .find(|e| e.file_name().to_string_lossy().starts_with("planner-"))
+            .unwrap()
+            .path();
+        assert_eq!(
+            fs::read_to_string(planner.join("attempt/seed.lean"))?,
+            format!("{header}{broken}")
+        );
+        assert_eq!(
+            fs::read_to_string(planner.join("repaired.lean"))?,
+            format!("{header}{solution}")
+        );
+        assert_eq!(result(&work)?["status"], "verified");
+        let saved = work.join("decomposition/sketch.json");
+        assert_eq!(saved.exists(), name == "fixed");
+        assert_eq!(work.join("proof/tasks/step.json").exists(), name == "fixed");
+        if name == "fixed" {
+            let plan: Value = serde_json::from_slice(&fs::read(saved)?)?;
+            assert_eq!(plan["solution"], fixed);
+            assert_eq!(plan["lemmas"][0]["lean"], lemma);
+            assert!(run(name, "http://127.0.0.1:1")?.status().await?.success());
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires development Docker image, detector and HARNESS_PACKAGES"]
 async fn only_a_checked_reduction_can_send_work_to_peers() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let repo = dir.path();

@@ -1,6 +1,17 @@
 use super::*;
 use harness::campaign::review::{Decision, source_fingerprint};
 
+/// The marker is attached only after the premise files and original
+/// statement have passed the audit. Host failures never reach the model.
+#[derive(Debug)]
+struct CandidateCheck;
+
+impl std::fmt::Display for CandidateCheck {
+    fn fmt(&self, fmt: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        fmt.write_str("checking the proposed proof")
+    }
+}
+
 #[derive(Parser)]
 /// Check which named open contracts a saved draft uses.
 pub struct Speculate {
@@ -36,7 +47,10 @@ impl Speculate {
             && let Err(e) = &result
             && let Some(rejection) = e.downcast_ref::<Rejection>()
         {
-            println!("{}", json!({"rejected":rejection.to_string()}));
+            println!(
+                "{}",
+                json!({"rejected":rejection.to_string(), "candidate":e.is::<CandidateCheck>()})
+            );
         }
         result
     }
@@ -127,10 +141,12 @@ impl Speculate {
         let table = package.open_rows(&plan, &open);
         let (observed, mut evidence) = package
             .check(&plan, &spec, result.path(), Policy::Open(&table), &[])
-            .await?;
+            .await
+            .context(CandidateCheck)?;
         observed
             .assert_statements(&baseline, &targets)
-            .map_err(|e| Rejection(e.to_string()))?;
+            .map_err(|e| Rejection(e.to_string()))
+            .context(CandidateCheck)?;
         publish(&result.path().join("candidate.lean"), &candidate)?;
         evidence["status"] = json!("conditional");
         evidence["task"] = json!(self.task);

@@ -67,12 +67,6 @@ impl Speculate {
             return Ok(());
         }
         let (plan, hash) = Plan::load(&self.plan, &self.repo)?;
-        let selected = closure(&plan, std::slice::from_ref(&self.task))?;
-        let task = selected[&self.task];
-        ensure!(
-            task.contract.is_some() && !task.imports.is_empty(),
-            "conditional work requires a contract with named proof imports"
-        );
         let temp = harness::storage::private_tempdir()?;
         let root = temp.path();
         fs::write(
@@ -85,49 +79,7 @@ impl Speculate {
             .arg(&self.runtime.image)
             .arg("--expect-plan-sha256")
             .arg(&hash);
-        let attempt = root.join("attempt");
-        fs::create_dir(&attempt)?;
-        let board = Board::open(
-            root,
-            &hash,
-            std::iter::once(Peer {
-                id: task.id.clone(),
-                capability: "formalize",
-                assignment: task.goal.clone(),
-                targets: task.targets(),
-            }),
-        )?;
-        let agent = board.activate(&task.id, "conditional", &[])?;
-        let mut modules = Vec::new();
-        for (id, t) in &selected {
-            if *id == self.task {
-                continue;
-            }
-            let path = PathBuf::from(format!("contracts/{id}.lean"));
-            let accepted = t.contract_source().context("missing import contract")?;
-            pin(&root.join(&path), accepted.as_bytes())?;
-            modules.push(Module {
-                id: id.clone(),
-                reference: accepted.clone(),
-                theorems: t.targets(),
-                evidence: Evidence {
-                    candidate: path,
-                    sha256: digest(accepted.as_bytes()),
-                    note: "open operator statement".into(),
-                },
-            });
-        }
-        let job = Job {
-            assignment: Assignment::conditional(&plan, task, modules),
-            seed: None,
-            agent,
-            helper_budget: 0,
-            helper_model: None,
-            repo: self.repo,
-            root: root.into(),
-            runtime: self.runtime,
-            attempt,
-        };
+        let job = draft(&self.repo, &plan, &hash, &self.task, root, self.runtime)?;
         let (_, evidence) = job.execute(stop).await?;
         let bytes = evidence.read(root)?;
         let file = root.join("candidate.lean");
@@ -136,6 +88,67 @@ impl Speculate {
         ensure!(check.status().await?.success(), "conditional check failed");
         Ok(())
     }
+}
+
+/// Set up one isolated worker with the import contracts left open.
+/// The terminal result is a draft. A caller must run its own detector check.
+pub(super) fn draft(
+    repo: &Path,
+    plan: &Plan,
+    hash: &str,
+    id: &str,
+    root: &Path,
+    runtime: WorkerOptions,
+) -> Result<Job> {
+    let selected = closure(plan, &[id.to_owned()])?;
+    let task = selected[id];
+    ensure!(
+        task.contract.is_some() && !task.imports.is_empty(),
+        "conditional work requires a contract with named proof imports"
+    );
+    let attempt = root.join("attempt");
+    fs::create_dir(&attempt)?;
+    let board = Board::open(
+        root,
+        hash,
+        std::iter::once(Peer {
+            id: task.id.clone(),
+            capability: "formalize",
+            assignment: task.goal.clone(),
+            targets: task.targets(),
+        }),
+    )?;
+    let agent = board.activate(&task.id, "conditional", &[])?;
+    let mut modules = Vec::new();
+    for (id, t) in &selected {
+        if id == &task.id {
+            continue;
+        }
+        let path = PathBuf::from(format!("contracts/{id}.lean"));
+        let accepted = t.contract_source().context("missing import contract")?;
+        pin(&root.join(&path), accepted.as_bytes())?;
+        modules.push(Module {
+            id: id.clone(),
+            reference: accepted.clone(),
+            theorems: t.targets(),
+            evidence: Evidence {
+                candidate: path,
+                sha256: digest(accepted.as_bytes()),
+                note: "open operator statement".into(),
+            },
+        });
+    }
+    Ok(Job {
+        assignment: Assignment::conditional(plan, task, modules),
+        seed: None,
+        agent,
+        helper_budget: 0,
+        helper_model: None,
+        repo: repo.to_owned(),
+        root: root.into(),
+        runtime,
+        attempt,
+    })
 }
 
 pub(super) fn load_seeds(
