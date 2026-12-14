@@ -43,7 +43,7 @@ impl Reduction<'_> {
         let Some(error) = self.audit("candidate.lean", solution).await? else {
             return Ok(None);
         };
-        if !error.candidate || *remaining == 0 {
+        if !error.candidate || *remaining == 0 || self.claim.runtime.at_limit() {
             return Ok(Some(error.rejected));
         }
         *remaining -= 1;

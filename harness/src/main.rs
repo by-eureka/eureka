@@ -97,6 +97,8 @@ struct Cli {
 
 #[derive(clap::Args, Clone, Debug)]
 struct WorkerOptions {
+    #[arg(skip)]
+    budget: Option<harness::budget::OutputBudget>,
     /// The agent image's prepared `.lake/packages`, extracted to the host.
     #[arg(long)]
     packages: PathBuf,
@@ -168,6 +170,10 @@ impl Cli {
 }
 
 impl WorkerOptions {
+    fn at_limit(&self) -> bool {
+        self.budget.as_ref().is_some_and(|b| b.exhausted())
+    }
+
     fn model_client(&self) -> Result<Client> {
         let base_url = self
             .base_url
@@ -178,7 +184,7 @@ impl WorkerOptions {
         } else {
             bearer_key(base_url)?
         };
-        Client::new_with_headers(
+        let mut client = Client::new_with_headers(
             ModelConfig {
                 base_url: base_url.to_owned(),
                 api_key,
@@ -191,7 +197,9 @@ impl WorkerOptions {
             },
             !self.no_bearer_auth,
             headers_from_env(&self.header_env)?,
-        )
+        )?;
+        client.budget.clone_from(&self.budget);
+        Ok(client)
     }
 }
 

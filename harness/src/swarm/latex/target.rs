@@ -241,6 +241,7 @@ impl Problem {
             spare,
             root: &self.id,
             draft: seed,
+            outline: None,
             conjectures: Default::default(),
             root_kind: match feedback.map(|f| &f.objection) {
                 Some(Objection::Refuted(proof)) => Kind::Retranslate(proof.lean.clone()),

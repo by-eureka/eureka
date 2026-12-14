@@ -229,6 +229,7 @@ async fn replay(
 
 pub(super) struct Job {
     pub assignment: Assignment,
+    pub outline: Option<String>,
     /// Only a prover working on a generated conjecture can pass it to disprove.
     pub can_challenge: bool,
     pub seed: Option<Seed>,
@@ -287,6 +288,10 @@ impl Job {
             lines.push("Use only Lean Core and Std imports.".into());
         }
         for (available, instruction) in [
+            (
+                self.outline.is_some(),
+                "If useful, read outline.md for an unverified mathematical argument. Check the steps yourself. Keep the target fixed.",
+            ),
             (
                 !self.assignment.inputs.is_empty(),
                 "See handoffs.txt for prerequisite results and files.",
@@ -382,6 +387,9 @@ impl Job {
         let mut cli = Cli::isolated(&self.attempt, self.runtime, workflow)?;
         let template = &cli.template;
         let ranges = self.assignment.prepare(&self.repo, &self.root, template)?;
+        if let Some(outline) = &self.outline {
+            fs::write(template.join("outline.md"), outline)?;
+        }
         cli.prompt = Some(prompt);
         let seed = self
             .seed
@@ -411,6 +419,9 @@ impl Job {
                     ) => {}
                 Err(e) => return Err(e.context("replay saved proof")),
             }
+        }
+        if cli.runtime.at_limit() {
+            return Err(harness::budget::Exhausted.into());
         }
         let theorems = self.assignment.task.targets();
         let findings = findings::Findings::new(

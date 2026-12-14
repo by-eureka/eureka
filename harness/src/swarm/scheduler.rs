@@ -33,6 +33,7 @@ pub(super) struct BatchPlan<'a> {
     pub(super) spare: &'a Semaphore,
     pub(super) root: &'a str,
     pub(super) draft: Option<&'a str>,
+    pub(super) outline: Option<&'a str>,
     pub(super) root_kind: Kind,
     /// Only a model's conjecture can switch a retry to the disprove workflow.
     pub(super) conjectures: BTreeMap<&'a str, Challenge>,
@@ -248,9 +249,11 @@ impl Run<'_> {
     }
 
     async fn drive(&mut self, spare: Option<&Semaphore>, stop: CancellationToken) -> Result<()> {
-        for record in self.report.tasks.values_mut() {
-            if !record.status.complete() {
-                record.status = Status::Pending;
+        if !self.args.workers.runtime.at_limit() {
+            for record in self.report.tasks.values_mut() {
+                if !record.status.complete() {
+                    record.status = Status::Pending;
+                }
             }
         }
         let mut queue = Ready::new(self.plan, |id| self.report.tasks[id].status.complete());
@@ -259,10 +262,18 @@ impl Run<'_> {
         let result = async {
             while let Some(done) = leads
                 .next(&stop, || {
-                    queue
-                        .pop()
-                        .map(|task| self.start(task, stop.child_token()))
-                        .transpose()
+                    while let Some(task) = queue.pop() {
+                        // A checked conditional proof may now be ready for
+                        // replay, even if its last premise used the final token.
+                        if self.args.workers.runtime.at_limit()
+                            && (!self.seeds.contains_key(&task.id)
+                                || self.report.tasks[&task.id].attempt.is_some())
+                        {
+                            continue;
+                        }
+                        return self.start(task, stop.child_token()).map(Some);
+                    }
+                    Ok(None)
                 })
                 .await?
             {
@@ -314,6 +325,11 @@ impl Run<'_> {
         };
         let job = Job {
             assignment: Assignment::ready(self.plan, task, self.report, kind)?,
+            outline: self
+                .batch
+                .and_then(|b| b.outline)
+                .filter(|_| !refuting)
+                .map(str::to_owned),
             can_challenge: !refuting
                 && self
                     .batch

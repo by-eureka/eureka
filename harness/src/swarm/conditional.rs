@@ -139,6 +139,7 @@ pub(super) fn draft(
         });
     }
     Ok(Job {
+        outline: None,
         assignment: Assignment::conditional(plan, task, modules),
         can_challenge: false,
         seed: None,

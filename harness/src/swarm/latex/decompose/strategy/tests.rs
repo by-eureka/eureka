@@ -1,0 +1,180 @@
+use super::*;
+use crate::swarm::latex::decompose::{Plan, Task};
+use tempfile::tempdir;
+
+fn config() -> Value {
+    json!({
+        "provider":"worker", "model":"deepseek-flash", "effort":"high",
+        "max_turns":10,"max_output_tokens":8192
+    })
+}
+
+#[test]
+fn search_and_session_limits_are_explicit_per_question() -> Result<()> {
+    let dir = tempdir()?;
+    let file = dir.path().join("planner.json");
+    let parse = |value: &Value| {
+        fs::write(&file, serde_json::to_vec(value)?)?;
+        Settings::read(file.to_str().unwrap())
+    };
+    let mut args = config();
+    assert!(parse(&args)?.requested("q.tex", 0));
+    assert!(!parse(&args)?.requested("q.tex", 1));
+    args["max_sessions"] = json!(2);
+    args["questions"] = json!(["q.tex"]);
+    args["library_index"] = "db".into();
+    let settings = parse(&args)?;
+    assert_eq!(
+        settings.library_index.as_deref(),
+        Some(dir.path().join("db").as_path())
+    );
+    assert!(!settings.requested("other.tex", 0));
+    assert!(settings.requested("q.tex", 1));
+    assert!(!settings.requested("q.tex", 2));
+    for (key, value) in [
+        ("provider", json!("unknown")),
+        ("max_turns", json!(0)),
+        ("max_output_tokens", json!(0)),
+        ("max_sessions", json!(0)),
+        ("api_key", Value::Null),
+        ("model", json!(" ")),
+        ("effort", json!("")),
+        ("web_search", json!({"max_calls":1})),
+    ] {
+        let mut bad = args.clone();
+        bad[key] = value;
+        assert!(parse(&bad).is_err(), "{key}");
+    }
+    args["provider"] = "openai".into();
+    for domain in [
+        "",
+        "a.",
+        "https://a",
+        "a-b/lean",
+        "a..b",
+        "-x.y",
+        "a.-",
+        "a.y-",
+        "local:82",
+    ] {
+        args["web_search"] = json!({"max_calls":1,"allowed_domains":[domain]});
+        assert!(parse(&args).is_err(), "{domain}");
+    }
+    args["web_search"] = json!({"max_calls":1,"allowed_domains":["example.org"]});
+    assert!(parse(&args)?.web_search.is_some());
+    Ok(())
+}
+
+#[test]
+fn a_strategy_proposal_must_pass_the_same_checks_as_a_workers_plan() -> Result<()> {
+    let plan = Plan {
+        revision: "a".repeat(40),
+        profile: Default::default(),
+        coverage: vec![],
+        tasks: vec![
+            Task::draft("root".into(), "q.tex".into(), "Prove".into())
+                .with_contract("theorem Swarm.proposal (n : Nat) : n + 0 = n := by sorry".into()),
+        ],
+    };
+    let planner = Planner {
+        root: "root",
+        original: &plan,
+        limit: 1,
+        prior: None,
+    };
+    assert_eq!(planner.question()?, "q.tex");
+    let form = Mathematics {
+        tools: Research::default(),
+        planner: &planner,
+    };
+    assert!(matches!(form.kind(), ReportKind::Mathematics(_)));
+    assert!(form.description().contains("correspondence"));
+    assert_eq!(
+        form.schema()["properties"]["proposal"]["properties"],
+        planner.schema()["properties"]
+    );
+    let skip = json!({"outline":""});
+    assert_eq!(form.accept(skip.clone())?, skip.to_string());
+    let lemma =
+        json!({"id":"step","theorem":"aux","lean":"theorem aux (n : Nat) : n+0=n := by sorry"});
+    let solution = "theorem Swarm.proposal (n : Nat) : n + 0 = n := aux n";
+    let packet = json!({"outline":"Use the right identity", "proposal":{"lemmas":[lemma],"solution":solution}});
+    let checked: Advice = serde_json::from_str(&form.accept(packet.clone())?)?;
+    assert_eq!(checked.proposal.unwrap().lemmas.len(), 1);
+    for bad in [
+        json!({"outline":"","correspondence":"  "}),
+        json!({"outline":"","root":"overwrite"}),
+        json!({"outline":"","proposal":{"lemmas":[lemma]}}),
+        json!({"outline":"","proposal":{"lemmas":[lemma,lemma],"solution":solution}}),
+        json!({"outline":"","proposal":{"lemmas":[],"reuse":["unverified"],"solution":solution}}),
+    ] {
+        assert!(form.accept(bad).is_err());
+    }
+    let only_advice = Planner {
+        limit: 0,
+        ..planner
+    };
+    let form = Mathematics {
+        tools: Research::default(),
+        planner: &only_advice,
+    };
+    assert!(form.schema()["properties"].get("proposal").is_none());
+    assert!(form.accept(packet).is_err());
+    Ok(())
+}
+
+#[test]
+fn resume_counts_interrupted_consultations_and_preserves_separate_objections() -> Result<()> {
+    let dir = tempdir()?;
+    let root = dir.path();
+    let settings: Settings = serde_json::from_value(config())?;
+    let target = Target {
+        id: "root".into(),
+        hash: "a".repeat(64),
+        plan: root.join("plan.json"),
+        notes: None,
+    };
+    let files = ReviewFiles {
+        decision: root.join("review.json"),
+        translator_findings: None,
+        strategy_findings: vec![],
+    };
+    let mut reviewed = Reviewed::new(root, &target, files);
+    let path = root.join("mathematics");
+    assert!(reviewed.visit(root)?.is_none());
+    Session::reserve(&path, &target.hash, &settings, "context")?;
+    assert!(Session::reserve(&path, &target.hash, &settings, "context").is_err());
+    assert!(Session::restore(&path, "another").is_err());
+    assert!(reviewed.visit(root)?.is_none());
+    assert_eq!(reviewed.used, 1);
+    assert!(!settings.requested("q.tex", reviewed.used));
+    let result = path.join("result.json");
+    fs::write(&result, r#"{"status":"failed"}"#)?;
+    assert!(reviewed.visit(root)?.is_none());
+    let note = json!({"outline":"Induct on n","correspondence":"The draft drops the endpoint."});
+    let receipt = json!({"status":"reported","note":note.to_string()});
+    fs::write(&result, serde_json::to_vec(&receipt)?)?;
+    for _ in 0..2 {
+        reviewed.visit(root)?;
+        assert_eq!(reviewed.used, 1);
+        assert_eq!(reviewed.advice(), Some("Induct on n"));
+        assert_eq!(
+            reviewed.files.strategy_findings,
+            std::slice::from_ref(&result)
+        );
+        let next = root.join("revision-1");
+        if !next.exists() {
+            Session::reserve(
+                &next.join("mathematics"),
+                &target.hash,
+                &settings,
+                "revised",
+            )?;
+        }
+        reviewed.visit(&next)?;
+        assert_eq!(reviewed.used, 2);
+    }
+    fs::write(path.join("packet.json"), "different")?;
+    assert!(reviewed.visit(root).is_err());
+    Ok(())
+}

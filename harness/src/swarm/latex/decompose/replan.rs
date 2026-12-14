@@ -1,12 +1,17 @@
 //! Replan from the reviewed question. Keep each attempt and its evidence.
-use super::{Batch, Claim, Lemma, Sketch, Strategy, Target};
+use super::{Batch, Claim, Lemma, Reviewed, Sketch, Strategy, Target};
 use crate::swarm::{
     findings,
     revision::{Prior, revise},
     scheduler::Challenge,
 };
 use anyhow::{Context, Result, ensure};
-use harness::campaign::{Status, attempts::exhausted_stub, closure, plan::Task};
+use harness::campaign::{
+    Status,
+    attempts::{exhausted_stub, latest},
+    closure,
+    plan::Task,
+};
 use serde::Serialize;
 use serde_json::{Value, json};
 use std::{
@@ -124,6 +129,10 @@ impl Reason {
 }
 
 impl Retired {
+    pub(super) fn viable(&self) -> bool {
+        !matches!(self.reason, Reason::Refuted)
+    }
+
     fn needs_challenge(&self, policy: Challenge) -> bool {
         let Reason::Exhausted(ids) = &self.reason else {
             return false;
@@ -196,6 +205,13 @@ impl Retired {
             .map(|task| self.premise(task))
             .collect::<Result<Vec<_>>>()?;
         let mut packet = json!({"lemmas":lemmas});
+        for (id, record) in &self.source.report.tasks {
+            if matches!(record.status, Status::Failed | Status::Refuted)
+                && let Some(attempt) = latest(&self.source.run, record)?
+            {
+                packet["last_attempts"][id] = json!(attempt);
+            }
+        }
         let reason = match &self.reason {
             Reason::Prepared => {
                 let imports: Vec<_> = self
@@ -274,12 +290,12 @@ impl Batch {
         &self,
         claim: &Claim<'_>,
         dir: &Path,
-        original: &Target,
-        decision: &Path,
+        reviewed: &mut Reviewed<'_>,
         stop: &CancellationToken,
     ) -> Result<(Strategy, PathBuf)> {
+        let original = reviewed.target;
         let mut strategy = self
-            .strategy(claim, dir, original, decision, stop, None)
+            .strategy(claim, dir, reviewed, stop, None)
             .await?
             .unwrap_or(Strategy::Search);
         let mut run = dir.join("proof");
@@ -318,11 +334,13 @@ impl Batch {
             {
                 return Ok((strategy, run));
             }
-            let viable = !matches!(previous.reason, Reason::Refuted);
+            let viable = previous.viable();
             if !saved {
                 // Keep a stalled split for its optional counterexample search.
                 // A saved replacement always takes precedence on restart.
-                if (self.decompose == 0 && viable) || previous.needs_challenge(self.lemma_policy())
+                if claim.runtime.at_limit()
+                    || (self.decompose == 0 && viable)
+                    || previous.needs_challenge(self.lemma_policy())
                 {
                     return Ok((strategy, run));
                 }
@@ -339,7 +357,7 @@ impl Batch {
                 earlier: &earlier,
             };
             let proposal = self
-                .strategy(claim, &next, original, decision, stop, Some(prior))
+                .strategy(claim, &next, reviewed, stop, Some(prior))
                 .await?;
             strategy = match proposal {
                 Some(replacement) => replacement,

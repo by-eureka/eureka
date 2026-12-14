@@ -10,7 +10,7 @@ mod writeup;
 use super::{BatchPlan, Swarm, Workers, detector, job::Kind, now, schedule, scheduler::Challenge};
 use anyhow::{Context, Result, ensure};
 use clap::Parser;
-use decompose::Strategy;
+use decompose::{Reviewed, Strategy};
 use futures::{StreamExt, stream};
 use harness::campaign::review::Verdict;
 use harness::campaign::{
@@ -68,6 +68,12 @@ pub struct Batch {
     /// Let a planner propose up to N new lemmas after review or a stalled proof round.
     #[arg(long, value_name = "N", default_value_t = 0)]
     decompose: u8,
+    /// Configure a mathematical strategist. With --decompose it can propose Lean reductions.
+    #[arg(long, value_name="FILE", value_parser = decompose::Settings::read, conflicts_with="review_only")]
+    math_planner: Option<decompose::Settings>,
+    /// Shared worker output tokens per question across proof plans, workers, helpers and retries.
+    #[arg(long, value_name = "N", value_parser = clap::value_parser!(u64).range(1..))]
+    proof_tokens: Option<u64>,
     /// Spend a retry testing a planner's lemma if its first prover ran out of turns without an edit.
     #[arg(long)]
     challenge_stalled: bool,
@@ -82,16 +88,23 @@ pub struct Batch {
 }
 
 /// A translator's objection can coexist with a positive source assessment.
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 struct ReviewFiles {
     decision: PathBuf,
     #[serde(skip_serializing_if = "Option::is_none")]
     translator_findings: Option<PathBuf>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    strategy_findings: Vec<PathBuf>,
 }
 
 #[derive(Serialize)]
 #[serde(tag = "status", rename_all = "snake_case")]
 enum Outcome {
+    ProofLimit {
+        #[serde(flatten)]
+        review: ReviewFiles,
+        ledger: PathBuf,
+    },
     Untranslated {
         report: PathBuf,
     },
@@ -406,6 +419,7 @@ impl Batch {
         let files = ReviewFiles {
             decision: review_dir.join("decision.json"),
             translator_findings: target.notes.as_ref().map(|n| n.path.clone()),
+            strategy_findings: Vec::new(),
         };
         if self.plan.is_none()
             && let Some(refutation) = target.saved_refutation(repo, dir)?
@@ -422,11 +436,44 @@ impl Batch {
             });
         }
 
-        let decision = &files.decision;
+        let account = if self.plan.is_some() {
+            self.run.clone()
+        } else {
+            self.run.join(&target.id)
+        };
+        let ledger = account.join("proof-budget.json");
+        let mut workers = self.workers.clone();
+        workers.runtime.budget =
+            harness::budget::OutputBudget::open(ledger.clone(), self.proof_tokens)?;
+        let mut reviewed = Reviewed::new(dir, target, files);
+        let result = self
+            .prove(&claim, &mut reviewed, &workers, spare, stop)
+            .await;
+        match result {
+            Err(e) if e.is::<harness::budget::Exhausted>() => Ok(Outcome::ProofLimit {
+                review: reviewed.files,
+                ledger,
+            }),
+            other => other,
+        }
+    }
+
+    async fn prove(
+        &self,
+        claim: &Claim<'_>,
+        reviewed: &mut Reviewed<'_>,
+        workers: &Workers,
+        spare: &Semaphore,
+        stop: CancellationToken,
+    ) -> Result<Outcome> {
+        let repo = claim.repo;
+        let (dir, target) = (reviewed.dir, reviewed.target);
+        let proof_claim = Claim {
+            runtime: &workers.runtime,
+            ..*claim
+        };
         let mut round = 1;
-        let (mut strategy, mut run) = self
-            .proof_route(&claim, dir, target, decision, &stop)
-            .await?;
+        let (mut strategy, mut run) = self.proof_route(&proof_claim, dir, reviewed, &stop).await?;
         loop {
             ensure!(!stop.is_cancelled(), "proof interrupted");
             let selected = strategy.target(target);
@@ -451,13 +498,14 @@ impl Batch {
                 spare,
                 root: &target.id,
                 draft,
+                outline: reviewed.advice(),
                 conjectures,
                 root_kind: match &target.notes {
                     Some(notes) => Kind::WithAdvice(notes.flags.clone()),
                     None => Kind::Standard,
                 },
             };
-            let mut args = Swarm::new(repo, &selected.plan, &run, &self.workers);
+            let mut args = Swarm::new(repo, &selected.plan, &run, workers);
             if let Strategy::Split { conditional, .. } = &strategy {
                 args.conditional.push(conditional.clone());
             }
@@ -470,7 +518,7 @@ impl Batch {
                     "unexpected root refutation"
                 );
                 return Ok(Outcome::Refuted {
-                    review: files,
+                    review: reviewed.files.clone(),
                     refutation: target.refutation(repo, dir, &run)?,
                 });
             }
@@ -485,7 +533,7 @@ impl Batch {
             } else if record.status == Status::Verified {
                 let claim = Claim {
                     plan: &selected.plan,
-                    ..claim
+                    ..*claim
                 };
                 let evidence = record
                     .evidence
@@ -497,7 +545,13 @@ impl Batch {
                     .keep();
                 let output = release.join("audit");
                 let audit = claim
-                    .audit(&run, decision, &output, &selected.hash, &evidence.sha256)
+                    .audit(
+                        &run,
+                        &reviewed.files.decision,
+                        &output,
+                        &selected.hash,
+                        &evidence.sha256,
+                    )
                     .await?;
                 let project = output.join("project");
                 let writeup = if self.writeups.is_some() {
@@ -512,7 +566,7 @@ impl Batch {
                     None
                 };
                 return Ok(Outcome::Verified {
-                    review: files,
+                    review: reviewed.files.clone(),
                     audit: output.join("audit.json"),
                     project,
                     writeup,
@@ -520,17 +574,18 @@ impl Batch {
                     sha256: evidence.sha256.clone(),
                 });
             }
+            if workers.runtime.at_limit() {
+                return Err(harness::budget::Exhausted.into());
+            }
             if round == self.attempts {
                 return Ok(Outcome::Unproved {
-                    review: files,
+                    review: reviewed.files.clone(),
                     report: run.join("report.json"),
                     refuted_lemma: refuted.map(str::to_owned),
                 });
             }
             if refuted.is_some() || self.decompose > 0 {
-                (strategy, run) = self
-                    .proof_route(&claim, dir, target, decision, &stop)
-                    .await?;
+                (strategy, run) = self.proof_route(&proof_claim, dir, reviewed, &stop).await?;
             }
             round += 1;
         }
@@ -540,6 +595,31 @@ impl Batch {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_worker_and_its_retry_share_the_same_proof_allowance() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let batch = Batch::try_parse_from([
+            "latex",
+            "--packages",
+            "lib",
+            "--run",
+            "out",
+            "--input",
+            "p.tex",
+            "--proof-tokens",
+            "30",
+            "--no-bearer-auth",
+        ])?;
+        let mut worker = batch.workers.runtime;
+        assert!(!worker.at_limit());
+        let path = dir.path().join("budget.json");
+        fs::write(&path, br#"{"limit":30,"charged":30,"reported":15}"#)?;
+        worker.budget = harness::budget::OutputBudget::open(path, batch.proof_tokens)?;
+        assert!(worker.at_limit());
+        assert!(worker.clone().model_client()?.budget.unwrap().exhausted());
+        Ok(())
+    }
 
     #[test]
     fn a_decomposition_needs_a_root_and_one_source_of_inputs() {
@@ -573,6 +653,7 @@ mod tests {
             "--plan plan.json --task root --input p.tex --library core",
             "--repo src --input p.tex --plan plan.json --task root",
             "--input p.tex --attempts 0",
+            "--input p.tex --proof-tokens 0",
             "--input p.tex --seconds 0",
             "--input p.tex --decision reviewed.json",
             "--input p.tex --writeups edition --review-only",

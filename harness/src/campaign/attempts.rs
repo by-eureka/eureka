@@ -18,7 +18,10 @@ pub struct Attempt {
 
 impl Attempt {
     fn at_limit(&self) -> bool {
-        matches!(self.termination.as_str(), "turn_limit" | "empty_turn_limit")
+        matches!(
+            self.termination.as_str(),
+            "turn_limit" | "empty_turn_limit" | "output_limit"
+        )
     }
 }
 
@@ -70,6 +73,11 @@ fn lead(run: &Path, record: &Record) -> Result<Option<(PathBuf, Attempt)>> {
         Some(path) => load_lead(&run.join(path)),
         None => Ok(None),
     }
+}
+
+/// Completed lead turns are evidence of effort, never evidence for a lemma.
+pub fn latest(run: &Path, record: &Record) -> Result<Option<Attempt>> {
+    Ok(lead(run, record)?.map(|(_, attempt)| attempt))
 }
 
 pub fn failed_to_start(run: &Path, record: &Record) -> Result<bool> {
