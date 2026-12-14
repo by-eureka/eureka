@@ -17,6 +17,37 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::time::Duration;
 
+pub const OPENAI_URL: &str = "https://api.openai.com/v1";
+
+/// Pick the credential by destination, never by which secrets happen to be
+/// present. Custom worker gateways keep the historical DeepSeek default.
+pub fn bearer_key(base_url: &str) -> Result<String> {
+    bearer_key_with(base_url, |name| std::env::var(name).ok())
+}
+
+fn bearer_key_with(base_url: &str, lookup: impl FnOnce(&str) -> Option<String>) -> Result<String> {
+    let url = reqwest::Url::parse(base_url).context("invalid provider URL")?;
+    let host = url.host_str().unwrap_or_default().trim_end_matches('.');
+    if matches!(host, "api.openai.com" | "api.deepseek.com") {
+        anyhow::ensure!(
+            url.scheme() == "https" && url.port().is_none(),
+            "use the provider's HTTPS endpoint"
+        );
+    }
+    let variable = match host {
+        "api.openai.com" => "OPENAI_API_KEY",
+        _ => "DEEPSEEK_API_KEY",
+    };
+    lookup(variable)
+        .filter(|value| !value.is_empty())
+        .with_context(|| {
+            format!(
+                "missing {variable} for {host}. Please set DEEPSEEK_API_KEY or OPENAI_API_KEY \
+             for the respective provider, or pass --no-bearer-auth for a gateway"
+            )
+        })
+}
+
 /// One item of the conversation, in the Responses API wire format.
 /// Fields we don't model are kept in `rest` and sent back unchanged. Reasoning
 /// items carry encrypted state the provider needs on the next turn.
@@ -258,7 +289,7 @@ pub struct Reasoning<'a> {
     pub effort: &'a str,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct ModelConfig {
     pub base_url: String,
     pub api_key: String,
@@ -645,6 +676,45 @@ pub fn parse_arguments(arguments: &str) -> Result<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_provider_never_falls_back_to_another_providers_key() {
+        assert!(bearer_key("invalid").is_err());
+        let expected = std::env::var("OPENAI_API_KEY")
+            .ok()
+            .is_some_and(|s| !s.is_empty());
+        assert_eq!(bearer_key(OPENAI_URL).is_ok(), expected);
+        for (url, expected) in [
+            ("https://api.deepseek.com", "DEEPSEEK_API_KEY"),
+            (OPENAI_URL, "OPENAI_API_KEY"),
+            ("https://API.OpenAI.com.:443/v1", "OPENAI_API_KEY"),
+            ("https://api.openai.com.example.org/v1", "DEEPSEEK_API_KEY"),
+            ("http://localhost:8000", "DEEPSEEK_API_KEY"),
+        ] {
+            assert_eq!(
+                bearer_key_with(url, |key| Some(key.into())).unwrap(),
+                expected
+            );
+            for absent in [None, Some(String::new())] {
+                let error = bearer_key_with(url, |key| {
+                    if key == expected {
+                        absent
+                    } else {
+                        Some("other".into())
+                    }
+                })
+                .unwrap_err();
+                assert!(error.to_string().contains(expected));
+            }
+        }
+        for url in [
+            "invalid",
+            "http://api.deepseek.com",
+            "https://api.openai.com:9999",
+        ] {
+            assert!(bearer_key_with(url, |_| Some("unused".into())).is_err());
+        }
+    }
 
     #[test]
     fn only_context_errors_trigger_compaction() {

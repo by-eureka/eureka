@@ -5,7 +5,7 @@
 #
 # Settings (environment):
 #   BASE_URL, MODEL        endpoint and model (default: DeepSeek's API, deepseek-flash)
-#   DEEPSEEK_API_KEY       prompted for if neither it nor OPENAI_API_KEY is set
+#   DEEPSEEK_API_KEY       prompted for if missing. Use OPENAI_API_KEY for api.openai.com.
 #   API_KEY_FILE           read the API key from this file instead
 #   NO_BEARER_AUTH=true    skip the provider bearer key (also accepts --no-bearer-auth)
 #   MAX_TURNS              default 200
@@ -50,18 +50,27 @@ if [ -n "${BASE_URL:-}" ]; then
 fi
 
 configure_auth() {
+    local key=DEEPSEEK_API_KEY destination=${BASE_URL:-} previous=''
     for arg in "$@"; do
         [[ "$arg" != --no-bearer-auth ]] || return 0
+        if [[ "$previous" == --base-url ]]; then destination=$arg; fi
+        if [[ "$arg" == --base-url=* ]]; then destination=${arg#*=}; fi
+        previous=$arg
     done
+    if [[ ${destination,,} =~ ^https://api\.openai\.com\.?(:443)?(/|$) ]]; then
+        key=OPENAI_API_KEY
+    fi
     if [ "${NO_BEARER_AUTH:-false}" = true ]; then
         args+=(--no-bearer-auth)
     elif [ -n "${API_KEY_FILE:-}" ]; then
-        DEEPSEEK_API_KEY=$(cat "$API_KEY_FILE")
-        export DEEPSEEK_API_KEY
-    elif [ -z "${DEEPSEEK_API_KEY:-}" ] && [ -z "${OPENAI_API_KEY:-}" ]; then
-        read -rsp 'API key: ' DEEPSEEK_API_KEY
+        local value
+        value=$(cat "$API_KEY_FILE")
+        printf -v "$key" '%s' "$value"
+        export "$key"
+    elif [ -z "${!key:-}" ]; then
+        read -rsp 'API key: ' "$key"
         echo
-        export DEEPSEEK_API_KEY
+        export "$key"
     fi
 }
 configure_auth "$@"

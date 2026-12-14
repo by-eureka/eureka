@@ -8,7 +8,7 @@ use anyhow::{Context, Result};
 use clap::{CommandFactory, FromArgMatches, Parser};
 mod swarm;
 use harness::agent::AgentConfig;
-use harness::responses::{Client, ModelConfig, headers_from_env};
+use harness::responses::{Client, ModelConfig, bearer_key, headers_from_env};
 use harness::runtime;
 use harness::sandbox::SandboxSpec;
 use harness::search::{Harness, SwarmTask};
@@ -169,20 +169,18 @@ impl Cli {
 
 impl WorkerOptions {
     fn model_client(&self) -> Result<Client> {
+        let base_url = self
+            .base_url
+            .as_deref()
+            .unwrap_or("https://api.deepseek.com");
         let api_key = if self.no_bearer_auth {
             String::new()
         } else {
-            std::env::var("DEEPSEEK_API_KEY")
-                .or_else(|_| std::env::var("OPENAI_API_KEY"))
-                .context("set DEEPSEEK_API_KEY or OPENAI_API_KEY, or pass --no-bearer-auth")?
+            bearer_key(base_url)?
         };
         Client::new_with_headers(
             ModelConfig {
-                base_url: self
-                    .base_url
-                    .as_deref()
-                    .unwrap_or("https://api.deepseek.com")
-                    .to_owned(),
+                base_url: base_url.to_owned(),
                 api_key,
                 model: self.model.clone(),
                 effort: self.effort.clone(),
