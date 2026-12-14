@@ -3,6 +3,7 @@ use anyhow::{Context, Result, ensure};
 use rustix::fs::{CWD, RenameFlags, renameat_with};
 use std::{
     fs,
+    io::Write,
     os::unix::fs::{DirBuilderExt, PermissionsExt},
     path::Path,
 };
@@ -25,6 +26,27 @@ fn private() -> Builder<'static, 'static> {
 
 pub fn private_tempdir() -> Result<TempDir> {
     Ok(private().tempdir()?)
+}
+
+/// Publish once. A restart can reuse identical bytes but cannot change a target
+/// under an existing approval, even if a previous stage was interrupted.
+pub fn pin(path: &Path, bytes: &[u8]) -> Result<()> {
+    let parent = path.parent().context("missing parent")?;
+    create_private_dir(parent)?;
+    if path.try_exists()? {
+        ensure!(
+            fs::read(path)? == bytes,
+            "{} changed, start a new run",
+            path.display()
+        );
+        return Ok(());
+    }
+    let mut temp = tempfile::NamedTempFile::new_in(parent)?;
+    temp.write_all(bytes)?;
+    temp.as_file().sync_all()?;
+    temp.persist_noclobber(path)?;
+    fs::File::open(parent)?.sync_all()?;
+    Ok(())
 }
 
 /// Build next to the destination so a completed directory can appear in one

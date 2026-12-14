@@ -26,9 +26,9 @@ use tokio::{
 };
 use tokio_util::sync::CancellationToken;
 
-/// A draft is only a starting point for Comparator. A batch reserves one
+/// A batch can supply a translation to revise or a proof to try. It reserves one
 /// lead per question. Readers and proof tasks can borrow the spare slots.
-pub(super) struct Reviewed<'a> {
+pub(super) struct BatchPlan<'a> {
     pub(super) plan_sha256: &'a str,
     pub(super) spare: &'a Semaphore,
     pub(super) draft: Option<(&'a str, &'a str)>,
@@ -37,13 +37,13 @@ pub(super) struct Reviewed<'a> {
 
 pub(super) async fn schedule(
     mut args: Swarm,
-    reviewed: Option<&Reviewed<'_>>,
+    batch: Option<&BatchPlan<'_>>,
     stop: CancellationToken,
 ) -> Result<Report> {
     ensure!(args.workers.jobs > 0, "--jobs must be positive");
     let (plan, hash) = Plan::load(&args.plan.canonicalize()?, &args.repo)?;
     ensure!(
-        reviewed.is_none_or(|r| r.plan_sha256 == hash),
+        batch.is_none_or(|r| r.plan_sha256 == hash),
         "locked statement or proof graph changed"
     );
     harness::storage::create_private_dir(&args.run)?;
@@ -62,7 +62,7 @@ pub(super) async fn schedule(
         &args.run,
         &report.plan_sha256,
         &plan,
-        reviewed.and_then(|r| r.draft),
+        batch.and_then(|r| r.draft),
     )?;
     let board = resume(&args.run, &plan, &report)?;
     let submission = args
@@ -90,13 +90,13 @@ pub(super) async fn schedule(
             report: &mut report,
             board,
             seeds,
-            proposed: reviewed.and_then(|r| r.proposed),
+            proposed: batch.and_then(|r| r.proposed),
         };
         if let Some((task, replay)) = submission {
             run.check_file(task, replay, stop).await?;
             run.refresh_dependencies()?;
         } else {
-            run.drive(reviewed.map(|r| r.spare), stop).await?;
+            run.drive(batch.map(|r| r.spare), stop).await?;
         }
     }
     checkpoint(&path, &report)?;

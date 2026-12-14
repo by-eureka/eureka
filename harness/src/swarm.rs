@@ -13,7 +13,7 @@ mod scheduler;
 use super::WorkerOptions;
 use anyhow::{Result, ensure};
 use clap::{CommandFactory, FromArgMatches, Parser};
-use scheduler::{Reviewed, schedule};
+use scheduler::{BatchPlan, schedule};
 use std::{
     path::PathBuf,
     time::{SystemTime, UNIX_EPOCH},

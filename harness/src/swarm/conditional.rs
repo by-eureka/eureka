@@ -12,6 +12,7 @@ use harness::{
     },
     coordination::{Board, Peer},
     runtime,
+    storage::pin,
 };
 use serde_json::Value;
 use std::{
@@ -105,7 +106,7 @@ impl Speculate {
             let path = PathBuf::from(format!("contracts/{id}.lean"));
             let text = &t.contract.as_ref().context("missing import contract")?.text;
             let accepted = format!("{}{text}", import_header(&t.imports));
-            publish(&root.join(&path), accepted.as_bytes())?;
+            pin(&root.join(&path), accepted.as_bytes())?;
             modules.push(Module {
                 id: id.clone(),
                 reference: accepted.clone(),
@@ -137,11 +138,6 @@ impl Speculate {
     }
 }
 
-fn publish(path: &Path, bytes: &[u8]) -> Result<()> {
-    fs::create_dir_all(path.parent().context("missing parent directory")?)?;
-    Ok(fs::write(path, bytes)?)
-}
-
 pub(super) fn load_seeds(
     dirs: &[PathBuf],
     run: &Path,
@@ -151,20 +147,18 @@ pub(super) fn load_seeds(
 ) -> Result<BTreeMap<String, PathBuf>> {
     let mut seeds = BTreeMap::new();
     let mut save = |id: &str, bytes: &[u8], sha: String| -> Result<()> {
-        ensure!(
-            plan.tasks
-                .iter()
-                .any(|t| t.id == id && t.contract.is_some()),
-            "no proof contract for {id}"
-        );
-        let path = PathBuf::from(format!("conditional/{id}/{sha}.lean"));
+        let path = PathBuf::from(format!("seeds/{id}/{sha}.lean"));
         ensure!(
             seeds.insert(id.to_string(), path.clone()).is_none(),
             "multiple candidates for {id}"
         );
-        publish(&run.join(&path), bytes)
+        pin(&run.join(&path), bytes)
     };
     if let Some((id, text)) = draft {
+        ensure!(
+            plan.tasks.iter().any(|t| t.id == id),
+            "unknown seed task {id}"
+        );
         save(id, text.as_bytes(), digest(text.as_bytes()))?;
     }
     for dir in dirs {
@@ -177,6 +171,12 @@ pub(super) fn load_seeds(
         ensure!(
             v["status"] == "conditional" && v["plan_sha256"] == hash,
             "conditional candidate belongs to a different plan or task"
+        );
+        ensure!(
+            plan.tasks
+                .iter()
+                .any(|t| t.id == id && t.contract.is_some()),
+            "no proof contract for {id}"
         );
         let bytes = read_beneath(
             dir,

@@ -52,10 +52,11 @@ fn setup(root: &Path) -> Result<()> {
 fn reading(request: &Value) -> Vec<Value> {
     let input = request["input"].to_string();
     let text = if input.contains("numbered_question") {
-        assert!(input.contains(SOURCE) && !input.contains("answer"));
+        assert!(input.contains(SOURCE) && !input.contains("answer") && !input.contains("compact"));
         "The problem asks to show 1+1=2 for natural numbers."
     } else {
         assert!(input.contains("answer") && !input.contains(SOURCE));
+        assert!(input.contains("compact") && input.contains("kernel"));
         "The declaration asserts 1+1=2 in Nat."
     };
     vec![call("finish_report", "note", json!({"note":text}))]
@@ -80,24 +81,30 @@ async fn run(repo: &Path, dir: &Path, url: &str) -> Result<Output> {
     run_with(repo, dir, url, &[]).await
 }
 
-async fn run_with(repo: &Path, dir: &Path, url: &str, opts: &[&str]) -> Result<Output> {
+fn batch(dir: &Path, url: &str) -> Result<Command> {
     let repo_root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
-    let out = Command::new(env!("CARGO_BIN_EXE_harness"))
-        .current_dir(repo_root)
-        .args(["swarm", "latex", "--repo"])
-        .arg(repo)
-        .arg("--plan")
-        .arg(repo.join("plan.json"))
-        .args(["--task", "question", "--run"])
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_harness"));
+    cmd.current_dir(repo_root)
+        .args(["swarm", "latex", "--run"])
         .arg(dir)
-        .args(opts)
         .args(["--no-bearer-auth", "--logprobs=false", "--base-url", url])
-        .args(["--attempts", "1", "--max-turns", "3", "--packages"])
+        .args(["--max-turns", "3", "--packages"])
         .arg(env::var_os("HARNESS_PACKAGES").context("set HARNESS_PACKAGES")?)
         .arg("--image")
         .arg(env::var("HARNESS_IMAGE").unwrap_or_else(|_| "eureka-lean:dev".into()))
         .env_remove("DEEPSEEK_API_KEY")
-        .env_remove("OPENAI_API_KEY")
+        .env_remove("OPENAI_API_KEY");
+    Ok(cmd)
+}
+
+async fn run_with(repo: &Path, dir: &Path, url: &str, opts: &[&str]) -> Result<Output> {
+    let out = batch(dir, url)?
+        .arg("--repo")
+        .arg(repo)
+        .arg("--plan")
+        .arg(repo.join("plan.json"))
+        .args(["--task", "question", "--attempts", "1"])
+        .args(opts)
         .output()
         .await?;
     eprint!(
@@ -111,6 +118,91 @@ async fn run_with(repo: &Path, dir: &Path, url: &str, opts: &[&str]) -> Result<O
 fn result(run: &Path) -> Result<Value> {
     let mut data: Value = serde_json::from_slice(&fs::read(run.join("results.json"))?)?;
     Ok(data["question"].take())
+}
+
+#[tokio::test]
+#[ignore = "requires development Docker image, detector and HARNESS_PACKAGES"]
+async fn a_replacement_translation_inherits_the_draft_and_objections_privately() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let source = dir.path().join("p.tex");
+    fs::write(&source, SOURCE)?;
+    let work = dir.path().join("work");
+    let wrong = "-- Private translator memo\n\
+        def step : Nat → Nat := fun i => i + 1\n\
+        theorem Swarm.proposal : step 1 = 3 := by sorry\n";
+    let right = wrong.replace("= 3", "= 2");
+    let mut replies = Vec::new();
+    for (draft, answer, verdict) in [(wrong, 3, "gap"), (right.as_str(), 2, "faithful")] {
+        let mut edits = vec![call(
+            "write_file",
+            "write",
+            json!({
+                "path":"Proofs/Solution.lean", "content":draft
+            }),
+        )];
+        if verdict == "gap" {
+            edits.push(call(
+                "flag_finding",
+                "issue",
+                json!({
+                    "path":"p.tex", "line":1, "claim":"Off by one.",
+                    "evidence":"The next successor is two.", "assumptions":"Ordinary addition."
+                }),
+            ));
+        }
+        edits.push(call(
+            "finish_report",
+            "done",
+            json!({"note":"Draft ready."}),
+        ));
+        replies.push(Reply::Items(edits));
+        for n in [answer, 2] {
+            replies.push(Reply::Items(vec![call(
+                "finish_report",
+                "note",
+                json!({"note":format!("One plus one equals {n}.")}),
+            )]));
+        }
+        replies.push(Reply::Items(vec![call("finish_report", "review", json!({
+            "findings":[{"lines":[1,1],"declaration":"Swarm.proposal","verdict":verdict,
+                         "evidence":format!("The question asks for 2 and Lean gives {answer}.")}]
+        }))]));
+    }
+    let model = Model::new(replies, false).await;
+    let run = |url: &str| -> Result<Command> {
+        let mut cmd = batch(&work, url)?;
+        cmd.arg("--input")
+            .arg(&source)
+            .args(["--review-only", "--jobs", "1"]);
+        Ok(cmd)
+    };
+    let out = run(&model.client.config.base_url)?.output().await?;
+    ensure!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let requests = model.finish().await;
+    assert_eq!(requests.len(), 8);
+    for (i, request) in requests.iter().enumerate() {
+        let text = request["input"].to_string();
+        assert_eq!(text.contains("The next successor is two."), i == 4);
+        assert_eq!(text.contains("Lean gives 3."), i == 4);
+    }
+    let retry = work.join("p001/translation-2");
+    let receipt: Value = serde_json::from_slice(&fs::read(retry.join("draft/tasks/p001.json"))?)?;
+    let seed = retry.join("draft").join(receipt["seed"].as_str().unwrap());
+    assert_eq!(fs::read_to_string(&seed)?, wrong);
+    let compact = fs::read_to_string(retry.join("review/packet/compact.json"))?;
+    assert!(compact.contains("i : Nat") && !compact.contains("Private translator memo"));
+    assert_eq!(fs::read_to_string(retry.join("locked/p001.lean"))?, right);
+    assert!(!retry.join("proof").exists());
+    let offline = "http://127.0.0.1:1";
+    assert!(run(offline)?.status().await?.success());
+    fs::write(&seed, "modified after review")?;
+    assert!(!run(offline)?.status().await?.success());
+    assert_eq!(fs::read_to_string(seed)?, "modified after review");
+    Ok(())
 }
 
 #[tokio::test]
