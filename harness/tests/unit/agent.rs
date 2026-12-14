@@ -250,6 +250,67 @@ async fn a_planner_can_decline_a_split_without_a_workspace_or_submission() -> Re
 }
 
 #[tokio::test]
+async fn a_document_can_arrive_as_text_only_after_a_complete_validated_reply() -> Result<()> {
+    struct Document;
+    impl Report for Document {
+        fn kind(&self) -> ReportKind {
+            ReportKind::Writeup
+        }
+        fn description(&self) -> &str {
+            "Give the complete document."
+        }
+        fn schema(&self) -> Value {
+            json!({"type":"object","required":["body"]})
+        }
+        fn text_args(&self, text: &str) -> Option<Value> {
+            Some(json!({"body":text}))
+        }
+        fn accept(&self, args: Value) -> Result<String> {
+            let body = args["body"].as_str().context("missing body")?;
+            anyhow::ensure!(body.ends_with('.'), "unfinished sentence");
+            Ok(body.to_owned())
+        }
+    }
+    let dir = tempfile::tempdir()?;
+    let model = Model::new(
+        vec![
+            Reply::Terminal(
+                "response.incomplete",
+                vec![message("Clipped.")],
+                json!({"incomplete_details":{"reason":"max_output_tokens"}}),
+            ),
+            Reply::Items(vec![message("Missing punctuation")]),
+            Reply::Items(vec![message("First."), message("Second.")]),
+        ],
+        false,
+    )
+    .await;
+    let note = report(
+        &model.client,
+        3,
+        "Write",
+        "packet",
+        &Document,
+        dir.path(),
+        &CancellationToken::new(),
+    )
+    .await?;
+    let requests = model.finish().await;
+    assert!(
+        requests[2]["input"]
+            .to_string()
+            .contains("unfinished sentence")
+    );
+    assert_eq!(note, "First.\nSecond.");
+    let route: Value = serde_json::from_slice(&fs::read(dir.path().join("routing.json"))?)?;
+    assert_eq!(route["role"], "Author");
+    let result: Value = serde_json::from_slice(&fs::read(dir.path().join("result.json"))?)?;
+    assert_eq!(result["workflow"], "writeup");
+    assert_eq!(result["submitted"], false);
+    Ok(())
+}
+
+#[tokio::test]
 async fn the_reader_records_the_route_before_contacting_the_model() -> Result<()> {
     let dir = tempfile::tempdir()?;
     fs::write(dir.path().join("routing.tmp"), "previous writer")?;

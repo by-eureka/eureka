@@ -50,6 +50,26 @@ jq -r 'to_entries[] | [.key, .value.status, (.value.project // .value.detail // 
 
 Full mode exits unsuccessfully if any question is unfinished. Keep the whole run private. A retry rebuilds `results.json` as each question finishes. It reuses matching decisions and checked work, then replays the final audit. Previous exports stay in their release directories. `--attempts` limits rounds per phase per invocation. Reading a locked translation costs no attempt, so a restart after a gap can generate a new proposal. `--seconds` sets the budget from the first start in this directory, including time between invocations. Cancellation stops dispatch and lets active work drain. Use a new run if you change the source, statement or plan.
 
+### Produce anonymous articles
+
+Add `--writeups DIR` to a full run or resume a completed run with a fresh output directory. This step is optional. It needs Linux with user namespaces enabled, `prlimit`, `bwrap`, `pdfinfo` and Tectonic on the host. I tested Tectonic 0.17.0 with bubblewrap 0.9.0 and Poppler 24.02.0. Populate a private cache once using the trusted sample. Keep this cache separate from other runs.
+
+~~~bash
+export XDG_CACHE_HOME="$PWD/runs/tex-cache"
+mkdir -p "$XDG_CACHE_HOME"
+tectonic --untrusted -o "$XDG_CACHE_HOME" examples/firstproof/warmup.tex
+"$HARNESS" swarm latex "${batch[@]}" --writeups runs/edition-1
+jq . runs/edition-1/manifest.json
+~~~
+
+Open `tex/` for the documents and `pdf/` for the renderings. Raw inputs keep their names. A supplied plan produces `<task>.tex`. Each manifest entry records the page count and both file hashes. An article that passes review gets the status `draft` and the hash of its Lean audit. Nothing is submitted.
+
+After a fresh audit the author sees the question and every local proof module, checked against the receipt. A separate referee gets only the original question and the article. In a trial the referee saw the Lean proof too and passed an incorrect expansion in the written proof. Both can abstain. Only a request for revision needs a specific objection. A TeX error in the text or an objection goes back to the author with the draft. The referee sees each new draft on its own. The same article under the same proof and question keeps its review on restart.
+
+The compiler runs offline with a read-only cache, a temporary filesystem and resource limits. The harness checks for missing references, author metadata and a length of 1 to 20 pages. If a font is missing, inspect the private compiler log, add a sample to a trusted warmup document and rerun with the populated cache. The harness will retry the same draft. Keep model output out of the online warmup. Treat the generated files as untrusted. Check the mathematics, attribution, citations and anonymity before sharing them. The Lean kernel checks none of the exposition.
+
+`results.json` keeps the proof's `verified` status even if `writeup.status` is `abstained`. Inspect the detail there and the private `writeup/` directory for the drafts, compiler logs and referee reports. The edition includes a one-page abstention for every unfinished question, including those never started when the batch runs out of time. Any abstention gives the command a nonzero exit status. To allow more revisions increase `--attempts` and use a new output directory. This budget counts earlier article drafts. Leave time for the last audit and compilation to finish.
+
 ### Ask for a proof plan
 
 Use this for the first proof attempt or on a [stalled proof](#when-a-worker-runs-out-of-turns). The number limits how many new lemmas the planner may propose in one split. Reusing a checked lemma takes no new slot.

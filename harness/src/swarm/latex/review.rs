@@ -15,11 +15,7 @@ use harness::{
 };
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
-use std::{
-    collections::BTreeMap,
-    fs,
-    path::{Path, PathBuf},
-};
+use std::{collections::BTreeMap, fs, path::Path};
 use tokio::{process::Command, sync::Semaphore};
 use tokio_util::sync::CancellationToken;
 
@@ -154,13 +150,45 @@ struct Comparison {
 }
 
 #[derive(Deserialize)]
-struct Audit {
+pub(super) struct Audit {
     plan_sha256: String,
+    claim_source_sha256: BTreeMap<String, String>,
     open_evidence: Vec<String>,
     sources: BTreeMap<String, String>,
     targets: BTreeMap<String, Vec<String>>,
     baseline_targets: BTreeMap<String, Vec<String>>,
     claim_reviews: BTreeMap<String, BTreeMap<String, String>>,
+}
+
+impl Audit {
+    /// Give an author the complete question and the exact proof that passed
+    /// replay. Neither the planner's hints nor any reviewer's opinions enter it.
+    pub(super) fn packet(&self, id: &str, source: &Path, project: &Path) -> Result<Value> {
+        use harness::campaign::{candidate_bytes, plan::digest};
+
+        let source: Value = read(source)?;
+        let Some([question]) = source["passages"].as_array().map(Vec::as_slice) else {
+            bail!("expected the reviewed question")
+        };
+        let Some([theorem]) = self.targets.get(id).map(Vec::as_slice) else {
+            bail!("expected one audited theorem")
+        };
+        ensure!(
+            self.claim_source_sha256.get(theorem) == Some(&source_fingerprint(&source)?),
+            "source changed after replay"
+        );
+        let mut proof = BTreeMap::new();
+        for name in self.targets.keys() {
+            let path = format!("Proofs/Accepted/{name}.lean");
+            let bytes = candidate_bytes(project, Path::new(&path))?;
+            ensure!(
+                self.sources.get(&path) == Some(&digest(&bytes)),
+                "{path} changed after replay"
+            );
+            proof.insert(name, String::from_utf8(bytes)?);
+        }
+        Ok(json!({"question":question, "root":id, "theorem":theorem, "proof":proof}))
+    }
 }
 
 pub(super) struct Claim<'a> {
@@ -258,7 +286,7 @@ impl Claim<'_> {
         let lean = root.join("card.json");
         if !lean.try_exists()? {
             let readback = self
-                .reader(
+                .report(
                     root,
                     "reader",
                     READ_LEAN,
@@ -299,7 +327,7 @@ impl Claim<'_> {
         let source = root.join("source-reading.json");
         if !source.try_exists()? {
             let statement = self
-                .reader(
+                .report(
                     root,
                     "source-reader",
                     READ_SOURCE,
@@ -356,7 +384,7 @@ impl Claim<'_> {
                 "lean_reading": card.readback,
             });
             let note = self
-                .reader(
+                .report(
                     root,
                     "reviewer",
                     COMPARE,
@@ -391,7 +419,7 @@ impl Claim<'_> {
         })
     }
 
-    async fn reader(
+    pub(super) async fn report(
         &self,
         root: &Path,
         role: &str,
@@ -400,7 +428,7 @@ impl Claim<'_> {
         form: &dyn Report,
         stop: CancellationToken,
     ) -> Result<String> {
-        ensure!(!stop.is_cancelled(), "review interrupted");
+        ensure!(!stop.is_cancelled(), "{role} interrupted");
         let dir = tempfile::Builder::new()
             .prefix(&format!("{role}-"))
             .tempdir_in(root)?
@@ -425,7 +453,7 @@ impl Claim<'_> {
         output: &Path,
         plan_sha256: &str,
         candidate_sha256: &str,
-    ) -> Result<PathBuf> {
+    ) -> Result<Audit> {
         checked(
             self.command("audit")?
                 .arg("--run")
@@ -464,6 +492,48 @@ impl Claim<'_> {
                 && reviews.values().all(|v| v == Verdict::Faithful.label()),
             "the verified statement differs from the reviewed one"
         );
-        Ok(receipt)
+        Ok(audit)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use harness::campaign::plan::digest;
+
+    #[test]
+    fn an_article_uses_the_whole_audited_proof_and_the_reviewed_question() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let project = dir.path();
+        fs::create_dir_all(project.join("Proofs/Accepted"))?;
+        let source = json!({"revision":"commit", "passages":["All lines"], "goal":"private hint"});
+        let path = project.join("source.json");
+        checkpoint(&path, &source)?;
+        let mut audit: Audit = serde_json::from_value(json!({
+            "plan_sha256":"plan", "open_evidence":[], "claim_reviews":{}, "baseline_targets":{},
+            "claim_source_sha256":{"main":source_fingerprint(&source)?},
+            "targets":{"root":["main"],"helper":["fact"]}, "sources":{}
+        }))?;
+        for (id, text) in [("helper", "proof of fact"), ("root", "proof of main")] {
+            let name = format!("Proofs/Accepted/{id}.lean");
+            fs::write(project.join(&name), text)?;
+            audit.sources.insert(name, digest(text.as_bytes()));
+        }
+        let packet = || audit.packet("root", &path, project);
+        assert_eq!(
+            packet()?,
+            json!({
+                "question":"All lines", "root":"root","theorem":"main",
+                "proof":{"helper":"proof of fact","root":"proof of main"}
+            })
+        );
+        let mut changed = source.clone();
+        changed["passages"] = json!(["Abridged"]);
+        checkpoint(&path, &changed)?;
+        assert!(packet().is_err());
+        checkpoint(&path, &source)?;
+        fs::write(project.join("Proofs/Accepted/helper.lean"), "changed")?;
+        assert!(packet().is_err());
+        Ok(())
     }
 }

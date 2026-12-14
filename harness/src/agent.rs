@@ -87,12 +87,18 @@ pub trait Report: Sync {
     }
     fn description(&self) -> &str;
     fn schema(&self) -> Value;
+    /// A free-form document can arrive as a complete message. Structured
+    /// decisions require a tool call. Both paths use the same validator.
+    fn text_args(&self, _text: &str) -> Option<Value> {
+        None
+    }
     fn accept(&self, args: Value) -> Result<String>;
 }
 
 pub enum ReportKind {
     Reading,
     ProofPlan,
+    Writeup,
 }
 
 enum Tools<'a> {
@@ -144,6 +150,7 @@ pub async fn report(
     let (role, workflow) = match form.kind() {
         ReportKind::Reading => ("Reader", "review"),
         ReportKind::ProofPlan => ("Planner", "decompose"),
+        ReportKind::Writeup => ("Author", "writeup"),
     };
     json_artifact(
         &artifacts.join("routing.json"),
@@ -318,6 +325,12 @@ async fn run_loop(
         if config.capture_requests {
             json_artifact(&response_file, &completion)?;
         }
+        let message = completion
+            .items
+            .iter()
+            .filter_map(Item::assistant_text)
+            .collect::<Vec<_>>()
+            .join("\n");
         ctx.trace.event(
             ctx.id,
             "model",
@@ -326,7 +339,7 @@ async fn run_loop(
                 "request_number": requests, "request": config.capture_requests.then_some(&request_file),
                 "response": config.capture_requests.then_some(&response_file),
                 "usage": completion.usage, "items": completion.items.len(), "incomplete": completion.incomplete,
-                "text": completion.items.iter().filter_map(Item::assistant_text).collect::<Vec<_>>().join("\n"),
+                "text": message,
             }),
         );
         if !cached {
@@ -391,6 +404,21 @@ async fn run_loop(
                     "Your previous turn stopped early ({reason}) without a tool call. {next}"
                 )));
                 continue;
+            }
+            if let Tools::Report(form) = ctx.tools
+                && !message.is_empty()
+                && let Some(args) = form.text_args(&message)
+            {
+                match form.accept(args) {
+                    Ok(note) => {
+                        *ctx.ending.lock().unwrap() = Some(Ending::Report(note));
+                        return Ok(Termination::Reported);
+                    }
+                    Err(e) => {
+                        items.push(Item::user(format!("Invalid report. {e:#}")));
+                        continue;
+                    }
+                }
             }
             if accepts_report {
                 items.push(Item::user("Use finish_report with the requested result, or submit a complete proof if your workflow offers submit. Follow the tool's schema."));

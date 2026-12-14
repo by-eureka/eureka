@@ -61,6 +61,8 @@ jq . "runs/prove-$id/results.json"
 
 A verified result points to the complete Lean project and a separate audit. The audit checks the whole import graph in a clean workspace, compares all named theorems with their contracts, and checks the root against the reviewed statement. Its `open_evidence` must be empty. Only the root is advertised as a translation of the question. The helper lemmas have proof checks but no independent source assessments. Their `claim_reviews` entries remain `pending`.
 
+For a separate mathematical article, follow the [offline TeX setup](../../docs/swarm.md#produce-anonymous-articles) and add `--writeups runs/papers-$id` to the proof command. A rejected article leaves the Lean result intact.
+
 ## Check the interpretation
 
 **Determinant tensors.** The bound on the degree is chosen before the dimension. For each dimension the polynomial family is chosen before the matrices. The genericity condition uses the nonvanishing of a nonzero real polynomial. “Not identical” excludes just the constant quadruples. The proof goes further than the degree bound in the translation. `TensorProof.single` gives one nonzero homogeneous polynomial of degree ten on every finite index set of size at least two. It combines degree-five minors by summing their squares.

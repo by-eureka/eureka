@@ -5,6 +5,7 @@ mod decompose;
 mod input;
 mod review;
 mod target;
+mod writeup;
 
 use super::{BatchPlan, Swarm, Workers, detector, job::Kind, now, schedule};
 use anyhow::{Context, Result, ensure};
@@ -29,6 +30,7 @@ use std::{
 use target::{Feedback, Objection, Problem, Refutation, Target};
 use tokio::sync::Semaphore;
 use tokio_util::sync::CancellationToken;
+use writeup::{Edition, Writeup};
 
 /// Translate LaTeX, review the actual Lean statement, then prove it with the swarm.
 #[derive(Parser)]
@@ -57,6 +59,9 @@ pub struct Batch {
     /// Stop after comparing the proposed statement with the question.
     #[arg(long)]
     review_only: bool,
+    /// Publish anonymous LaTeX and PDFs to a new directory, with blanks for abstentions.
+    #[arg(long, conflicts_with = "review_only", value_name = "DIR")]
+    writeups: Option<PathBuf>,
     /// Let a planner propose up to N new lemmas after review or a stalled proof round.
     #[arg(long, value_name = "N", default_value_t = 0)]
     decompose: u8,
@@ -109,6 +114,8 @@ enum Outcome {
         project: PathBuf,
         candidate: PathBuf,
         sha256: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        writeup: Option<Writeup>,
     },
     Error {
         detail: String,
@@ -182,6 +189,22 @@ impl Batch {
             .map(|path| Inputs::capture(path, &snapshot))
             .transpose()?;
         let repo = self.repo.as_deref().unwrap_or(&snapshot);
+        let edition = if let Some(dest) = &self.writeups {
+            let names = if let Some(id) = &self.task {
+                BTreeMap::from([(id.clone(), format!("{id}.tex"))])
+            } else {
+                inputs
+                    .as_ref()
+                    .context("missing LaTeX input")?
+                    .names
+                    .iter()
+                    .map(|name| (name.clone(), name.clone()))
+                    .collect()
+            };
+            Some(Edition::new(dest, names).await?)
+        } else {
+            None
+        };
         // Reserve one slot per active question. Readers and proof tasks
         // borrow from the same pool without blocking the other questions.
         let questions = match (&self.plan, &inputs) {
@@ -250,12 +273,19 @@ impl Batch {
             }
         }
         println!("LaTeX results {}", report.display());
+        if let Some(edition) = edition {
+            edition.publish(&results)?;
+        }
         ensure!(!stop.is_cancelled(), "batch interrupted");
         ensure!(
-            results
-                .values()
-                .all(|r| matches!(r, Outcome::Verified { .. })
-                    || self.review_only && matches!(r, Outcome::Reviewed { .. })),
+            results.values().all(|r| matches!(
+                r,
+                Outcome::Verified {
+                    writeup: None | Some(Writeup::Draft { .. }),
+                    ..
+                }
+            ) || self.review_only
+                && matches!(r, Outcome::Reviewed { .. })),
             "one or more problems unfinished, see {}",
             report.display()
         );
@@ -444,10 +474,23 @@ impl Batch {
                 let audit = claim
                     .audit(&run, decision, &output, &selected.hash, &evidence.sha256)
                     .await?;
+                let project = output.join("project");
+                let writeup = if self.writeups.is_some() {
+                    Some(
+                        Writeup::prepare(&claim, &audit, dir, &project, self.attempts, stop)
+                            .await
+                            .unwrap_or_else(|err| Writeup::Abstained {
+                                detail: format!("{err:#}"),
+                            }),
+                    )
+                } else {
+                    None
+                };
                 return Ok(Outcome::Verified {
                     review: files,
-                    audit,
-                    project: output.join("project"),
+                    audit: output.join("audit.json"),
+                    project,
+                    writeup,
                     candidate: run.join(&evidence.candidate),
                     sha256: evidence.sha256.clone(),
                 });
@@ -484,6 +527,7 @@ mod tests {
         };
         for valid in [
             "--input p.tex",
+            "--input p.tex --writeups edition",
             "--input p.tex --library core",
             "--plan plan.json --task root --input p.tex",
             "--repo src --plan plan.json --task root",
@@ -503,6 +547,7 @@ mod tests {
             "--input p.tex --attempts 0",
             "--input p.tex --seconds 0",
             "--input p.tex --decision reviewed.json",
+            "--input p.tex --writeups edition --review-only",
         ] {
             assert!(parse(invalid).is_err(), "{invalid}");
         }

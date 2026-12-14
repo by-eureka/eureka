@@ -9,6 +9,9 @@ use tokio::process::Command;
 #[path = "unit/model_fixture.rs"]
 mod model_fixture;
 use model_fixture::{Model, Reply, call};
+#[path = "fixtures/latex.rs"]
+mod latex;
+use latex::batch;
 
 const SOURCE: &str = r"Show that $1+1=2$ in the natural numbers.";
 const TARGET: &str = "theorem answer : (1 : Nat) + 1 = 2 := by sorry\n";
@@ -79,22 +82,6 @@ fn reviews(verdict: &str) -> Vec<Reply> {
 
 async fn run(repo: &Path, dir: &Path, url: &str) -> Result<Output> {
     run_with(repo, dir, url, &[]).await
-}
-
-fn batch(dir: &Path, url: &str) -> Result<Command> {
-    let repo_root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
-    let mut cmd = Command::new(env!("CARGO_BIN_EXE_harness"));
-    cmd.current_dir(repo_root)
-        .args(["swarm", "latex", "--run"])
-        .arg(dir)
-        .args(["--no-bearer-auth", "--logprobs=false", "--base-url", url])
-        .args(["--max-turns", "3", "--packages"])
-        .arg(env::var_os("HARNESS_PACKAGES").context("set HARNESS_PACKAGES")?)
-        .arg("--image")
-        .arg(env::var("HARNESS_IMAGE").unwrap_or_else(|_| "eureka-lean:dev".into()))
-        .env_remove("DEEPSEEK_API_KEY")
-        .env_remove("OPENAI_API_KEY");
-    Ok(cmd)
 }
 
 async fn run_with(repo: &Path, dir: &Path, url: &str, opts: &[&str]) -> Result<Output> {
