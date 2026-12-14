@@ -1,5 +1,5 @@
 //! Read persisted worker attempts for retries and accounting.
-use super::Record;
+use super::{Record, candidate_bytes, plan::Task};
 use crate::responses::Usage;
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
@@ -44,19 +44,54 @@ pub fn worker_dir(attempt: &Path, store: &str) -> Result<Option<PathBuf>> {
         .filter(|p| p.is_dir()))
 }
 
-pub fn failed_to_start(run: &Path, record: &Record) -> Result<bool> {
+fn lead_dir(run: &Path, record: &Record) -> Result<Option<PathBuf>> {
     let Some(attempt) = &record.attempt else {
-        return Ok(false);
+        return Ok(None);
     };
-    let Some(workers) = worker_dir(&run.join(attempt), "store")? else {
-        return Ok(false);
+    Ok(worker_dir(&run.join(attempt), "store")?.map(|workers| workers.join("attempt-000001")))
+}
+
+fn lead(run: &Path, record: &Record) -> Result<Option<(PathBuf, Attempt)>> {
+    let Some(dir) = lead_dir(run, record)? else {
+        return Ok(None);
     };
-    let path = workers.join("attempt-000001/result.json");
+    let path = dir.join("result.json");
     if !path.try_exists()? {
+        return Ok(None);
+    }
+    Ok(Some((dir, serde_json::from_slice(&fs::read(path)?)?)))
+}
+
+pub fn failed_to_start(run: &Path, record: &Record) -> Result<bool> {
+    Ok(lead(run, record)?.is_some_and(|(_, a)| a.termination == "startup_error" && a.turns == 0))
+}
+
+/// A rejected, unchanged stub can justify another decomposition. A draft,
+/// a negative attempt or an infrastructure failure still needs a normal retry.
+pub fn exhausted_stub(run: &Path, task: &Task, record: &Record) -> Result<bool> {
+    let Some(original) = task.contract_source() else {
+        return Ok(false);
+    };
+    let Some((dir, result)) = lead(run, record)? else {
+        return Ok(false);
+    };
+    if record.refuting
+        || result.status != "rejected"
+        || !matches!(
+            result.termination.as_str(),
+            "turn_limit" | "empty_turn_limit"
+        )
+    {
         return Ok(false);
     }
-    let result: Attempt = serde_json::from_slice(&fs::read(path)?)?;
-    Ok(result.termination == "startup_error" && result.turns == 0)
+    let candidate = dir.strip_prefix(run)?.join("candidate.lean");
+    if candidate_bytes(run, &candidate)? != original.as_bytes() {
+        return Ok(false);
+    }
+    match &record.seed {
+        Some(seed) => Ok(candidate_bytes(run, seed)? == original.as_bytes()),
+        None => Ok(true),
+    }
 }
 
 // Swarm workers have exactly one pool and one lead. A hard interruption may
@@ -65,10 +100,8 @@ pub fn retry_candidate(root: &Path, record: &Record) -> Result<Option<PathBuf>> 
     if record.refuting {
         return Ok(record.seed.clone());
     }
-    if let Some(previous) = &record.attempt
-        && let Some(workers) = worker_dir(&root.join(previous), "store")?
-    {
-        let file = workers.join("attempt-000001/candidate.lean");
+    if let Some(lead) = lead_dir(root, record)? {
+        let file = lead.join("candidate.lean");
         if file.try_exists()? {
             return Ok(Some(file.strip_prefix(root)?.to_owned()));
         }

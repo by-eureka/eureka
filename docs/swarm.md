@@ -52,7 +52,7 @@ Full mode exits unsuccessfully if any question is unfinished. Keep the whole run
 
 ### Ask for a proof plan
 
-Use this in place of the proof command above, before proof search first starts. The number limits how many new lemmas the planner may propose in one split. Reusing a checked lemma takes no new slot.
+Use this for the first proof attempt or on a [stalled proof](#when-a-worker-runs-out-of-turns). The number limits how many new lemmas the planner may propose in one split. Reusing a checked lemma takes no new slot.
 
 ~~~bash
 "$HARNESS" swarm latex "${batch[@]}" --decompose 4
@@ -80,7 +80,7 @@ The next translation attempt receives the old draft and a separate `counterexamp
 
 Lean can check a reduction even if one of its premises is false. In the weighted tree example a planner tried to prove that **every** vertex of weight at least its degree was irreducible. The question needs **one** irreducible vertex. On a single edge with weights 1 and 2 the second vertex splits as `(-e₁) + (e₁ + e₂)`. The summands are nonzero and orthogonal.
 
-If the prover records a concrete concern with `flag_finding` and fails, the next round spends that task's attempt on `disprove`. An isolated worker reads the finding and the prior draft. Lean derives the full negation from the type of the proposed theorem, including its implicit binders. The worker can report that the objection was mistaken. Only a proof of the negation accepted by the comparator can retire the split.
+If the prover records a concrete concern with `flag_finding` and fails, the next round spends that task's attempt on `disprove`. An isolated worker reads the finding and the prior draft. Lean derives the full negation from the type of the proposed theorem, including its implicit binders. The worker can report that the objection was mistaken. Only a proof of the negation accepted by the comparator can mark the lemma as refuted.
 
 * A `refuted` receipt records the negative proof. Its dependents stay blocked. Inspect `proof/tasks/<id>.json` and the referenced candidate under `proof/`.
 * If the last round refutes a lemma, the question stays `unproved` and `results.json` names the `refuted_lemma`. The evidence stays in that run.
@@ -114,6 +114,10 @@ A swarm proof or refutation lead can spend its final turn on an edit. The contro
 * `empty_turn_limit` means the model repeatedly reached a response limit without returning a message or tool call. A message or tool call resets the count. Swarm Lean workers stop after four consecutive such replies by default. Use `--max-empty-turns 0` to disable the limit. Standalone attempts default to zero. The readers and proof planner have their own turn budgets.
 
 Inspect the last saved file and the worker's `trace.jsonl` before retrying. A long stretch without a Lean query can be a reason to split the lemma.
+
+With `--decompose`, a later round can try a different split when every failed prover ran out of turns and returned the unchanged contract. This covers the direct question and lemmas added by the planner. The planner gets the stalled IDs in `previous_split.exhausted` and can reuse verified siblings. Exhaustion says nothing about whether a lemma is true.
+
+An edited seed or candidate, a pending finding, an unsuccessful `disprove` attempt or an unfinished worker keeps the current plan. So does a failed operator-supplied prerequisite. To give the same workers another round without asking for a new split, resume without `--decompose`. The command follows revisions already saved on disk.
 
 ### Inspect a library lookup
 

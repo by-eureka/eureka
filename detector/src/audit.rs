@@ -450,11 +450,8 @@ impl Package {
         let mut sources = BTreeMap::new();
         let mut targets = BTreeMap::new();
         for (id, t) in selected {
-            if let Some(c) = &t.contract {
-                sources.insert(
-                    id.clone(),
-                    format!("{}{}", import_header(&t.imports), c.text).into_bytes(),
-                );
+            if let Some(reference) = t.contract_source() {
+                sources.insert(id.clone(), reference.into_bytes());
                 targets.insert(id.clone(), t.targets());
             }
         }

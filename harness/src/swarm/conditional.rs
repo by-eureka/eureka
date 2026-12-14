@@ -7,7 +7,7 @@ use anyhow::{Context, Result, ensure};
 use clap::Parser;
 use harness::{
     campaign::{
-        Evidence, Module, closure, import_header,
+        Evidence, Module, closure,
         plan::{Plan, digest},
     },
     coordination::{Board, Peer},
@@ -104,8 +104,7 @@ impl Speculate {
                 continue;
             }
             let path = PathBuf::from(format!("contracts/{id}.lean"));
-            let text = &t.contract.as_ref().context("missing import contract")?.text;
-            let accepted = format!("{}{text}", import_header(&t.imports));
+            let accepted = t.contract_source().context("missing import contract")?;
             pin(&root.join(&path), accepted.as_bytes())?;
             modules.push(Module {
                 id: id.clone(),

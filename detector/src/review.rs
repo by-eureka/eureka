@@ -4,7 +4,7 @@ use clap::Parser;
 use harness::campaign::{
     Report, Status,
     attempts::{Attempt, directories, retry_candidate, worker_dir},
-    candidate_bytes, checkpoint, import_header, imported_modules,
+    candidate_bytes, checkpoint, imported_modules,
     plan::{Library, Plan, Task, digest},
     snapshot, statement_context,
 };
@@ -202,8 +202,7 @@ fn packet(
             import.reference.as_bytes(),
         )?;
     }
-    if let Some(c) = &task.contract {
-        let reference = format!("{}{}", import_header(&task.imports), c.text);
+    if let Some(reference) = task.contract_source() {
         put("Proofs/Challenge.lean", reference.as_bytes())?;
     }
     let names = task.targets();

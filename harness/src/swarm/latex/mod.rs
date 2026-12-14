@@ -57,7 +57,7 @@ pub struct Batch {
     /// Stop after comparing the proposed statement with the question.
     #[arg(long)]
     review_only: bool,
-    /// After review, let a planner propose up to N lemmas and a Lean proof using them.
+    /// Let a planner propose up to N new lemmas after review or a stalled proof round.
     #[arg(long, value_name = "N", default_value_t = 0)]
     decompose: u8,
     /// Attempts per question in each phase. A failed draft resumes from its saved Lean.
@@ -458,7 +458,7 @@ impl Batch {
                     refuted_lemma: refuted.map(str::to_owned),
                 });
             }
-            if refuted.is_some() {
+            if refuted.is_some() || self.decompose > 0 {
                 (strategy, run) = self
                     .proof_route(&claim, dir, target, decision, &stop)
                     .await?;

@@ -650,6 +650,96 @@ async fn a_checked_counterexample_retires_only_the_generated_split() -> Result<(
 
 #[tokio::test]
 #[ignore = "requires development Docker image, detector and HARNESS_PACKAGES"]
+async fn a_stalled_proof_can_split_on_restart_and_keep_its_solved_sibling() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let repo = dir.path();
+    setup(repo)?;
+    let work = repo.join("work");
+    let clipped = || {
+        Reply::Terminal(
+            "response.incomplete",
+            vec![],
+            json!({"incomplete_details":{"reason":"max_output_tokens"}}),
+        )
+    };
+    let mut replies = reviews("faithful");
+    replies.push(clipped());
+    let model = Model::new(replies, false).await;
+    let retry = ["--jobs", "1", "--max-empty-turns", "1"];
+    assert!(
+        !run_with(repo, &work, &model.client.config.base_url, &retry)
+            .await?
+            .status
+            .success()
+    );
+    assert_eq!(model.finish().await.len(), 4);
+    assert_eq!(result(&work)?["status"], "unproved");
+    let original = fs::read(work.join("proof/report.json"))?;
+
+    let base = "theorem addOne : (1 : Nat) + 1 = Nat.succ 1 := by sorry\n";
+    let step = "theorem successor : Nat.succ 1 = 2 := by sorry\n";
+    let opts = ["--jobs", "1", "--max-empty-turns", "1", "--decompose", "2"];
+    let model = Model::new(
+        vec![
+            sketch(
+                json!([
+                    {"id":"base","theorem":"addOne","lean":base},
+                    {"id":"step","theorem":"successor","lean":step,"imports":["base"]}
+                ]),
+                &TARGET.replace("sorry", "exact addOne.trans successor"),
+            ),
+            proof(&base.replace("sorry", "rfl")),
+            clipped(),
+        ],
+        false,
+    )
+    .await;
+    assert!(
+        !run_with(repo, &work, &model.client.config.base_url, &opts)
+            .await?
+            .status
+            .success()
+    );
+    let feedback = |call: &Value| -> Result<Value> {
+        let packet: Value =
+            serde_json::from_str(call["input"][0]["content"][0]["text"].as_str().unwrap())?;
+        Ok(packet["previous_split"].clone())
+    };
+    let calls = model.finish().await;
+    assert_eq!(calls.len(), 3);
+    assert_eq!(feedback(&calls[0])?["exhausted"], json!(["question"]));
+    let failed = result(&work)?;
+    assert_eq!(failed["status"], "unproved");
+    assert!(failed.get("refuted_lemma").is_none());
+
+    let model = Model::new(
+        vec![Reply::Items(vec![call(
+            "finish_report",
+            "use_base",
+            json!({"reuse":["base"],"lemmas":[],"solution":TARGET.replace("sorry","exact addOne")}),
+        )])],
+        false,
+    )
+    .await;
+    let url = model.client.config.base_url.clone();
+    assert!(run_with(repo, &work, &url, &opts).await?.status.success());
+    let calls = model.finish().await;
+    assert_eq!(calls.len(), 1);
+    let prior = feedback(&calls[0])?;
+    assert_eq!(prior["exhausted"], json!(["step"]));
+    assert!(prior["lemmas"][1].get("proof_of_negation").is_none());
+    let impact: Value =
+        serde_json::from_slice(&fs::read(work.join("revision-2/proof/impact.json"))?)?;
+    assert_eq!(impact["reused"], json!(["base"]));
+    assert_eq!(original, fs::read(work.join("proof/report.json"))?);
+    // The final graph is replayable without the model or any planning flags.
+    assert!(run(repo, &work, &url).await?.status.success());
+    assert_eq!(result(&work)?["status"], "verified");
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires development Docker image, detector and HARNESS_PACKAGES"]
 async fn a_new_reduction_can_keep_checked_lemmas_but_never_their_refuted_siblings() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let repo = dir.path();

@@ -248,12 +248,9 @@ pub fn imported_modules(task: &Task, plan: &Plan, report: &Report) -> Result<Vec
             record.status == Status::Verified,
             "import {id} lacks a verified candidate"
         );
-        let code = &parent
-            .contract
-            .as_ref()
-            .context("import lacks a contract")?
-            .text;
-        let reference = format!("{}{}", import_header(&parent.imports), code);
+        let reference = parent
+            .contract_source()
+            .context("import lacks a contract")?;
         modules.push(Module {
             id,
             reference,

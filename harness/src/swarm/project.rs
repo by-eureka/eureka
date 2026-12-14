@@ -66,15 +66,13 @@ pub(super) fn write(
     ] {
         fs::write(template.join(name), data)?;
     }
-    let header = import_header(&task.imports);
-    let challenge = match &task.contract {
-        Some(c) => &c.text,
-        None => match profile.library {
+    let code = task.contract_source().unwrap_or_else(|| {
+        let draft = match profile.library {
             Library::Core => "-- Draft the assigned declarations here.\n",
             Library::Mathlib => "import Mathlib\n\n-- Draft the assigned declarations here.\n",
-        },
-    };
-    let code = format!("{header}{challenge}");
+        };
+        import_header(&task.imports) + draft
+    });
     for file in ["Challenge", "Solution"] {
         fs::write(template.join(format!("Proofs/{file}.lean")), &code)?;
     }
@@ -93,6 +91,7 @@ pub(super) fn write(
         theorems.extend_from_slice(manifest.imported_theorems());
         // Export every declared import even if the worker dropped an
         // unused import. Lean 4.35's exporter panics on an absent target.
+        let header = import_header(&task.imports);
         fs::write(
             template.join("Proofs.lean"),
             format!("{header}import Proofs.Solution\n"),

@@ -151,6 +151,12 @@ impl Task {
         self
     }
 
+    /// Exact Lean file shared by workers, retry checks and offline verification.
+    pub fn contract_source(&self) -> Option<String> {
+        let contract = self.contract.as_ref()?;
+        Some(super::import_header(&self.imports) + &contract.text)
+    }
+
     pub fn claim_context(&self, repo: &Path, revision: &str) -> Result<String> {
         let mut text = String::new();
         for claim in &self.claims {
