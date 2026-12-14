@@ -114,6 +114,12 @@ fn a_strategy_proposal_must_pass_the_same_checks_as_a_workers_plan() -> Result<(
     let packet = json!({"outline":"Use the right identity", "proposal":{"lemmas":[lemma],"solution":solution}});
     let checked: Advice = serde_json::from_str(&form.accept(packet.clone())?)?;
     assert_eq!(checked.proposal.unwrap().lemmas.len(), 1);
+    let prose = format!("Try applying the induction hypothesis.\n{packet}");
+    let reply = form.accept(form.text_args(&prose).unwrap())?;
+    assert_eq!(
+        serde_json::from_str::<Value>(&reply)?,
+        json!({"outline":prose})
+    );
     for bad in [
         json!({"outline":"","correspondence":"  "}),
         json!({"outline":"","root":"overwrite"}),
