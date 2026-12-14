@@ -176,7 +176,7 @@ A swarm proof or refutation lead can spend its final turn on an edit. The contro
 
 Inspect the last saved file and the worker's `trace.jsonl` before retrying. A long stretch without a Lean query can be a reason to split the lemma.
 
-With `--decompose`, a prover working on the root or a planner's lemma can return an edited draft with `finish_report` and describe the step it cannot solve. This records `needs_plan`. The planner gets the note and draft under `previous_split.unverified_handoffs`. Other workers cannot import a draft. If the planner declines to intervene, the prover can continue from that file.
+With `--decompose`, a prover working on the root or a planner's lemma can use `request_replan` to ask for a different argument or split. This records `needs_plan`. The planner gets the reason and draft under `previous_split.unverified_handoffs`. Other workers cannot import a draft. If the planner declines to intervene, a prover can continue from that file. A worker that just needs more turns can keep editing. The last saved file survives the turn limit without a report.
 
 A later round can try a different split when each failed prover made such a handoff or ran out of turns with the unchanged contract. The planner gets the stalled IDs in `previous_split.exhausted` and can reuse verified siblings. Exhaustion says nothing about whether a lemma is true.
 

@@ -554,6 +554,14 @@ async fn swarm_turn_reminder_names_the_available_completion_tool_once() {
             "submit your completed proof",
         ),
         (
+            vec![
+                Arc::new(FinishReport(Workflow::Autoprove)),
+                Arc::new(Submit),
+            ],
+            "request_replan",
+            "Your last draft is saved automatically",
+        ),
+        (
             vec![Arc::new(Finish)],
             "finish",
             "finish with your checked result",

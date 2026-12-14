@@ -277,7 +277,10 @@ async fn run_loop(
         }
         let remaining = config.max_turns - outcome.turns;
         if config.remind_at_limit && !deadline_announced && remaining <= 3 {
-            let finish = if specs.iter().any(|tool| tool["name"] == "submit") {
+            let finish = if specs.iter().any(|tool| tool["name"] == "request_replan") {
+                "submit your completed proof if ready. Otherwise keep making useful edits. \
+                 Your last draft is saved automatically"
+            } else if specs.iter().any(|tool| tool["name"] == "submit") {
                 "submit your completed proof for independent verification"
             } else if accepts_report {
                 "finish_report with the checked claims and remaining gaps"

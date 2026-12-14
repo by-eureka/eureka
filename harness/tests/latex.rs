@@ -1097,7 +1097,7 @@ async fn a_stalled_proof_can_split_on_restart_and_keep_its_solved_sibling() -> R
                     "save",
                     json!({"path":"Proofs/Solution.lean","content":draft}),
                 ),
-                call("finish_report", "handoff", json!({"note":handoff})),
+                call("request_replan", "handoff", json!({"note":handoff})),
             ]),
         ],
         false,
@@ -1112,6 +1112,9 @@ async fn a_stalled_proof_can_split_on_restart_and_keep_its_solved_sibling() -> R
     let calls = model.finish().await;
     assert_eq!(calls.len(), 2);
     assert_eq!(feedback(&calls[0])?["exhausted"], json!(["step"]));
+    let tools = calls[1]["tools"].as_array().unwrap();
+    assert!(tools.iter().any(|t| t["name"] == "request_replan"));
+    assert!(!tools.iter().any(|t| t["name"] == "finish_report"));
     assert_eq!(
         feedback(&calls[0])?["unverified_challenges"]["step"],
         "No witness found."

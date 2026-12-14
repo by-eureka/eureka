@@ -713,11 +713,31 @@ impl Tool for Finish {
 
 /// A report ends the lead's workflow without submitting a proof.
 pub struct FinishReport(pub crate::workflow::Workflow);
+
+impl FinishReport {
+    fn purpose(&self) -> (&'static str, &'static str) {
+        match self.0 {
+            crate::workflow::Workflow::Autoprove => (
+                "request_replan",
+                "End this attempt and ask for a new mathematical argument or split. \
+                 Explain the obstacle. If you just need more turns, keep editing. \
+                 Your last draft is saved automatically.",
+            ),
+            _ => (
+                "finish_report",
+                "Return the requested written result. Include only the evidence and \
+                 outstanding questions relevant to this assignment.",
+            ),
+        }
+    }
+}
+
 impl Tool for FinishReport {
     fn spec(&self) -> ToolSpec {
+        let (name, description) = self.purpose();
         spec(
-            "finish_report",
-            "Return the requested written result. Include only the evidence and outstanding questions relevant to this assignment.",
+            name,
+            description,
             json!({"type":"object","properties":{"note":{"type":"string","minLength":1}},"required":["note"],"additionalProperties":false}),
             false,
         )
@@ -740,8 +760,8 @@ impl Tool for FinishReport {
                 }
             }
             *ctx.ending.lock().unwrap() = Some(Ending::Report(note.to_owned()));
-            ctx.trace
-                .event(&ctx.id, "finish_report", json!({"note":note}));
+            let (name, _) = self.purpose();
+            ctx.trace.event(&ctx.id, name, json!({"note":note}));
             Ok("reported".into())
         })
     }

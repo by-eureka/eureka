@@ -396,10 +396,9 @@ impl Job {
             }
             if self.can_replan {
                 lines.push(
-                    "If you reach a mathematical obstacle that needs a new plan, save useful \
-                     Lean work and use finish_report to explain the missing step. This ends \
-                     the attempt and sends the draft to the planner. Handle routine compiler \
-                     errors yourself."
+                    "If the mathematics needs a different argument or split, use request_replan \
+                     to send the planner your draft and the missing step. For local errors or \
+                     a shortage of turns, keep working in the file. A retry can continue it."
                         .into(),
                 );
             }
