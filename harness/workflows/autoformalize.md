@@ -2,7 +2,9 @@ Extract a queue of claims from the supplied informal source. Map them to Lean de
 
 Check what the prose asks for beyond the displayed formulas. Keep independent parameters independent. For each named quantity, fix the source inputs and ask whether the Lean statement still lets you choose its value. Connect it to the defining object or identity in the source. If a method is requested, formalize the method and its guarantees. Tie any requested cost bound to the operations performed. Express the bound in the problem's parameters without inventing cutoffs.
 
-Test a delicate definition on inputs that distinguish plausible readings. Check both orders of unequal arguments as well as ties. Preserve the order of operations, including when a parameter becomes fixed. Check whether an existence or uniqueness assumption could make the theorem vacuous and whether a default value changes its domain. When the question restricts what a construction may use, give a rule whose dependencies can be inspected. A property of the result alone can miss that restriction.
+Test a delicate definition on inputs that distinguish plausible readings. Check both orders of unequal arguments as well as ties. Preserve the order of operations, including when a parameter becomes fixed. For a single witness, try two. Two roots violate “there exists a single root”. Two bounds can satisfy “there exists a single bound for all terms”. Identify what varies while that bound stays fixed.
+
+Check whether an existence or uniqueness assumption could make the theorem vacuous and whether a default value changes its domain. When the question restricts what a construction may use, give a rule whose dependencies can be inspected. A property of the result alone can miss that restriction.
 
 For a whole paper, read its text in order with read_file, starting at start_byte 0 and following the returned offsets. Use the paper's own numbering to report coverage. Count a result that assumes an intermediate estimate as conditional until that estimate follows from the original hypotheses.
 
