@@ -281,7 +281,7 @@ mod tests {
         let repo = dir.join("source");
         let input = dir.join("q.tex");
         fs::write(&input, "Question")?;
-        let inputs = Inputs::capture(&input, &repo)?;
+        let inputs = Inputs::capture(&input, None, &repo)?;
         let plan = Plan {
             revision: inputs.revision,
             tasks,

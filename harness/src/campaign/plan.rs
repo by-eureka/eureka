@@ -93,7 +93,7 @@ pub struct Task {
     /// Advisory references, including cyclic relationships, never block proof work.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub related: Vec<String>,
-    /// Pinned experimental evidence, if the source warrants an empirical check.
+    /// Pinned background material, such as a definition or measurement.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub observations: Vec<Source>,
     pub sources: Vec<Source>,
@@ -165,6 +165,14 @@ impl Task {
             for s in &claim.sources {
                 text.push_str(&s.excerpt(repo, revision)?.0);
             }
+        }
+        Ok(text)
+    }
+
+    pub fn observation_context(&self, repo: &Path, revision: &str) -> Result<String> {
+        let mut text = String::new();
+        for source in &self.observations {
+            text.push_str(&source.excerpt(repo, revision)?.0);
         }
         Ok(text)
     }

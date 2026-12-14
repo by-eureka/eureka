@@ -86,6 +86,7 @@ pub(super) struct Problem {
     pub revision: String,
     pub library: plan::Library,
     pub name: String,
+    pub references: Vec<plan::Source>,
     pub id: String,
 }
 
@@ -200,6 +201,12 @@ impl Feedback {
 }
 
 impl Problem {
+    fn task(&self, goal: String) -> Task {
+        let mut task = Task::draft(self.id.clone(), self.name.clone(), goal);
+        task.observations.clone_from(&self.references);
+        task
+    }
+
     pub async fn translate(
         &self,
         repo: &Path,
@@ -209,11 +216,7 @@ impl Problem {
         spare: &Semaphore,
         stop: CancellationToken,
     ) -> Result<Option<(Target, String)>> {
-        let task = Task::draft(
-            self.id.clone(),
-            self.name.clone(),
-            translation_goal(self.library),
-        );
+        let task = self.task(translation_goal(self.library));
         let mut plan = Plan {
             revision: self.revision.clone(),
             profile: plan::Profile {
@@ -253,7 +256,7 @@ impl Problem {
         let lean = String::from_utf8(evidence.read(&draft)?)?;
         let notes = findings::previous(&draft, record, &plan.tasks[0], &self.revision)?;
 
-        let task = Task::draft(self.id.clone(), self.name.clone(), PROVE.into());
+        let task = self.task(PROVE.into());
         plan.tasks = vec![task.with_contract(lean.clone())];
         let mut target = Target::lock(repo, &dir.join("locked"), plan, self.id.clone())?;
         target.notes = notes;
@@ -272,7 +275,7 @@ mod tests {
         let repo = dir.path().join("source");
         let file = dir.path().join("problem.tex");
         fs::write(&file, "Prove the following.\nOne equals one.\n")?;
-        let inputs = Inputs::capture(&file, &repo)?;
+        let inputs = Inputs::capture(&file, None, &repo)?;
         let draft = |id: &str| Task::draft(id.into(), "problem.tex".into(), "prove".into());
         let mut helper = draft("lemma").with_contract("theorem one : 1 = 1 := by sorry".into());
         helper.contract.as_mut().unwrap().theorems = vec!["one".into()];

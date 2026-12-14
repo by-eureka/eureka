@@ -184,11 +184,10 @@ fn packet(
             task.claim_context(repo, &plan.revision)?.as_bytes(),
         )?;
     }
-    let mut observations = String::new();
-    for obs in &task.observations {
-        observations.push_str(&obs.excerpt(repo, &plan.revision)?.0);
-    }
-    put("observations.txt", observations.as_bytes())?;
+    put(
+        "observations.txt",
+        task.observation_context(repo, &plan.revision)?.as_bytes(),
+    )?;
     put("statements.txt", statement_context(task, plan).as_bytes())?;
     put("assignment.json", &serde_json::to_vec_pretty(task)?)?;
     put("Proofs/Solution.lean", candidate)?;

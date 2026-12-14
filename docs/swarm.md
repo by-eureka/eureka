@@ -4,7 +4,11 @@ Use the [PETSc example](../README.md#run-a-repository-swarm) to run a group of L
 
 ## Start from LaTeX
 
-Prepare the [dev runtime](../harness/deploy/README.md#setup) and export `DEEPSEEK_API_KEY`. Use one self-contained UTF-8 question per `.tex` file. The controller reads text directly. Include any necessary definitions in the file. It takes only the immediate `.tex` files in a directory, rejects symlinks and pins the bytes in a private Git snapshot. Keep solutions outside the input directory.
+Prepare the [dev runtime](../harness/deploy/README.md#setup) and export `DEEPSEEK_API_KEY`. Use one UTF-8 question per `.tex` file. The controller reads text directly. It takes only the immediate `.tex` files in a directory, rejects symlinks and pins the bytes in a private Git snapshot. Keep solutions outside the input directory.
+
+When the question refers to a named object without defining it, you can pass `--references runs/notes`. For `orbit.tex` put the definition and a citation in `runs/notes/orbit.md`. The note is optional for each question. At least one filename must match. Only matching regular UTF-8 notes enter the snapshot under `references/`. Keep answers and private data out of these files.
+
+The translator and root prover can read the note in `observations.txt`. The planner, comparison reviewer and article writer also get it. Both independent readers work without it. Check the definitions yourself. A reference supplies context and gives no proof of correspondence. Repeat the same `--references` option on resume. A change to a matched note needs a fresh run and review. Plans using `--repo` can cite files in the pinned revision through the task's `observations` field.
 
 New translations use Mathlib by default. For a question that needs only Lean Core and Std, pass `--library core` with `--input`. You can then point `--packages` at an empty directory. A supplied plan chooses its own library.
 

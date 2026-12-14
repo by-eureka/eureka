@@ -113,6 +113,10 @@ async fn a_replacement_translation_inherits_the_draft_and_objections_privately()
     let dir = tempfile::tempdir()?;
     let source = dir.path().join("p.tex");
     fs::write(&source, SOURCE)?;
+    let references = dir.path().join("notes");
+    fs::create_dir(&references)?;
+    let definition = "Definition from the reference manual";
+    fs::write(references.join("p.md"), definition)?;
     let work = dir.path().join("work");
     let wrong = "-- Private translator memo\n\
         def step : Nat → Nat := fun i => i + 1\n\
@@ -178,6 +182,8 @@ async fn a_replacement_translation_inherits_the_draft_and_objections_privately()
         let mut cmd = batch(&work, url)?;
         cmd.args(["--library", "core", "--input"])
             .arg(&source)
+            .arg("--references")
+            .arg(&references)
             .args(["--review-only", "--jobs", "1", "--attempts", "3"]);
         Ok(cmd)
     };
@@ -191,6 +197,9 @@ async fn a_replacement_translation_inherits_the_draft_and_objections_privately()
     assert_eq!(requests.len(), 9);
     for (i, request) in requests.iter().enumerate() {
         let text = request["input"].to_string();
+        // The comparison gets background inline. Drafts get a file and both
+        // independent readers must make do with their original input.
+        assert_eq!(text.contains(definition), matches!(i, 3 | 8));
         assert_eq!(
             text.contains("The next successor is two."),
             matches!(i, 4 | 5)
@@ -211,6 +220,10 @@ async fn a_replacement_translation_inherits_the_draft_and_objections_privately()
     assert!(!duplicate.join("proof").exists());
     let retry = work.join("p001/translation-3");
     let receipt: Value = serde_json::from_slice(&fs::read(retry.join("draft/tasks/p001.json"))?)?;
+    let draft = retry
+        .join("draft")
+        .join(receipt["attempt"].as_str().unwrap());
+    assert!(fs::read_to_string(draft.join("template/observations.txt"))?.contains(definition));
     let seed = retry.join("draft").join(receipt["seed"].as_str().unwrap());
     assert_eq!(fs::read_to_string(&seed)?, repeated);
     let compact = fs::read_to_string(retry.join("review/packet/compact.json"))?;
@@ -235,6 +248,8 @@ async fn a_replacement_translation_inherits_the_draft_and_objections_privately()
     let out = batch(&work, &model.client.config.base_url)?
         .args(["--library", "core", "--input"])
         .arg(&source)
+        .arg("--references")
+        .arg(&references)
         .args(["--jobs", "1", "--decompose", "2"])
         .output()
         .await?;
@@ -245,6 +260,7 @@ async fn a_replacement_translation_inherits_the_draft_and_objections_privately()
     );
     let calls = model.finish().await;
     assert_eq!(calls.len(), 2);
+    assert!(calls[0]["input"].to_string().contains(definition));
     assert!(
         calls[0]["input"]
             .to_string()
@@ -255,12 +271,18 @@ async fn a_replacement_translation_inherits_the_draft_and_objections_privately()
     let record: Value = serde_json::from_slice(&fs::read(proof_dir.join("tasks/p001.json"))?)?;
     assert_eq!(record["status"], "verified");
     let attempt = proof_dir.join(record["attempt"].as_str().unwrap());
+    assert!(fs::read_to_string(attempt.join("template/observations.txt"))?.contains(definition));
     let note = fs::read_to_string(attempt.join("template/concern.json"))?;
     assert!(note.contains("The previous draft used three."));
     assert!(!note.contains("The next successor is two."));
     assert!(findings(&work)?.contains("The previous draft used three."));
     let offline = "http://127.0.0.1:1";
     assert!(run(offline)?.status().await?.success());
+    fs::write(references.join("p.md"), "A different definition")?;
+    let changed = run(offline)?.output().await?;
+    assert!(!changed.status.success());
+    assert!(String::from_utf8(changed.stderr)?.contains("inputs changed"));
+    fs::write(references.join("p.md"), definition)?;
     fs::write(&seed, "modified after review")?;
     assert!(!run(offline)?.status().await?.success());
     assert_eq!(fs::read_to_string(seed)?, "modified after review");

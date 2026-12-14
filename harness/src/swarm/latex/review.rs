@@ -42,6 +42,8 @@ const READ_SOURCE: &str = "Restate the whole question, including requests made i
 
 const COMPARE: &str = "Compare the numbered question with the extracted Lean types and definitions. \
     The two independent readings are fallible aids. Resolve their disagreements from the originals. \
+    Use any background to check named definitions. It can be wrong. Cite the question's \
+    lines and distinguish its requirements from claims in the background. \
     The compact rendering hides implicit arguments. Consult the full expressions for their meaning. \
     Check that the target covers each request in the source. Attribute only what the cited \
     lines actually say to the source. If Lean supplies an answer, explain how proving it \
@@ -99,12 +101,34 @@ impl Report for Readback {
     }
 }
 
+/// Limit what crosses a reader boundary. The receipt covers the entire
+/// detector context, including fields that never go to a reader.
+#[derive(Deserialize)]
+struct Source {
+    revision: String,
+    passages: [String; 1],
+    measurements: Vec<String>,
+}
+
+impl Source {
+    fn load(path: &Path) -> Result<(Self, String)> {
+        let source: Value = read(path)?;
+        let digest = source_fingerprint(&source)?;
+        Ok((serde_json::from_value(source)?, digest))
+    }
+
+    fn include_background(&self, packet: &mut Value) {
+        if !self.measurements.is_empty() {
+            packet["background"] = json!(self.measurements);
+        }
+    }
+}
+
 struct Question {
-    text: String,
+    source: Source,
     blind: Value,
     compact: Value,
     source_sha256: String,
-    revision: String,
     recorder: RecordAlignment,
 }
 
@@ -124,22 +148,15 @@ impl Question {
         let [target] = targets.as_slice() else {
             bail!("review one complete target at a time")
         };
-        let source: Value = read(&dir.join("source.json"))?;
-        let Some([passage]) = source["passages"].as_array().map(Vec::as_slice) else {
-            bail!("expected one complete question")
-        };
-        let text = passage.as_str().context("expected a textual question")?;
+        let (source, source_sha256) = Source::load(&dir.join("source.json"))?;
+        let lines = source.passages[0].lines().count();
         Ok(Self {
-            text: text.into(),
+            source,
             blind,
             compact,
-            source_sha256: source_fingerprint(&source)?,
-            revision: source["revision"]
-                .as_str()
-                .context("missing revision")?
-                .into(),
+            source_sha256,
             recorder: RecordAlignment {
-                lines: text.lines().count(),
+                lines,
                 target: target.clone(),
                 declarations: declarations.into_iter().map(|d| d.name).collect(),
             },
@@ -170,15 +187,12 @@ impl Audit {
     pub(super) fn packet(&self, id: &str, source: &Path, project: &Path) -> Result<Value> {
         use harness::campaign::{candidate_bytes, plan::digest};
 
-        let source: Value = read(source)?;
-        let Some([question]) = source["passages"].as_array().map(Vec::as_slice) else {
-            bail!("expected the reviewed question")
-        };
+        let (source, digest_source) = Source::load(source)?;
         let Some([theorem]) = self.targets.get(id).map(Vec::as_slice) else {
             bail!("expected one audited theorem")
         };
         ensure!(
-            self.claim_source_sha256.get(theorem) == Some(&source_fingerprint(&source)?),
+            self.claim_source_sha256.get(theorem) == Some(&digest_source),
             "source changed after replay"
         );
         let mut proof = BTreeMap::new();
@@ -191,7 +205,11 @@ impl Audit {
             );
             proof.insert(name, String::from_utf8(bytes)?);
         }
-        Ok(json!({"question":question, "root":id, "theorem":theorem, "proof":proof}))
+        let mut packet = json!({
+            "question":source.passages[0], "root":id, "theorem":theorem, "proof":proof
+        });
+        source.include_background(&mut packet);
+        Ok(packet)
     }
 }
 
@@ -379,7 +397,7 @@ impl Claim<'_> {
                     "source-reader",
                     READ_SOURCE,
                     json!({
-                        "numbered_question": q.text,
+                        "numbered_question": q.source.passages[0],
                         "task": "What does the source ask? Preserve the meaning and scope of each part."
                     })
                     .to_string(),
@@ -423,13 +441,14 @@ impl Claim<'_> {
         };
         let comparison = root.join("comparison.json");
         if !comparison.try_exists()? {
-            let data = json!({
-                "source": q.text,
+            let mut data = json!({
+                "source": q.source.passages[0],
                 "compact": q.compact["declarations"],
                 "lean": q.blind,
                 "source_reading": reading.statement,
                 "lean_reading": card.readback,
             });
+            q.source.include_background(&mut data);
             let note = self
                 .report(
                     root,
@@ -457,7 +476,7 @@ impl Claim<'_> {
             task: self.id.into(),
             declaration: None,
             source_sha256: q.source_sha256.clone(),
-            source_revision: q.revision.clone(),
+            source_revision: q.source.revision.clone(),
             card,
             source_reading: Some(reading),
             reviewer,
@@ -553,7 +572,10 @@ mod tests {
         let dir = tempfile::tempdir()?;
         let project = dir.path();
         fs::create_dir_all(project.join("Proofs/Accepted"))?;
-        let source = json!({"revision":"commit", "passages":["All lines"], "goal":"private hint"});
+        let source = json!({
+            "revision":"commit", "passages":["All lines"], "goal":"private hint",
+            "measurements":["Definition with citation"]
+        });
         let path = project.join("source.json");
         checkpoint(&path, &source)?;
         let mut audit: Audit = serde_json::from_value(json!({
@@ -571,11 +593,16 @@ mod tests {
             packet()?,
             json!({
                 "question":"All lines", "root":"root","theorem":"main",
+                "background":["Definition with citation"],
                 "proof":{"helper":"proof of fact","root":"proof of main"}
             })
         );
         let mut changed = source.clone();
         changed["passages"] = json!(["Abridged"]);
+        checkpoint(&path, &changed)?;
+        assert!(packet().is_err());
+        let mut changed = source.clone();
+        changed["measurements"] = json!(["Replacement definition"]);
         checkpoint(&path, &changed)?;
         assert!(packet().is_err());
         checkpoint(&path, &source)?;

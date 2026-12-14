@@ -38,6 +38,9 @@ pub struct Batch {
     /// A .tex file or directory of independent questions.
     #[arg(long, required_unless_present = "repo", conflicts_with = "repo")]
     input: Option<PathBuf>,
+    /// Optional notes for named definitions. Pair each problem.tex with DIR/problem.md.
+    #[arg(long, requires = "input", conflicts_with = "repo", value_name = "DIR")]
+    references: Option<PathBuf>,
     /// Library for new translations. A supplied plan already specifies its library.
     #[arg(long, value_enum, default_value = "mathlib", conflicts_with = "plan")]
     library: Library,
@@ -186,7 +189,7 @@ impl Batch {
         let inputs = self
             .input
             .as_ref()
-            .map(|path| Inputs::capture(path, &snapshot))
+            .map(|path| Inputs::capture(path, self.references.as_deref(), &snapshot))
             .transpose()?;
         let repo = self.repo.as_deref().unwrap_or(&snapshot);
         let edition = if let Some(dest) = &self.writeups {
@@ -196,8 +199,8 @@ impl Batch {
                 inputs
                     .as_ref()
                     .context("missing LaTeX input")?
-                    .names
-                    .iter()
+                    .questions
+                    .keys()
                     .map(|name| (name.clone(), name.clone()))
                     .collect()
             };
@@ -208,7 +211,7 @@ impl Batch {
         // Reserve one slot per active question. Readers and proof tasks
         // borrow from the same pool without blocking the other questions.
         let questions = match (&self.plan, &inputs) {
-            (None, Some(inputs)) => inputs.names.len(),
+            (None, Some(inputs)) => inputs.questions.len(),
             _ => 1,
         };
         let spare = Semaphore::new(self.workers.jobs.saturating_sub(questions));
@@ -240,10 +243,11 @@ impl Batch {
         } else {
             let inputs = inputs.context("missing LaTeX input")?;
             let cases = inputs
-                .names
+                .questions
                 .into_iter()
                 .enumerate()
-                .map(|(i, name)| Problem {
+                .map(|(i, (name, references))| Problem {
+                    references,
                     revision: inputs.revision.clone(),
                     library: self.library,
                     name,
@@ -534,6 +538,7 @@ mod tests {
         };
         for valid in [
             "--input p.tex",
+            "--input p.tex --references notes",
             "--input p.tex --writeups edition",
             "--input p.tex --library core",
             "--plan plan.json --task root --input p.tex",
@@ -547,6 +552,7 @@ mod tests {
         for invalid in [
             "",
             "--repo src",
+            "--repo src --plan plan.json --task root --references notes",
             "--plan plan.json --task root",
             "--plan plan.json --input p.tex",
             "--plan plan.json --task root --input p.tex --library core",

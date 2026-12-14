@@ -151,6 +151,9 @@ impl Planner<'_> {
             "question":root.sources[0].excerpt(repo, &plan.revision)?.0,
             "assignment":root.goal, "root":self.root, "files":files,
         });
+        if !root.observations.is_empty() {
+            packet["background"] = root.observation_context(repo, &plan.revision)?.into();
+        }
         if let Some(prior) = self.prior {
             packet["previous_split"] = prior.feedback()?;
         }
