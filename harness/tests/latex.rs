@@ -593,6 +593,60 @@ async fn a_proof_error_can_be_repaired_in_beam_before_starting_the_lemmas() -> R
 
 #[tokio::test]
 #[ignore = "requires development Docker image, detector and HARNESS_PACKAGES"]
+async fn a_bare_reference_invites_one_more_split_but_can_stand() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let repo = dir.path();
+    setup(repo)?;
+    let work = repo.join("work");
+    let lemma = "theorem addOne : (1 : Nat) + 1 = Nat.succ 1 := by sorry\n";
+    let lemmas = json!([{"id":"step","theorem":"addOne","lean":lemma}]);
+    let alias = TARGET.replace("sorry", "exact addOne");
+    let mut replies = reviews("faithful");
+    replies.push(sketch(lemmas.clone(), &alias));
+    replies.push(sketch(lemmas, &alias));
+    replies.push(proof(&lemma.replace("sorry", "rfl")));
+    let model = Model::new(replies, false).await;
+    let url = model.client.config.base_url.clone();
+    let out = batch(&work, &url)?
+        .arg("--repo")
+        .arg(repo)
+        .arg("--plan")
+        .arg(repo.join("plan.json"))
+        .args([
+            "--task",
+            "question",
+            "--jobs",
+            "1",
+            "--decompose",
+            "2",
+            "--attempts",
+            "3",
+        ])
+        .output()
+        .await?;
+    ensure!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let calls = model.finish().await;
+    assert_eq!(calls.len(), 6);
+    assert!(
+        calls[4]["input"]
+            .to_string()
+            .contains("entire term is the open lemma addOne")
+    );
+    let conditional: Value = serde_json::from_slice(&fs::read(
+        work.join("decomposition/conditional/conditional.json"),
+    )?)?;
+    assert_eq!(conditional["open_alias"], "addOne");
+    assert_eq!(result(&work)?["status"], "verified");
+    assert!(run(repo, &work, &url).await?.status.success());
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires development Docker image, detector and HARNESS_PACKAGES"]
 async fn only_a_checked_reduction_can_send_work_to_peers() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let repo = dir.path();
@@ -636,6 +690,7 @@ async fn only_a_checked_reduction_can_send_work_to_peers() -> Result<()> {
         |file: &str| -> Result<Value> { Ok(serde_json::from_slice(&fs::read(work.join(file))?)?) };
     let conditional = read("decomposition/conditional/conditional.json")?;
     assert_eq!(conditional["status"], "conditional");
+    assert!(conditional.get("open_alias").is_none());
     assert_eq!(conditional["assumed_tasks"], json!(["left", "right"]));
     assert_eq!(conditional["replay_imports"], json!(["right"]));
     let report = read("proof/report.json")?;

@@ -398,6 +398,7 @@ impl Batch {
                 .prefix("planner-")
                 .tempdir_in(dir)?
                 .keep();
+            let first_plan = prior.is_none() && !matches!(next, amend::Next::Repair(_));
             let mut sketch = if let amend::Next::Check(proposal) = next {
                 proposal
             } else {
@@ -444,11 +445,21 @@ impl Batch {
                     attempt: &attempt,
                     output: stage.path().join("conditional"),
                 };
-                if let Some(diagnostics) = reduction
+                let feedback = match reduction
                     .check(&mut sketch, &solution, &mut remaining, stop)
                     .await?
                 {
-                    next = amend::Next::rejected(dir, &context, sketch, diagnostics)?;
+                    None if first_plan
+                        && remaining > 0
+                        && planner.limit > 1
+                        && !runtime.at_limit() =>
+                    {
+                        reduction.review_split(&sketch)?
+                    }
+                    result => result,
+                };
+                if let Some(diagnostics) = feedback {
+                    next = amend::Next::revise(dir, &context, sketch, diagnostics)?;
                     continue;
                 }
             }

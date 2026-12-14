@@ -155,13 +155,24 @@ pub(super) fn draft(
 }
 
 #[derive(Deserialize)]
-struct Receipt {
+pub(super) struct Receipt {
     task: String,
     status: String,
     plan_sha256: String,
     candidate_sha256: String,
     #[serde(default)]
     replay_imports: Vec<String>,
+    pub(super) open_alias: Option<String>,
+}
+
+impl Receipt {
+    pub(super) fn read(dir: &Path) -> Result<Self> {
+        Ok(serde_json::from_slice(&read_beneath(
+            dir,
+            &RelPath::new("conditional.json")?,
+            128 << 20,
+        )?)?)
+    }
 }
 
 pub(super) fn load_seeds(
@@ -189,11 +200,7 @@ pub(super) fn load_seeds(
         );
     }
     for dir in dirs {
-        let receipt: Receipt = serde_json::from_slice(&read_beneath(
-            dir,
-            &RelPath::new("conditional.json")?,
-            128 << 20,
-        )?)?;
+        let receipt = Receipt::read(dir)?;
         let id = receipt.task;
         ensure!(
             receipt.status == "conditional" && receipt.plan_sha256 == hash,

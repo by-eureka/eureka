@@ -58,8 +58,12 @@ private def eurekaInventory (env : Environment) (modules : List Name) : CommandE
       let mut semantic := info.type.getUsedConstants
       if let .inductInfo d := info then semantic := semantic ++ d.ctors.toArray
       let bodyUses := (val.map Expr.getUsedConstants).getD #[]
+      -- A proof that is a bare constant can forward a whole goal to another
+      -- worker. An application of a lemma can be a genuine reduction.
+      let directRef := val.bind fun e => e.consumeMData.constName?
       let axioms ← autoformAuditAxiomsOf env copies cache name
       let record := Json.mkObj [
+        ("alias", toJson (directRef.map (·.toString (escape := false)))),
         ("axioms", toJson (observedNames axioms)),
         ("module", toJson owner), ("name", toJson (name.toString (escape := false))),
         ("kind", toJson (observedKind info)),

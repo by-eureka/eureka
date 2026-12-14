@@ -113,10 +113,12 @@ The planner can leave the question intact, try a direct proof or propose a list 
 
 For a split, the detector first elaborates the locked statement with the new imports. It checks the existing review against the result because an imported definition or instance can change what a statement means. It then checks the proposed proof, allowing only the named prerequisites to remain open. If the premises fail or change the reviewed statement, the planner gets the diagnostics. If only the proof fails, the next planning attempt goes to a single worker in a private Beam workspace. It starts from the failed proof with the same open premises. The detector checks the entire reduction again before any premise can start. Proposals and repairs share the `--attempts` limit. After spending that budget the swarm tries the original question directly. A detector failure stops that question.
 
+Sometimes a plan gives one worker the whole question under a new name. If Lean sees a bare reference to a single open lemma in the initial proof, the planner gets one chance to reconsider when the attempt and lemma limits allow it. It can keep that plan. The receipt names the lemma in `open_alias`.
+
 Look in the translation directory, or the run directory for a supplied plan.
 
 * `planner-*/` holds the proposals, model usage and any Lean errors. Compare `candidate.lean` with `repaired.lean` when the worker made an edit. `attempt/` contains the repair session.
-* `repair.json` records the last rejected split and Lean diagnostics. The planner can correct a few imports or lines with `amend`, or replace the plan. If the same obligations return after a handoff or interruption, it gets that rejection alongside the latest draft. A new proof, refutation or change in the lemma limit calls for a fresh plan. Every correction still needs the full check.
+* `repair.json` records the split under revision and the feedback on it. The planner can correct a few imports or lines with `amend`, or replace the plan. If the same obligations return after a handoff or interruption, it gets that feedback alongside the latest draft. A new proof, refutation or change in the lemma limit calls for a fresh plan. Every correction still needs the full check.
 * `decomposition/plan.json` and `decomposition/conditional/conditional.json` appear for a checked split. The conditional receipt lists the open premises. `replay_imports` identifies complete proofs to replay once their own dependencies close. The conditional check alone certifies no answer.
 * `proof/tasks/` tracks the actual proofs. Each lemma has a private workspace. The parent proof goes back through the comparator with the verified imports. A separate release audit checks the entire result.
 

@@ -168,6 +168,12 @@ impl Speculate {
                 .iter()
                 .filter(|id| package.targets[*id].iter().all(supplied))
                 .collect();
+            if let Some(name) = &declarations[targets[0].as_str()].alias
+                && open.iter().any(|id| package.targets[id].contains(name))
+                && !supplied(name)
+            {
+                evidence["open_alias"] = json!(name);
+            }
             evidence["replay_imports"] = json!(replay);
         }
         evidence["assumed_tasks"] = json!(open);

@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{fs, path::Path};
 
-pub(super) const INSTRUCTIONS: &str = "Repair the rejected Lean plan in repair.previous. \
+pub(super) const INSTRUCTIONS: &str = "Revise the Lean plan in repair.previous. \
     Read repair.diagnostics. Check missing imports first and fix independent errors in the same pass. \
     For local errors, call finish_report with just amend. Keep the rest of the plan intact. \
     Give each changed file's ID, its edits and any changed imports. Leave open proofs to the workers. \
@@ -72,7 +72,7 @@ impl Next {
         })
     }
 
-    pub(super) fn rejected(
+    pub(super) fn revise(
         dir: &Path,
         context: &str,
         previous: Sketch,
@@ -225,10 +225,10 @@ mod tests {
         let resume = |key: &str| Next::resume(path, key, Some(first.clone()));
         assert!(matches!(Next::resume(path, &context, None)?, Next::Plan));
         assert!(matches!(resume(&context)?, Next::Check(_)));
-        Next::rejected(path, &context, first.clone(), "unknown bsae".into())?;
+        Next::revise(path, &context, first.clone(), "unknown bsae".into())?;
         let mut second = first.clone();
         second.solution = second.solution.replace("bsae", "base");
-        Next::rejected(path, &context, second.clone(), "type mismatch".into())?;
+        Next::revise(path, &context, second.clone(), "type mismatch".into())?;
         let Next::Repair(last) = resume(&context)? else {
             panic!("the original proposal should only be checked once")
         };

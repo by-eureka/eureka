@@ -78,6 +78,9 @@ pub(super) struct Declaration {
     #[serde(rename = "type")]
     pub(super) signature: String,
     pub(super) body: Option<String>,
+    /// Planning observation only. The body digest already covers this expression.
+    #[serde(default, skip_serializing)]
+    alias: Option<String>,
     pub(super) type_uses: Vec<String>,
     pub(super) body_uses: Vec<String>,
 }

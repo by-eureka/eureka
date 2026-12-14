@@ -31,6 +31,23 @@ pub(super) struct Reduction<'a> {
 }
 
 impl Reduction<'_> {
+    /// A proof consisting of one unfinished lemma can pass every logical
+    /// check while handing the original problem to a single worker.
+    pub(super) fn review_split(&self, sketch: &Sketch) -> Result<Option<String>> {
+        if sketch.lemmas.len() != 1 {
+            return Ok(None);
+        }
+        let receipt = conditional::Receipt::read(&self.output)?;
+        Ok(receipt.open_alias.map(|name| {
+            format!(
+                "Lean accepted the proof, but its entire term is the open lemma {name}. \
+                 Can different workers tackle the independent mathematical steps? \
+                 Give a new split if useful. You may keep the original plan or return \
+                 an empty lemma list for direct proof search."
+            )
+        }))
+    }
+
     /// One repair consumes one of the ordinary planning attempts. A repair
     /// cannot change the premises and must pass the same detector again.
     pub async fn check(
