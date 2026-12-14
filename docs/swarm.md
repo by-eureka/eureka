@@ -98,6 +98,8 @@ Look in the translation directory, or the run directory for a supplied plan.
 
 A restart reuses the selected plan. To replace it by hand, supply the revised plan in a fresh run. The same `--jobs` budget covers readers and proof leads across all questions. Planning costs an additional model session and checking the reduction takes two builds.
 
+You can also supply a partial argument. Put the lemmas you want to keep in a new plan and leave the root open. Run `--review-only`, then [carry matching proofs](#check-a-statement-against-its-source) with `swarm revise` or [check saved files](#check-a-saved-file-in-a-paused-run) with `--verify-only`. Once all the imports are verified, resume with `--decompose N` before the first root attempt. The planner can add intermediate steps to finish the argument. Look in `revision-1/` for its choice and the list of proofs that carried over.
+
 ### When a proposed answer is false
 
 For a direct proof from raw LaTeX, a failed prover can flag a counterexample to the translator's conjecture. The next proof attempt uses `disprove`. If the comparator accepts the full negation, `refuted.json` pins the proof run and digest. A translator's own concern alone cannot trigger this switch.
@@ -210,7 +212,9 @@ A task without a contract runs `autoformalize`. The `reported` status means the 
 
 For a proof that builds on another proof, list the parent's ID in both `depends_on` and `imports`. Write the child contract using the parent's declarations directly. The coordinator supplies import headers. The worker builds the accepted proofs in its private workspace while the verifier exports the original contracts in a separate directory. Both finish before the first model request. The comparator checks the submitted source in a fresh build against that export.
 
-The comparator checks the named theorems throughout the import closure. A permutation can use a proved lemma as its inverse law. The lemma’s statement and the permutation’s definition stay fixed while the lemma’s proof replaces the original hole. A refutation changes only the local target. Use disjoint Lean declaration names across imported modules.
+The comparator checks the named theorems throughout the import closure. A permutation can use a proved lemma as its inverse law. The lemma’s statement and the permutation’s definition stay fixed while the lemma’s proof replaces the original hole. A refutation changes only the local target.
+
+Use `private` for helpers that only one proof needs. Two workers on the weighted tree question each proved a lemma called `Split.gram_symm`. Each file passed its own check. Lean refused to import them together. Making the local helpers private and checking the edited files against their contracts resolved the conflict. Put shared lemmas in a common dependency.
 
 Other dependency artifacts arrive as plain text in the worker's `handoffs.txt` and `handoff-<id>.txt`.
 

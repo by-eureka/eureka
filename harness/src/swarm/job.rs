@@ -353,6 +353,11 @@ impl Job {
             }
             lines.push("After sync, call finish_report with the mapping to source lines and any unresolved obligations.".into());
         } else {
+            lines.push(
+                "Keep the contracted declarations public. Prefer private for new local helpers. \
+                 A sibling module may use the same helper name."
+                    .into(),
+            );
             if self.can_challenge {
                 lines.push(
                     "If you find a counterexample to your exact Lean target, check every hypothesis, \

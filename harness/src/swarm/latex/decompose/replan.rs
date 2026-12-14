@@ -55,6 +55,8 @@ pub(super) struct Retired {
 }
 
 enum Reason {
+    /// A revised plan can already have proofs before the first root attempt.
+    Prepared,
     Refuted,
     Exhausted(Vec<String>),
 }
@@ -73,6 +75,23 @@ impl Reason {
                 );
             }
             return Ok(Some(Self::Refuted));
+        }
+
+        // A report from revise or offline replay is not a choice of proof
+        // strategy. Let the first planner build on those checked imports.
+        let question = &source.report.tasks[root];
+        if proposed.is_empty()
+            && question.status == Status::Pending
+            && question.attempt.is_none()
+            && question.seed.is_none()
+            && source.report.tasks.len() > 1
+            && source
+                .report
+                .tasks
+                .iter()
+                .all(|(id, task)| id == root || task.status == Status::Verified)
+        {
+            return Ok(Some(Self::Prepared));
         }
 
         // A different split can help if every failed prover exhausted its
@@ -178,6 +197,21 @@ impl Retired {
             .collect::<Result<Vec<_>>>()?;
         let mut packet = json!({"lemmas":lemmas});
         let reason = match &self.reason {
+            Reason::Prepared => {
+                let imports: Vec<_> = self
+                    .source
+                    .report
+                    .tasks
+                    .iter()
+                    .filter(|(_, task)| task.status == Status::Verified)
+                    .map(|(id, _)| id)
+                    .collect();
+                return Ok(json!({
+                    "verified_imports":imports,
+                    "task":"The supplied prerequisites have proofs. Use them by ID. \
+                     The root is still open."
+                }));
+            }
             Reason::Refuted => {
                 "The comparator accepted a proof of a proposed lemma's negation. \
                 Use the counterexample to change the argument."
@@ -277,7 +311,14 @@ impl Batch {
                 return Ok((strategy, run));
             };
 
-            let viable = matches!(previous.reason, Reason::Exhausted(_));
+            // A planner may explicitly choose ordinary proof search. Its
+            // freshly revised run also has a pending root. Honor that choice.
+            if matches!(previous.reason, Reason::Prepared)
+                && (index != 1 || dir.join("decomposition/sketch.json").try_exists()?)
+            {
+                return Ok((strategy, run));
+            }
+            let viable = !matches!(previous.reason, Reason::Refuted);
             if !saved {
                 // Keep a stalled split for its optional counterexample search.
                 // A saved replacement always takes precedence on restart.

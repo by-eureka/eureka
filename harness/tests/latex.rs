@@ -1154,6 +1154,118 @@ async fn a_new_reduction_can_keep_checked_lemmas_but_never_their_refuted_sibling
     Ok(())
 }
 
+fn replay(
+    repo: &Path,
+    plan: &Path,
+    work: &Path,
+    id: &str,
+    source: &str,
+    refute: bool,
+) -> Result<Output> {
+    let saved = repo.join("candidate.lean");
+    fs::write(&saved, source)?;
+    let mut cmd = std::process::Command::new(env!("CARGO_BIN_EXE_harness"));
+    cmd.args(["swarm", "--repo"])
+        .arg(repo)
+        .arg("--plan")
+        .arg(plan)
+        .arg("--run")
+        .arg(work)
+        .args(["--task", id, "--verify-only"])
+        .arg(&saved)
+        .arg("--packages")
+        .arg(env::var_os("HARNESS_PACKAGES").context("set HARNESS_PACKAGES")?)
+        .arg("--image")
+        .arg(env::var("HARNESS_IMAGE").unwrap_or_else(|_| "eureka-lean:dev".into()))
+        .env_remove("DEEPSEEK_API_KEY")
+        .env_remove("OPENAI_API_KEY");
+    if refute {
+        cmd.arg("--refute");
+    }
+    let out = cmd.output()?;
+    eprint!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    Ok(out)
+}
+
+#[tokio::test]
+#[ignore = "requires development Docker image, detector and HARNESS_PACKAGES"]
+async fn a_plan_with_verified_imports_can_still_ask_for_its_first_split() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let repo = dir.path();
+    setup(repo)?;
+    let plan = repo.join("plan.json");
+    let mut puzzle: Value = serde_json::from_slice(&fs::read(&plan)?)?;
+    let base = "theorem addOne : (1 : Nat) + 1 = Nat.succ 1 := by sorry\n";
+    fs::write(repo.join("base.lean"), base)?;
+    let mut task = puzzle["tasks"][0].clone();
+    task["id"] = json!("base");
+    task["contract"] = json!({"file":"base.lean", "theorems":["addOne"]});
+    puzzle["tasks"][0]["depends_on"] = json!(["base"]);
+    puzzle["tasks"][0]["imports"] = json!(["base"]);
+    puzzle["tasks"].as_array_mut().unwrap().push(task);
+    fs::write(plan, serde_json::to_vec(&puzzle)?)?;
+
+    let work = repo.join("work");
+    let model = Model::new(reviews("faithful"), false).await;
+    assert!(
+        run_with(
+            repo,
+            &work,
+            &model.client.config.base_url,
+            &["--review-only"]
+        )
+        .await?
+        .status
+        .success()
+    );
+    assert_eq!(model.finish().await.len(), 3);
+    let proof_run = work.join("proof");
+    let solved = base.replace("sorry", "rfl");
+    assert!(
+        replay(
+            repo,
+            &work.join("locked/plan.json"),
+            &proof_run,
+            "base",
+            &solved,
+            false
+        )?
+        .status
+        .success()
+    );
+    let before = fs::read(proof_run.join("report.json"))?;
+
+    // Declining to split must reach the prover, even though the selected
+    // revision again starts with a pending root and a verified import.
+    let model = Model::new(vec![sketch(json!([]), ""), proof(SOLUTION)], false).await;
+    let url = model.client.config.base_url.clone();
+    assert!(
+        run_with(repo, &work, &url, &["--decompose", "2"])
+            .await?
+            .status
+            .success()
+    );
+    let calls = model.finish().await;
+    assert_eq!(calls.len(), 2);
+    let packet: Value =
+        serde_json::from_str(calls[0]["input"][0]["content"][0]["text"].as_str().unwrap())?;
+    assert_eq!(
+        packet["previous_split"]["verified_imports"],
+        json!(["base"])
+    );
+    assert!(!can_challenge(&calls[1]));
+    let carried = work.join("revision-1/proof/carried/base.lean");
+    assert_eq!(fs::read_to_string(carried)?, solved);
+    assert_eq!(fs::read(proof_run.join("report.json"))?, before);
+    assert!(run(repo, &work, &url).await?.status.success());
+    assert_eq!(result(&work)?["status"], "verified");
+    Ok(())
+}
+
 #[tokio::test]
 #[ignore = "requires development Docker image, detector and HARNESS_PACKAGES"]
 async fn offline_replay_checks_one_ready_task_without_starting_workers() -> Result<()> {
@@ -1189,35 +1301,8 @@ async fn offline_replay_checks_one_ready_task_without_starting_workers() -> Resu
     puzzle["tasks"] = json!(tasks);
     fs::write(&plan, serde_json::to_vec(&puzzle)?)?;
 
-    let saved = repo.join("candidate.lean");
-    let check = |id: &str, source: &str, refute: bool| -> Result<Output> {
-        fs::write(&saved, source)?;
-        let mut cmd = std::process::Command::new(env!("CARGO_BIN_EXE_harness"));
-        cmd.args(["swarm", "--repo"])
-            .arg(repo)
-            .arg("--plan")
-            .arg(&plan)
-            .arg("--run")
-            .arg(&work)
-            .args(["--task", id, "--verify-only"])
-            .arg(&saved)
-            .arg("--packages")
-            .arg(env::var_os("HARNESS_PACKAGES").context("set HARNESS_PACKAGES")?)
-            .arg("--image")
-            .arg(env::var("HARNESS_IMAGE").unwrap_or_else(|_| "eureka-lean:dev".into()))
-            .env_remove("DEEPSEEK_API_KEY")
-            .env_remove("OPENAI_API_KEY");
-        if refute {
-            cmd.arg("--refute");
-        }
-        let out = cmd.output()?;
-        eprint!(
-            "{}{}",
-            String::from_utf8_lossy(&out.stdout),
-            String::from_utf8_lossy(&out.stderr)
-        );
-        Ok(out)
-    };
+    let check =
+        |id: &str, source: &str, refute: bool| replay(repo, &plan, &work, id, source, refute);
     let read =
         |path: &str| -> Result<Value> { Ok(serde_json::from_slice(&fs::read(work.join(path))?)?) };
     let copy = format!(
