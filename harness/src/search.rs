@@ -565,7 +565,7 @@ impl Harness {
             let at_limit = role == Role::Lead
                 && matches!(
                     result.termination,
-                    Termination::TurnLimit | Termination::EmptyTurnLimit
+                    Termination::TurnLimit | Termination::EmptyTurnLimit | Termination::OutputLimit
                 )
                 && outcome.error.is_none()
                 && !stop.is_cancelled();

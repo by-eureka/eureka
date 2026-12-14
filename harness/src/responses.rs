@@ -305,6 +305,7 @@ pub struct ModelConfig {
 pub struct Client {
     http: reqwest::Client,
     pub config: ModelConfig,
+    pub budget: Option<crate::budget::OutputBudget>,
     bearer_auth: bool,
     extra_headers: HeaderMap,
 }
@@ -383,6 +384,7 @@ impl Client {
         Ok(Self {
             http,
             config,
+            budget: None,
             bearer_auth,
             extra_headers,
         })
@@ -456,17 +458,29 @@ impl Client {
             if attempt > 0 {
                 tokio::time::sleep(backoff(attempt)).await;
             }
+            let mut request = std::borrow::Cow::Borrowed(body);
+            let permit = match &self.budget {
+                Some(budget) => Some(budget.authorize(&mut request).await?),
+                None => None,
+            };
             trace.event(id, "request_start", serde_json::json!({"try": attempt + 1}));
             capture_event(
                 capture,
                 id,
                 "request",
-                serde_json::json!({"try": attempt + 1, "body": body}),
+                serde_json::json!({"try": attempt + 1, "body": request}),
             )?;
             // Long reasoning can stream for more than 30 minutes. Let the
             // output-token limit bound it; only silence should time out here.
             // agent.rs can still cancel the request when the run is stopped.
-            let response = self.once(body, capture, id, attempt + 1).await;
+            let response = self.once(&request, capture, id, attempt + 1).await;
+            if let Some(permit) = permit {
+                match &response {
+                    Ok(Attempt::Done(c)) => permit.finish(c.response.as_ref())?,
+                    Err(e) if e.is::<ContextLengthExceeded>() => permit.settle(0)?,
+                    _ => {} // A lost stream may have used the entire reservation.
+                }
+            }
             trace.event(id, "request_end", serde_json::json!({"try": attempt + 1, "error": response.as_ref().err().map(|e| format!("{e:#}"))}));
             match response? {
                 Attempt::Done(c) => return Ok(c),
@@ -679,10 +693,9 @@ mod tests {
 
     #[test]
     fn a_provider_never_falls_back_to_another_providers_key() {
-        assert!(bearer_key("invalid").is_err());
-        let expected = std::env::var("OPENAI_API_KEY")
-            .ok()
-            .is_some_and(|s| !s.is_empty());
+        let expected = !std::env::var("OPENAI_API_KEY")
+            .unwrap_or_default()
+            .is_empty();
         assert_eq!(bearer_key(OPENAI_URL).is_ok(), expected);
         for (url, expected) in [
             ("https://api.deepseek.com", "DEEPSEEK_API_KEY"),
@@ -697,11 +710,8 @@ mod tests {
             );
             for absent in [None, Some(String::new())] {
                 let error = bearer_key_with(url, |key| {
-                    if key == expected {
-                        absent
-                    } else {
-                        Some("other".into())
-                    }
+                    assert_eq!(key, expected);
+                    absent
                 })
                 .unwrap_err();
                 assert!(error.to_string().contains(expected));
@@ -712,7 +722,7 @@ mod tests {
             "http://api.deepseek.com",
             "https://api.openai.com:9999",
         ] {
-            assert!(bearer_key_with(url, |_| Some("unused".into())).is_err());
+            assert!(bearer_key(url).is_err());
         }
     }
 

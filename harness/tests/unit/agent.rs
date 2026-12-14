@@ -147,6 +147,39 @@ impl Report for Reading {
 }
 
 #[tokio::test]
+async fn a_report_cannot_use_the_last_workers_tokens_again() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let ledger = dir.path().join("proof-budget.json");
+    let mut model = Model::new(
+        vec![Reply::Items(vec![call(
+            "finish_report",
+            "wrong",
+            json!({}),
+        )])],
+        false,
+    )
+    .await;
+    model.client.budget = crate::budget::OutputBudget::open(ledger, Some(7))?;
+    let error = report(
+        &model.client,
+        3,
+        "Read",
+        TASK,
+        &Reading,
+        dir.path(),
+        &CancellationToken::new(),
+    )
+    .await
+    .unwrap_err();
+    assert!(error.is::<crate::budget::Exhausted>());
+    assert_eq!(model.finish().await.len(), 1);
+    let receipt: Value = serde_json::from_slice(&fs::read(dir.path().join("result.json"))?)?;
+    assert_eq!(receipt["termination"], "output_limit");
+    assert_eq!(receipt["turns"], 1);
+    Ok(())
+}
+
+#[tokio::test]
 async fn a_reader_can_only_report_and_can_repair_a_malformed_report() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let model = Model::new(
@@ -712,6 +745,37 @@ async fn helper_handoff_turn_exhaustion_and_pre_cancelled_attempts_have_distinct
         (0, Termination::Cancelled)
     );
     assert!(model.finish().await.is_empty());
+}
+
+#[tokio::test]
+async fn the_shared_proof_limit_follows_compaction_and_stops_before_an_extra_request() -> Result<()>
+{
+    let attempt = Attempt::new().await;
+    let ledger = attempt.dir.path().join("proof-budget.json");
+    let mut model = Model::new(
+        vec![
+            Reply::ContextLimit,
+            Reply::Items(vec![message("Resume here")]),
+            Reply::Items(vec![call("missing", "one", json!({}))]),
+            Reply::Items(vec![call("missing", "two", json!({}))]),
+        ],
+        false,
+    )
+    .await;
+    model.client.budget = crate::budget::OutputBudget::open(ledger.clone(), Some(21))?;
+    let out = attempt.run(&model, &[]).await;
+    assert_eq!(out.termination, Termination::OutputLimit, "{:?}", out.error);
+    assert_eq!((out.turns, out.usage.output_tokens), (2, 21));
+    let requests = model.finish().await;
+    let caps = requests
+        .iter()
+        .map(|r| r["max_output_tokens"].as_u64().unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(caps, [21, 21, 14, 7]);
+    assert_eq!(requests[1]["tool_choice"], "none");
+    let balance: Value = serde_json::from_slice(&fs::read(ledger)?)?;
+    assert_eq!(balance, json!({"limit":21,"charged":21,"reported":21}));
+    Ok(())
 }
 
 #[tokio::test]

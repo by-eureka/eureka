@@ -43,6 +43,7 @@ pub enum Termination {
     Abstained,
     #[default]
     TurnLimit,
+    OutputLimit,
     EmptyTurnLimit,
     NoToolCalls,
     Cancelled,
@@ -178,6 +179,9 @@ pub async fn report(
     });
     trace.event(session.id, "attempt_end", receipt);
     trace.check()?;
+    if outcome.termination == Termination::OutputLimit {
+        return Err(crate::budget::Exhausted.into());
+    }
     result
 }
 
@@ -289,6 +293,10 @@ async fn run_loop(
                 };
                 let c = match c {
                     Ok(c) => c,
+                    Err(error) if error.is::<crate::budget::Exhausted>() => {
+                        outcome.turns -= 1;
+                        return Ok(Termination::OutputLimit);
+                    }
                     Err(error)
                         if error.is::<ContextLengthExceeded>() && !compacted_since_response =>
                     {

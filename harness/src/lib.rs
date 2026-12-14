@@ -16,6 +16,7 @@
 
 pub mod agent;
 pub mod beam;
+pub mod budget;
 pub mod campaign;
 mod compaction;
 pub mod coordination;
