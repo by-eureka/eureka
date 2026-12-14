@@ -80,7 +80,7 @@ impl Speculate {
             .arg("--expect-plan-sha256")
             .arg(&hash);
         let job = draft(&self.repo, &plan, &hash, &self.task, root, self.runtime)?;
-        let (_, evidence) = job.execute(stop).await?;
+        let evidence = job.draft(stop).await?;
         let bytes = evidence.read(root)?;
         let file = root.join("candidate.lean");
         fs::write(&file, bytes)?;

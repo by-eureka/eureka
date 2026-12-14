@@ -142,7 +142,7 @@ Look for `"counterexample": true` in `attempts/*/findings.json`. Other notes sta
 
 * A `refuted` receipt records the negative proof. Its dependents stay blocked. Inspect `proof/tasks/<id>.json` and the referenced candidate under `proof/`.
 * If the last round refutes a lemma, the question stays `unproved` and `results.json` names the `refuted_lemma`. The evidence stays in that run.
-* An inconclusive refutation leaves the plan in place. A subsequent prover resumes from the last positive draft. In a split only the planner's lemmas are eligible for this retry. The reviewed question and operator-supplied contracts stay fixed.
+* If the worker reports observations without a proof, the task receipt records `inconclusive`. Its `challenge_note` reaches the next prover in `challenge.txt` and the planner in `previous_split.unverified_challenges`. Neither can import the attempted negation. The next prover resumes from the last positive draft. In a split only the planner's lemmas are eligible for this retry.
 
 With `--decompose`, the next round or restart gives the planner the reviewed question again, the previous conditional proof, the lemma files and statuses, and the checked proof of each negation. It can name verified lemmas from that split in `reuse`. The controller restores their exact declarations and prerequisites and checks the new reduction against the original review.
 
@@ -181,7 +181,7 @@ A later round can try a different split when each failed prover made such a hand
 
 Add `--challenge-stalled` to test a planner's lemma when its first prover asks for a new plan or runs out of turns with the original file. This uses one ordinary proof round, including on restart. It leaves the question and operator-supplied tasks alone. Only a checked negation retires the split as refuted.
 
-If the search is inconclusive, the planner still gets the original handoff and a note about the search. If there was no handoff the next prover resumes from the positive draft. A worker trying to disprove a conjecture never overwrites that draft.
+If the search is inconclusive, the planner still gets the original handoff. Without a handoff the next prover resumes from the positive draft. An infrastructure failure leaves a failed receipt and supplies no mathematical observation.
 
 An edited seed or candidate without a handoff, a pending counterexample or an unfinished worker keeps the current plan. So does a failed operator-supplied prerequisite. If Lean rejects every proposed replacement, the workers retry the stalled plan with its verified siblings intact. To give them another round without asking for a new split, resume without `--decompose`. The command follows revisions already saved on disk.
 

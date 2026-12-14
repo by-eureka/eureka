@@ -29,6 +29,7 @@ pub(super) struct Assignment {
     statements: String,
     catalog: String,
     inputs: Vec<(String, Status, Evidence)>,
+    challenge_note: Option<String>,
     kind: Kind,
 }
 
@@ -66,6 +67,7 @@ impl Assignment {
             statements: statement_context(task, plan),
             catalog: catalog(task, plan, report),
             inputs,
+            challenge_note: report.tasks[&task.id].challenge_note.clone(),
             kind,
         })
     }
@@ -79,6 +81,7 @@ impl Assignment {
             statements: statement_context(task, plan),
             catalog: String::new(),
             inputs: Vec::new(),
+            challenge_note: None,
             kind: Kind::Conditional,
         }
     }
@@ -140,6 +143,9 @@ impl Assignment {
         }
         if let Kind::Retranslate(proof) = &self.kind {
             fs::write(template.join("counterexample.txt"), proof)?;
+        }
+        if let Some(note) = &self.challenge_note {
+            fs::write(template.join("challenge.txt"), note)?;
         }
         let mut handoffs = String::new();
         for (id, status, e) in &self.inputs {
@@ -229,6 +235,13 @@ async fn replay(
     Ok((status, evidence))
 }
 
+/// A counterexample search can return a useful observation without producing
+/// a file that belongs in the proof graph.
+pub(super) enum Outcome {
+    Artifact(Status, Evidence),
+    Inconclusive(String),
+}
+
 pub(super) struct Job {
     pub assignment: Assignment,
     pub outline: Option<String>,
@@ -262,7 +275,8 @@ impl Job {
                 "Test the conjecture for task {}. {context} Read \
                  Proofs/Challenge.lean for the exact statement and prove its full negation \
                  in Proofs/EurekaRefutationSolution.lean. Submit only a complete refutation. \
-                 If inconclusive, use finish_report. The \
+                 If inconclusive, use finish_report. Include any useful observations, \
+                 defining the quantities you tested. The \
                  source question is separate from the truth of the conjecture.",
                 task.id
             );
@@ -295,6 +309,10 @@ impl Job {
             (
                 self.outline.is_some(),
                 "If useful, read outline.md for an unverified mathematical argument. Check the steps yourself. Keep the target fixed.",
+            ),
+            (
+                self.assignment.challenge_note.is_some(),
+                "An inconclusive counterexample search left notes in challenge.txt. Check any useful ideas independently.",
             ),
             (
                 !self.assignment.inputs.is_empty(),
@@ -390,7 +408,14 @@ impl Job {
         lines.join("\n")
     }
 
-    pub(super) async fn execute(self, stop: CancellationToken) -> Result<(Status, Evidence)> {
+    pub(super) async fn draft(self, stop: CancellationToken) -> Result<Evidence> {
+        let Outcome::Artifact(Status::Reported, evidence) = self.execute(stop).await? else {
+            bail!("expected a draft")
+        };
+        Ok(evidence)
+    }
+
+    pub(super) async fn execute(self, stop: CancellationToken) -> Result<Outcome> {
         let workflow = match (&self.assignment.kind, &self.assignment.task.contract) {
             (Kind::Disprove(_), _) => Workflow::Disprove,
             (Kind::Standard | Kind::WithAdvice(_), Some(_)) => Workflow::Autoprove,
@@ -424,7 +449,7 @@ impl Job {
             )
             .await
             {
-                Ok(result) => return Ok(result),
+                Ok((status, proof)) => return Ok(Outcome::Artifact(status, proof)),
                 Err(e)
                     if matches!(
                         e.downcast_ref::<worktrees::Error>(),
@@ -456,24 +481,23 @@ impl Job {
         };
         let result = run_worker(cli, Some(task), stop).await?;
         let (status, candidate, note) = match result {
-            Completion::Reported(reports)
-                if reports.len() == 1
-                    && (workflow == Workflow::Autoformalize
-                        || (workflow == Workflow::Autoprove && self.can_replan)) =>
-            {
+            Completion::Reported(reports) if reports.len() == 1 => {
                 let value: serde_json::Value = serde_json::from_slice(&fs::read(&reports[0])?)?;
+                let note = value["note"].as_str().context("missing report")?.to_owned();
+                let status = match workflow {
+                    Workflow::Disprove => return Ok(Outcome::Inconclusive(note)),
+                    Workflow::Autoformalize => Status::Reported,
+                    Workflow::Autoprove if self.can_replan => Status::NeedsPlan,
+                    _ => bail!("unexpected report from {}", workflow.name()),
+                };
                 (
-                    if workflow == Workflow::Autoformalize {
-                        Status::Reported
-                    } else {
-                        Status::NeedsPlan
-                    },
+                    status,
                     PathBuf::from(
                         value["candidate"]
                             .as_str()
                             .context("missing reported source")?,
                     ),
-                    value["note"].as_str().context("missing report")?.to_owned(),
+                    note,
                 )
             }
             Completion::Verified(path) if workflow == Workflow::Autoprove => (
@@ -495,7 +519,7 @@ impl Job {
             ),
         };
         let hash = digest(&fs::read(&candidate)?);
-        Ok((
+        Ok(Outcome::Artifact(
             status,
             Evidence {
                 candidate: candidate.strip_prefix(&self.root)?.to_owned(),

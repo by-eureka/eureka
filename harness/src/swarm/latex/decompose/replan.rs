@@ -233,15 +233,18 @@ impl Retired {
         for (id, record) in &self.source.report.tasks {
             if matches!(
                 record.status,
-                Status::Failed | Status::Refuted | Status::NeedsPlan
+                Status::Failed | Status::Inconclusive | Status::Refuted | Status::NeedsPlan
             ) && let Some(attempt) = latest(&self.source.run, record)?
             {
                 packet["last_attempts"][id] = json!(attempt);
             }
+            if let Some(note) = &record.challenge_note {
+                packet["unverified_challenges"][id] = json!(note);
+            }
             if let Some(evidence) = record.handoff() {
                 let draft = String::from_utf8(evidence.read(&self.source.run)?)?;
                 packet["unverified_handoffs"][id] = json!({"note":evidence.note,"draft":draft});
-                if record.refuting {
+                if record.refuting && record.challenge_note.is_none() {
                     packet["unverified_handoffs"][id]["challenge"] =
                         "The subsequent search for a counterexample was inconclusive.".into();
                 }
@@ -532,6 +535,26 @@ mod tests {
         assert_eq!(handoff["draft"], text);
         assert_eq!(handoff["note"], note);
         assert!(handoff["challenge"].is_string());
+        let step = report.tasks.get_mut("step").unwrap();
+        step.status = Status::Inconclusive;
+        let observation = "I only tested the branch with one leaf.";
+        step.challenge_note = Some(observation.into());
+        assert!(step.committed_digest().is_none());
+        checkpoint(&path, &report)?;
+        let checked =
+            Retired::open(&repo, &target, &run, &BTreeSet::from(["step".to_owned()]))?.unwrap();
+        assert_eq!(json!(previous.obligations()), json!(checked.obligations()));
+        let packet = checked.feedback()?;
+        assert_eq!(packet["unverified_challenges"]["step"], observation);
+        assert_eq!(
+            packet["unverified_handoffs"]["step"],
+            feedback["unverified_handoffs"]["step"]
+        );
+        assert!(packet["lemmas"][0].get("proof_of_negation").is_none());
+        report.tasks.get_mut("step").unwrap().challenge_note = None;
+        checkpoint(&path, &report)?;
+        assert!(snapshot(&path, &plan, target.hash.clone()).is_err());
+        report.tasks.get_mut("step").unwrap().status = Status::Failed;
         report.tasks.get_mut("step").unwrap().seed = None;
         checkpoint(&path, &report)?;
         assert!(snapshot(&path, &plan, target.hash.clone()).is_err());

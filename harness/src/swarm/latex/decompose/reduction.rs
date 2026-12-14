@@ -77,8 +77,8 @@ impl Reduction<'_> {
         )?;
         repair.seed = Some(Seed::Editable("candidate.lean".into()));
         let worker = repair.attempt.clone();
-        let candidate = match repair.execute(stop.child_token()).await {
-            Ok((_, evidence)) => evidence.read(self.attempt)?,
+        let candidate = match repair.draft(stop.child_token()).await {
+            Ok(evidence) => evidence.read(self.attempt)?,
             Err(failure) => attempts::last_edit(&worker)?.ok_or(failure)?,
         };
         let text = String::from_utf8(candidate)?;

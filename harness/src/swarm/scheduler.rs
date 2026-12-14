@@ -1,13 +1,13 @@
 //! Run ready obligations and checkpoint the evidence from each lead.
 use super::{
     Swarm, Workers, conditional, findings,
-    job::{Assignment, Job, Kind, Seed},
+    job::{Assignment, Job, Kind, Outcome, Seed},
     now,
 };
 use anyhow::{Context, Result, ensure};
 use harness::{
     campaign::{
-        Evidence, Record, Report, Status,
+        Record, Report, Status,
         attempts::{exhausted_stub, failed_to_start, retry_candidate},
         checkpoint,
         plan::{Plan, Ready, Task},
@@ -170,7 +170,7 @@ fn resume(root: &Path, plan: &Plan, report: &Report) -> Result<Board> {
         if record.status.complete()
             || matches!(
                 record.status,
-                Status::Failed | Status::Refuted | Status::NeedsPlan
+                Status::Failed | Status::Inconclusive | Status::Refuted | Status::NeedsPlan
             )
         {
             let generation = record
@@ -201,7 +201,7 @@ struct Run<'a> {
 struct Finished {
     id: String,
     agent: Agent,
-    result: Result<(Status, Evidence)>,
+    result: Result<Outcome>,
 }
 
 impl Run<'_> {
@@ -216,7 +216,7 @@ impl Run<'_> {
         let assignment = Assignment::ready(self.plan, task, self.report, Kind::Standard)?;
         let attempt = self.new_attempt(task)?;
         let started = now();
-        let result = assignment
+        let (status, proof) = assignment
             .check_file(self.args, replay, &attempt, stop)
             .await?;
         let (relative, agent) = self.activate(task, &attempt)?;
@@ -225,14 +225,14 @@ impl Run<'_> {
             Record {
                 started: Some(started),
                 attempt: Some(relative),
-                refuting: result.0 == Status::Refuted,
+                refuting: status == Status::Refuted,
                 ..Record::default()
             },
         );
         self.record(Finished {
             id: task.id.clone(),
             agent,
-            result: Ok(result),
+            result: Ok(Outcome::Artifact(status, proof)),
         })?;
         Ok(())
     }
@@ -325,6 +325,7 @@ impl Run<'_> {
         let record = Record {
             status: Status::Running,
             refuting,
+            challenge_note: previous.challenge_note.clone(),
             prior_handoff: if refuting {
                 previous.handoff().cloned()
             } else {
@@ -413,9 +414,13 @@ impl Run<'_> {
         let record = self.report.tasks.get_mut(&id).context("missing task")?;
         record.finished = Some(now());
         match result {
-            Ok((status, evidence)) => {
+            Ok(Outcome::Artifact(status, evidence)) => {
                 record.status = status;
                 record.evidence = Some(evidence);
+            }
+            Ok(Outcome::Inconclusive(note)) => {
+                record.status = Status::Inconclusive;
+                record.challenge_note = Some(note);
             }
             Err(e) => {
                 record.status = Status::Failed;

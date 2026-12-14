@@ -21,6 +21,8 @@ pub enum Status {
     Verified,
     /// Comparator accepted the negation. This cannot discharge a dependency.
     Refuted,
+    /// A search for a counterexample returned observations but no proof.
+    Inconclusive,
     /// The lead handed a partial proof to the planner. It cannot be imported.
     NeedsPlan,
     Failed,
@@ -65,6 +67,9 @@ pub struct Record {
     /// the positive draft distinct from the result of the negative attempt.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prior_handoff: Option<Evidence>,
+    /// Unverified observations survive positive retries on this same contract.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub challenge_note: Option<String>,
     #[serde(default)]
     pub seed: Option<PathBuf>,
     #[serde(default)]
@@ -82,6 +87,7 @@ impl Default for Record {
             attempt: None,
             refuting: false,
             prior_handoff: None,
+            challenge_note: None,
             seed: None,
             model: None,
             started: None,
@@ -95,8 +101,8 @@ impl Default for Record {
 impl Record {
     pub fn handoff(&self) -> Option<&Evidence> {
         match self.status {
-            Status::NeedsPlan => self.evidence.as_ref(),
-            Status::Failed if self.refuting => self.prior_handoff.as_ref(),
+            Status::NeedsPlan if !self.refuting => self.evidence.as_ref(),
+            Status::Inconclusive | Status::Failed if self.refuting => self.prior_handoff.as_ref(),
             _ => None,
         }
     }
@@ -175,13 +181,19 @@ pub fn snapshot(path: &Path, plan: &Plan, hash: String) -> Result<Report> {
         }
 
         ensure!(
-            !record.refuting || !record.status.complete(),
-            "refutation cannot discharge {id}"
+            !record.refuting || !(record.status.complete() || record.status == Status::NeedsPlan),
+            "refutation cannot supply a proof or a draft for {id}"
         );
         ensure!(
             record.status != Status::Refuted || record.refuting,
             "missing refutation attempt for {id}"
         );
+        if record.status == Status::Inconclusive {
+            ensure!(
+                record.refuting && record.evidence.is_none() && record.challenge_note.is_some(),
+                "inconsistent counterexample report for {id}"
+            );
+        }
         if let Some(draft) = &record.prior_handoff {
             ensure!(
                 record.refuting && record.seed.as_ref() == Some(&draft.candidate),

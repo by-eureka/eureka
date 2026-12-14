@@ -59,7 +59,7 @@ impl History {
         packet["earlier_attempts"] = json!({
             "lemmas": examples,
             "context": "These IDs are local to older splits. Compare the statements even if names changed. \
-                A refuted lemma has a checked negation. Failure means the prover ran out of turns. \
+                Only a refuted lemma has a checked negation. Other attempts were inconclusive. \
                 Only verified lemmas in the latest split are available for reuse."
         });
     }

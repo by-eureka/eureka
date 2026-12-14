@@ -1032,7 +1032,8 @@ async fn a_stalled_proof_can_split_on_restart_and_keep_its_solved_sibling() -> R
     };
     let challenge = receipt()?;
     assert_eq!(challenge["refuting"], true);
-    assert_eq!(challenge["status"], "failed");
+    assert_eq!(challenge["status"], "inconclusive");
+    assert_eq!(challenge["challenge_note"], "No witness found.");
     assert!(challenge["evidence"].is_null());
     assert!(!work.join("revision-2").exists());
 
@@ -1053,6 +1054,16 @@ async fn a_stalled_proof_can_split_on_restart_and_keep_its_solved_sibling() -> R
             .contains("EurekaRefutationSolution")
     );
     assert_eq!(receipt()?["seed"], challenge["seed"]);
+    assert!(calls[0]["input"].to_string().contains("challenge.txt"));
+    let attempt = receipt()?;
+    let template = work
+        .join("revision-1/proof")
+        .join(attempt["attempt"].as_str().unwrap())
+        .join("template");
+    assert_eq!(
+        fs::read_to_string(template.join("challenge.txt"))?,
+        "No witness found."
+    );
 
     // A rejected repair does not retire the previous reduction. The
     // step worker can ask for a different split without losing its draft.
@@ -1088,6 +1099,10 @@ async fn a_stalled_proof_can_split_on_restart_and_keep_its_solved_sibling() -> R
     let calls = model.finish().await;
     assert_eq!(calls.len(), 2);
     assert_eq!(feedback(&calls[0])?["exhausted"], json!(["step"]));
+    assert_eq!(
+        feedback(&calls[0])?["unverified_challenges"]["step"],
+        "No witness found."
+    );
     assert_eq!(receipt()?["status"], "needs_plan");
     assert_eq!(result(&work)?["report"], failed["report"]);
     assert!(!work.join("revision-2/proof").exists());
@@ -1107,6 +1122,7 @@ async fn a_stalled_proof_can_split_on_restart_and_keep_its_solved_sibling() -> R
     assert_eq!(calls.len(), 1);
     let prior = feedback(&calls[0])?;
     assert!(prior.get("exhausted").is_none());
+    assert_eq!(prior["unverified_challenges"]["step"], "No witness found.");
     assert_eq!(
         prior["unverified_handoffs"]["step"],
         json!({"note":handoff,"draft":draft})
