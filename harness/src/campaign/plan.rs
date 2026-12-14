@@ -29,7 +29,7 @@ pub struct Profile {
     #[serde(default)]
     pub library: Library,
 }
-#[derive(Deserialize, Serialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Deserialize, Serialize, Clone, Copy, Debug, Default, PartialEq, Eq, clap::ValueEnum)]
 #[serde(rename_all = "snake_case")]
 pub enum Library {
     #[default]

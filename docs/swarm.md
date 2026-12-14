@@ -6,6 +6,8 @@ Use the [PETSc example](../README.md#run-a-repository-swarm) to run a group of L
 
 Prepare the [dev runtime](../harness/deploy/README.md#setup) and export `DEEPSEEK_API_KEY`. Use one self-contained UTF-8 question per `.tex` file. The controller reads text directly. Include any necessary definitions in the file. It takes only the immediate `.tex` files in a directory, rejects symlinks and pins the bytes in a private Git snapshot. Keep solutions outside the input directory.
 
+New translations use Mathlib by default. For a question that needs only Lean Core and Std, pass `--library core` with `--input`. You can then point `--packages` at an empty directory. A supplied plan chooses its own library.
+
 ~~~bash
 scripts/build.sh --detector
 source scripts/env.sh

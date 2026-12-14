@@ -14,13 +14,22 @@ use std::{
 use tokio::sync::Semaphore;
 use tokio_util::sync::CancellationToken;
 
-const TRANSLATE: &str = "Translate the entire LaTeX question into one Lean statement. \
-    Preserve the dependencies of choices, cardinalities, uniqueness and all boundary cases. \
-    Distinguish at least one witness, exactly one, and a shared witness for all inputs. \
-    A yes/no answer can assert the proposition or its full negation. For classification conjecture \
-    an explicit answer and state both directions. Define the objects in ordinary Lean and Mathlib. \
-    Use no new axioms or metaprograms. Check the definitions with Beam as you go. Leave just the \
-    target proof open with by sorry. Stop once it elaborates. Omit proof sketches and speculation.";
+fn translation_goal(library: plan::Library) -> String {
+    let imports = match library {
+        plan::Library::Core => "Lean Core and Std",
+        plan::Library::Mathlib => "ordinary Lean and Mathlib",
+    };
+    format!(
+        "Translate the entire LaTeX question into one Lean statement. \
+         Preserve the dependencies of choices, cardinalities, uniqueness and all boundary cases. \
+         Distinguish at least one witness, exactly one, and a shared witness for all inputs. \
+         A yes/no answer can assert the proposition or its full negation. For classification conjecture \
+         an explicit answer and state both directions. Define the objects in {imports}. \
+         Use no new axioms or metaprograms. Check the definitions with Beam as you go. Leave just the \
+         target proof open with by sorry. Stop once it elaborates. Omit proof sketches and speculation."
+    )
+}
+
 const PROVE: &str = "Prove the locked Swarm.proposal using Lean compiler feedback. \
     Keep the statement and definitions fixed. Probe one useful step in Lean early. For a hard \
     goal, check intermediate lemmas separately and save incremental progress. Flag a concrete \
@@ -74,6 +83,7 @@ impl Target {
 
 pub(super) struct Problem {
     pub revision: String,
+    pub library: plan::Library,
     pub name: String,
     pub id: String,
 }
@@ -123,11 +133,15 @@ impl Problem {
         spare: &Semaphore,
         stop: CancellationToken,
     ) -> Result<Option<(Target, String)>> {
-        let task = Task::draft(self.id.clone(), self.name.clone(), TRANSLATE.into());
+        let task = Task::draft(
+            self.id.clone(),
+            self.name.clone(),
+            translation_goal(self.library),
+        );
         let mut plan = Plan {
             revision: self.revision.clone(),
             profile: plan::Profile {
-                library: plan::Library::Mathlib,
+                library: self.library,
                 context: "Read the complete question. A sublemma does not answer it.".into(),
             },
             tasks: vec![task],

@@ -180,7 +180,7 @@ async fn a_replacement_translation_inherits_the_draft_and_objections_privately()
     let model = Model::new(replies, false).await;
     let run = |url: &str| -> Result<Command> {
         let mut cmd = batch(&work, url)?;
-        cmd.arg("--input")
+        cmd.args(["--library", "core", "--input"])
             .arg(&source)
             .args(["--review-only", "--jobs", "1"]);
         Ok(cmd)
@@ -223,7 +223,7 @@ async fn a_replacement_translation_inherits_the_draft_and_objections_privately()
     )
     .await;
     let out = batch(&work, &model.client.config.base_url)?
-        .arg("--input")
+        .args(["--library", "core", "--input"])
         .arg(&source)
         .args(["--jobs", "1", "--decompose", "2"])
         .output()

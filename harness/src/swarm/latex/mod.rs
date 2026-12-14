@@ -12,7 +12,10 @@ use clap::Parser;
 use decompose::Strategy;
 use futures::{StreamExt, stream};
 use harness::campaign::review::{Decision, Verdict};
-use harness::campaign::{Status, checkpoint, plan::Plan};
+use harness::campaign::{
+    Status, checkpoint,
+    plan::{Library, Plan},
+};
 use harness::storage::pin;
 use input::Inputs;
 use review::Claim;
@@ -33,6 +36,9 @@ pub struct Batch {
     /// A .tex file or directory of independent questions.
     #[arg(long, required_unless_present = "repo", conflicts_with = "repo")]
     input: Option<PathBuf>,
+    /// Library for new translations. A supplied plan already specifies its library.
+    #[arg(long, value_enum, default_value = "mathlib", conflicts_with = "plan")]
+    library: Library,
     /// Use a proof decomposition pinned to the supplied input or repository.
     #[arg(long, requires = "task")]
     plan: Option<PathBuf>,
@@ -203,6 +209,7 @@ impl Batch {
                 .enumerate()
                 .map(|(i, name)| Problem {
                     revision: inputs.revision.clone(),
+                    library: self.library,
                     name,
                     id: format!("p{:03}", i + 1),
                 });
@@ -431,18 +438,21 @@ mod tests {
         };
         for valid in [
             "--input p.tex",
+            "--input p.tex --library core",
             "--plan plan.json --task root --input p.tex",
             "--repo src --plan plan.json --task root",
             "--repo src --plan plan.json --task root --decision reviewed.json",
         ] {
             let args = parse(valid).unwrap();
             assert_eq!(args.workers.runtime.model, "deepseek-flash");
+            assert_eq!(args.library == Library::Core, valid.ends_with("core"));
         }
         for invalid in [
             "",
             "--repo src",
             "--plan plan.json --task root",
             "--plan plan.json --input p.tex",
+            "--plan plan.json --task root --input p.tex --library core",
             "--repo src --input p.tex --plan plan.json --task root",
             "--input p.tex --attempts 0",
             "--input p.tex --seconds 0",
