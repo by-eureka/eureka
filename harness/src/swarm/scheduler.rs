@@ -351,8 +351,10 @@ impl Run<'_> {
             && !previous.refuting
         {
             let run = &self.args.run;
-            if let Some(notes) = findings::previous(run, previous, task, &self.plan.revision)? {
-                return Ok(Kind::Disprove(Some(notes.flags)));
+            if let Some(flags) = findings::previous(run, previous, task, &self.plan.revision)?
+                .and_then(findings::Notes::counterexamples)
+            {
+                return Ok(Kind::Disprove(Some(flags)));
             }
             if policy.on_stall(previous) && exhausted_stub(run, task, previous)? {
                 return Ok(Kind::Disprove(None));

@@ -92,7 +92,9 @@ impl Reason {
             if record.status != Status::Failed
                 || !replaceable
                 || !exhausted_stub(&source.run, task, record)?
-                || findings::previous(&source.run, record, task, &source.plan.revision)?.is_some()
+                || findings::previous(&source.run, record, task, &source.plan.revision)?
+                    .and_then(findings::Notes::counterexamples)
+                    .is_some()
             {
                 return Ok(None);
             }
@@ -424,14 +426,16 @@ mod tests {
         state.tasks.get_mut("step").unwrap().refuting = true;
         assert!(!stalled(&state)?);
         state.tasks.get_mut("step").unwrap().refuting = false;
-        checkpoint(
-            &run.join("worker/findings.json"),
-            &json!({
-                "revision":plan.revision, "task":"step", "status":"needs_review",
-                "findings":[{"path":"q.tex","line":1,"claim":"concern",
-                    "evidence":"example","assumptions":"none"}]
-            }),
-        )?;
+        let file = run.join("worker/findings.json");
+        let mut note = json!({
+            "revision":plan.revision, "task":"step", "status":"needs_review",
+            "findings":[{"path":"q.tex","line":1,"claim":"concern",
+                "evidence":"example","assumptions":"none"}]
+        });
+        checkpoint(&file, &note)?;
+        assert!(stalled(&state)?);
+        note["findings"][0]["counterexample"] = true.into();
+        checkpoint(&file, &note)?;
         assert!(!stalled(&state)?);
         Ok(())
     }

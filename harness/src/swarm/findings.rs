@@ -22,12 +22,25 @@ pub(super) struct Flag {
     claim: String,
     evidence: String,
     assumptions: String,
+    // Untagged observations stay advisory. Keep their serialized form stable
+    // because a translator can include these bytes in a pinned retry plan.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    counterexample: bool,
 }
 
 /// Only the contents go to workers. The path is for the operator's receipt.
 pub(super) struct Notes {
     pub path: PathBuf,
     pub flags: Vec<Flag>,
+}
+
+impl Notes {
+    /// A witness against one choice of vertex need not refute an existence
+    /// theorem. Only the prover can ask us to test the assigned claim here.
+    pub(super) fn counterexamples(mut self) -> Option<Vec<Flag>> {
+        self.flags.retain(|flag| flag.counterexample);
+        (!self.flags.is_empty()).then_some(self.flags)
+    }
 }
 
 /// A previous worker can suggest a counterexample. Only the independently
@@ -134,7 +147,11 @@ impl Tool for Findings {
                     "line": {"type": "integer", "minimum": 1},
                     "claim": {"type": "string"},
                     "evidence": {"type": "string"},
-                    "assumptions": {"type": "string"}
+                    "assumptions": {"type": "string"},
+                    "counterexample": {
+                        "type": "boolean",
+                        "description": "Set true only for a proposed counterexample to your exact Lean target. Check every hypothesis. Omit for observations about the source, a proof strategy or a stronger statement."
+                    }
                 },
                 "required": ["path", "line", "claim", "evidence", "assumptions"],
                 "additionalProperties": false

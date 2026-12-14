@@ -106,7 +106,9 @@ The next translation attempt receives the old draft and a separate `counterexamp
 
 Lean can check a reduction even if one of its premises is false. In the weighted tree example a planner tried to prove that **every** vertex of weight at least its degree was irreducible. The question needs **one** irreducible vertex. On a single edge with weights 1 and 2 the second vertex splits as `(-e₁) + (e₁ + e₂)`. The summands are nonzero and orthogonal.
 
-If the prover records a concrete concern with `flag_finding` and fails, the next round spends that task's attempt on `disprove`. An isolated worker reads the finding and the prior draft. Lean derives the full negation from the type of the proposed theorem, including its implicit binders. The worker can report that the objection was mistaken. Only a proof of the negation accepted by the comparator can mark the lemma as refuted.
+If the prover flags a counterexample to its exact Lean target and fails, the next round spends that task's attempt on `disprove`. An isolated worker reads the proposed counterexample and the prior draft. Lean derives the full negation from the type of the proposed theorem, including its implicit binders. The worker can report that the objection was mistaken. Only a proof of the negation accepted by the comparator can mark the lemma as refuted.
+
+Look for `"counterexample": true` in `attempts/*/findings.json`. Other notes stay available for review and do not trigger a refutation attempt. This includes older records without the field. For example, Flash found a weighted star with a reducible center and an irreducible leaf. That example refutes a proposed lemma about the center. The leaf witnesses the existence claim in the question. A prover working on the existence claim can save the same observation without asking to disprove it.
 
 * A `refuted` receipt records the negative proof. Its dependents stay blocked. Inspect `proof/tasks/<id>.json` and the referenced candidate under `proof/`.
 * If the last round refutes a lemma, the question stays `unproved` and `results.json` names the `refuted_lemma`. The evidence stays in that run.
@@ -147,7 +149,7 @@ With `--decompose`, a later round can try a different split when every failed pr
 
 Add `--challenge-stalled` to spend the first retry on a counterexample search for a planner's lemma when its prover ran out of turns with the original file. This uses one ordinary proof round, including on restart. It leaves the question and operator-supplied tasks alone. The worker can report an inconclusive search. In that case the next attempt returns to the positive proof. Only a checked negation retires the split as refuted.
 
-An edited seed or candidate, a pending finding, an unsuccessful `disprove` attempt or an unfinished worker keeps the current plan. So does a failed operator-supplied prerequisite. If Lean rejects every proposed replacement, the workers retry the stalled plan with its verified siblings intact. To give them another round without asking for a new split, resume without `--decompose`. The command follows revisions already saved on disk.
+An edited seed or candidate, a pending counterexample, an unsuccessful `disprove` attempt or an unfinished worker keeps the current plan. So does a failed operator-supplied prerequisite. If Lean rejects every proposed replacement, the workers retry the stalled plan with its verified siblings intact. To give them another round without asking for a new split, resume without `--decompose`. The command follows revisions already saved on disk.
 
 ### Inspect a library lookup
 

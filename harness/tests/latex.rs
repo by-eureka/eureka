@@ -739,11 +739,20 @@ async fn a_checked_counterexample_retires_only_the_generated_split() -> Result<(
     replies.push(Reply::Items(vec![
         call(
             "flag_finding",
+            "observation",
+            json!({
+                "path":"p.tex","line":1,"claim":"A stronger statement fails.",
+                "evidence":"Adding two instead of one gives three.",
+                "assumptions":"Natural numbers."
+            }),
+        ),
+        call(
+            "flag_finding",
             "objection",
             json!({
                 "path":"p.tex","line":1,"claim":"The added lemma claims False.",
                 "evidence":"The identity function proves its negation.",
-                "assumptions":"No hypotheses are needed."
+                "assumptions":"No hypotheses are needed.", "counterexample":true
             }),
         ),
         call("submit", "incomplete", json!({})),
@@ -789,6 +798,13 @@ async fn a_checked_counterexample_retires_only_the_generated_split() -> Result<(
     let evidence = receipt("wrong")?;
     assert_eq!(evidence["status"], "refuted");
     assert_eq!(evidence["evidence"]["sha256"], digest(negative.as_bytes()));
+    let attempt = work
+        .join("proof")
+        .join(evidence["attempt"].as_str().unwrap());
+    let flags: Vec<Value> =
+        serde_json::from_slice(&fs::read(attempt.join("template/concern.json"))?)?;
+    assert_eq!(flags.len(), 1);
+    assert_eq!(flags[0]["counterexample"], true);
     assert_eq!(receipt("question")?["status"], "blocked");
     assert_eq!(result(&work)?["status"], "unproved");
     assert_eq!(result(&work)?["refuted_lemma"], "wrong");
@@ -860,6 +876,15 @@ async fn a_stalled_proof_can_split_on_restart_and_keep_its_solved_sibling() -> R
                 &TARGET.replace("sorry", "exact addOne.trans successor"),
             ),
             proof(&base.replace("sorry", "rfl")),
+            Reply::Items(vec![call(
+                "flag_finding",
+                "observation",
+                json!({
+                    "path":"p.tex","line":1,"claim":"The inductive argument failed.",
+                    "evidence":"The goal is an equality of closed terms.",
+                    "assumptions":"Natural numbers."
+                }),
+            )]),
             clipped(),
         ],
         false,
@@ -877,14 +902,15 @@ async fn a_stalled_proof_can_split_on_restart_and_keep_its_solved_sibling() -> R
         Ok(packet["previous_split"].clone())
     };
     let calls = model.finish().await;
-    assert_eq!(calls.len(), 4);
+    assert_eq!(calls.len(), 5);
     assert!(calls[1]["input"].to_string().contains("actual line breaks"));
     assert_eq!(feedback(&calls[0])?["exhausted"], json!(["question"]));
     let failed = result(&work)?;
     assert_eq!(failed["status"], "unproved");
     assert!(failed.get("refuted_lemma").is_none());
 
-    // A fresh worker can test a generated premise without a finding.
+    // A fresh worker can test a stalled premise. The earlier observation
+    // was about a tactic, so it should not be forwarded as a counterexample.
     // Its report cannot settle the premise in either direction.
     let model = Model::new(
         vec![Reply::Items(vec![call(
@@ -1295,7 +1321,8 @@ async fn a_counterexample_to_an_answer_goes_back_to_translation() -> Result<()> 
             "flag",
             json!({
                 "path":"q.tex","line":1,"claim":"The proposed answer is false.",
-                "evidence":"Zero differs from every successor.","assumptions":"Natural numbers."
+                "evidence":"Zero differs from every successor.","assumptions":"Natural numbers.",
+                "counterexample":true
             }),
         ),
         call("submit", "unfinished", json!({})),

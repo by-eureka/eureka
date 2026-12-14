@@ -351,6 +351,12 @@ impl Job {
             }
             lines.push("After sync, call finish_report with the mapping to source lines and any unresolved obligations.".into());
         } else {
+            lines.push(
+                "If you find a counterexample to the exact Lean target, set counterexample to true \
+                 in flag_finding. An auxiliary lemma can have different hypotheses from the question. \
+                 A failed proof idea alone needs no report."
+                    .into(),
+            );
             lines.push("Submit the complete proof as soon as it checks.".into());
         }
         lines.join("\n")
