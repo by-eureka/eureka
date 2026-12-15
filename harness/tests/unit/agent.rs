@@ -157,15 +157,9 @@ async fn incomplete_plain_text_and_report_continuations_do_not_submit_a_proof() 
     assert!(!out.submitted);
     assert_eq!(out.last_message.as_deref(), Some("finding"));
     let requests = model.finish().await;
-    assert!(
-        requests[1]["input"]
-            .as_array()
-            .unwrap()
-            .last()
-            .unwrap()
-            .to_string()
-            .contains("max_output_tokens")
-    );
+    // The cut-off turn is redone with more room, not continued.
+    assert_eq!(requests[1]["input"], requests[0]["input"]);
+    assert_eq!(requests[1]["max_output_tokens"], 2 * 16384);
     assert!(
         requests[2]["input"]
             .as_array()
@@ -193,6 +187,114 @@ async fn incomplete_plain_text_and_report_continuations_do_not_submit_a_proof() 
             .as_deref(),
         Some("The goal follows by rfl.")
     );
+}
+
+fn truncated() -> Reply {
+    Reply::Terminal(
+        "response.completed",
+        vec![message("partial")],
+        json!({"status":"incomplete","incomplete_details":{"reason":"max_output_tokens"}}),
+    )
+}
+
+fn report() -> Reply {
+    Reply::Items(vec![call(
+        "finish_report",
+        "report",
+        json!({"note":"The goal follows by rfl."}),
+    )])
+}
+
+fn budgets(requests: &[Value]) -> Vec<u64> {
+    requests
+        .iter()
+        .map(|body| body["max_output_tokens"].as_u64().unwrap())
+        .collect()
+}
+
+#[tokio::test]
+async fn truncated_turns_double_the_budget_until_the_ceiling_then_ask_to_continue() {
+    let mut attempt = Attempt::new().await;
+    attempt.config.max_turns = 6;
+    let model = Model::new(vec![truncated(), truncated(), truncated(), report()], false).await;
+    let out = attempt
+        .run(&model, &[Arc::new(FinishReport(Workflow::Review))])
+        .await;
+    assert_eq!(out.termination, "reported");
+    assert_eq!(out.turns, 4);
+    let requests = model.finish().await;
+    assert_eq!(budgets(&requests[..4]), [16384, 32768, 65536, 65536]);
+    assert_eq!(requests[1]["input"], requests[0]["input"]);
+    assert_eq!(requests[2]["input"], requests[0]["input"]);
+    let last = requests[3]["input"].as_array().unwrap().last().unwrap();
+    assert!(
+        last.to_string()
+            .contains("stopped early (max_output_tokens)")
+    );
+    let raised: Vec<_> = attempt
+        .events()
+        .into_iter()
+        .filter(|event| event["event"] == "output_budget")
+        .map(|event| event["tokens"].clone())
+        .collect();
+    assert_eq!(raised, [json!(32768), json!(65536)]);
+}
+
+#[tokio::test]
+async fn a_rejected_raised_budget_backs_off_for_the_rest_of_the_attempt() {
+    for rejection in [
+        Reply::ContextLimit,
+        Reply::Http(
+            "400 Bad Request",
+            json!({"error":{"message":"max_tokens is too large for this model"}}),
+        ),
+    ] {
+        let mut attempt = Attempt::new().await;
+        attempt.config.max_turns = 6;
+        let model = Model::new(
+            vec![truncated(), truncated(), rejection, truncated(), report()],
+            false,
+        )
+        .await;
+        let out = attempt
+            .run(&model, &[Arc::new(FinishReport(Workflow::Review))])
+            .await;
+        assert_eq!(out.termination, "reported", "{:?}", out.error);
+        // The rejected request did no work, so it does not use a turn.
+        assert_eq!(out.turns, 4);
+        let requests = model.finish().await;
+        assert_eq!(budgets(&requests), [16384, 32768, 65536, 32768, 32768]);
+        assert_eq!(requests[3]["input"], requests[0]["input"]);
+        // The backed-off budget is now the ceiling, so the next cut-off continues.
+        let last = requests[4]["input"].as_array().unwrap().last().unwrap();
+        assert!(
+            last.to_string()
+                .contains("stopped early (max_output_tokens)")
+        );
+        let backoff = attempt
+            .events()
+            .into_iter()
+            .find(|event| event["event"] == "output_budget" && event.get("error").is_some())
+            .unwrap();
+        assert_eq!(backoff["tokens"], 32768);
+    }
+}
+
+#[tokio::test]
+async fn a_bad_request_at_the_configured_budget_stays_fatal() {
+    let attempt = Attempt::new().await;
+    let model = Model::new(
+        vec![Reply::Http(
+            "400 Bad Request",
+            json!({"error":{"message":"unknown parameter"}}),
+        )],
+        false,
+    )
+    .await;
+    let out = attempt.run(&model, &[]).await;
+    assert_eq!(out.termination, "error");
+    assert!(out.error.unwrap().contains("unknown parameter"));
+    assert_eq!(model.finish().await.len(), 1);
 }
 
 #[tokio::test]

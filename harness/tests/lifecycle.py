@@ -1016,6 +1016,8 @@ exec "$REAL_DOCKER" "$@"
             self.assertEqual((winner / path).read_bytes(), (template / path).read_bytes(), path)
 
     def test_truncated_submission_and_stream_context_limit_recover_to_a_verified_proof(self):
+        # A turn cut off at the output limit is redone with twice the budget. A
+        # context error then backs the budget off before it compacts the history.
         requests = []
         def respond(body):
             requests.append(body)
@@ -1023,24 +1025,28 @@ exec "$REAL_DOCKER" "$@"
                 self.server.response_extra = {'status': 'incomplete', 'incomplete_details': {'reason': 'max_output_tokens'}}
                 return [message('partial reasoning'), dict(call('submit', {}), status='incomplete', call_id='premature')]
             if len(requests) == 2:
-                self.assertIn('max_output_tokens', body['input'][-1]['content'][0]['text'])
-                self.assertFalse(any(item.get('call_id') == 'premature' for item in body['input']))
+                self.assertEqual(body['input'], requests[0]['input'])
+                self.assertEqual(body['max_output_tokens'], 2 * requests[0]['max_output_tokens'])
                 self.server.response_extra = {}
                 self.server.disconnect_once = True
                 self.server.stream_prefix = [dict(type='error', **context_error()['error'])]
                 return []
             if len(requests) == 3:
+                self.assertEqual(body, requests[0])
+                return []
+            if len(requests) == 4:
                 self.assertEqual(body['tool_choice'], 'none')
                 self.server.stream_prefix = []
                 return [message('Resume the addition proofs.')]
-            self.assertEqual(len(requests), 4)
+            self.assertEqual(len(requests), 5)
             self.assertIn('Resume the addition proofs.', json.dumps(body['input']))
+            self.assertEqual(body['max_output_tokens'], requests[0]['max_output_tokens'])
             return [call('write_file', {'path': 'Proofs/Solution.lean', 'content': PROOF}), call('submit', {})]
 
         self.server.respond = respond
         result = self.run_harness('--no-shell')
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual([body['tool_choice'] for body in requests], ['auto', 'auto', 'none', 'auto'])
+        self.assertEqual([body['tool_choice'] for body in requests], ['auto', 'auto', 'auto', 'none', 'auto'])
         record, = self.records()
         self.assert_attempt_contract(record)
         self.assertEqual(record['status'], 'verified')

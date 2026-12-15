@@ -20,7 +20,7 @@ Set `BASE_URL` to the provider's final API base and `MODEL` to its served model 
 | --- | --- |
 | `LOGPROBS=false` | Allow responses without scored output tokens. The wrapper normally requires them. |
 | `MAX_TURNS` | Bound the number of turns. Context compaction preserves files, task instructions and a handoff, without resetting the turn limit. |
-| `MAX_OUTPUT_TOKENS` | Set the per-response allowance, including reasoning. Input plus output must fit the server's context window. |
+| `MAX_OUTPUT_TOKENS` | Set the per-response allowance, including reasoning. Input plus output must fit the server's context window. A response cut off at this limit before any tool call is redone with twice the allowance, up to 4 times this value, and the attempt keeps the raised allowance. If the server rejects a raised allowance, the attempt backs off. |
 | `RETRIEVAL=1` | Use an already configured [retrieval service](../tools/retrieval/README.md) on its internal network. |
 
 For wrapper defaults see [run.sh](../scripts/run.sh). For the complete controller options, run `harness/target/debug/harness --help` after building.

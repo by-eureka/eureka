@@ -8,7 +8,9 @@
 //! `--cache-dir`, proof requests are also memoized on disk, keyed by their exact
 //! bodies. Compaction summaries are captured with their own artifacts.
 
-use crate::responses::{Client, Completion, ContextLengthExceeded, Item, Usage, parse_arguments};
+use crate::responses::{
+    BadRequest, Client, Completion, ContextLengthExceeded, Item, Usage, parse_arguments,
+};
 use crate::tools::{Ctx, Ending, Tool, definition};
 use anyhow::{Context, Result};
 use serde_json::{Value, json};
@@ -16,6 +18,11 @@ use sha2::{Digest, Sha256};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Instant;
+
+/// A turn cut off at the output limit before any tool call is redone with twice the
+/// budget, up to this multiple of the configured one. Asking the model to continue
+/// instead restarts its thinking, since chat templates drop the cut-off reasoning.
+const OUTPUT_BUDGET_GROWTH: u32 = 4;
 
 #[derive(Clone, Debug)]
 pub struct AgentConfig {
@@ -89,6 +96,10 @@ async fn run_loop(
     let mut requests = 0;
     let mut compactions = 0;
     let mut compacted_since_response = false;
+    // A raised budget stays raised: a model that needed it once will need it again.
+    let base_budget = client.config.max_output_tokens;
+    let mut budget = base_budget;
+    let mut ceiling = base_budget.saturating_mul(OUTPUT_BUDGET_GROWTH);
 
     'turns: while outcome.turns < config.max_turns {
         if ctx.stop.is_cancelled() {
@@ -98,7 +109,10 @@ async fn run_loop(
         ctx.trace.check()?;
         outcome.turns += 1;
         requests += 1;
-        let body = client.body(instructions, &items, &specs, Some(&ctx.id));
+        let mut body = client.body(instructions, &items, &specs, Some(&ctx.id));
+        if budget != base_budget {
+            client.set_output_budget(&mut body, budget);
+        }
         let started = Instant::now();
         let request_file = ctx.artifacts.join(format!("request-{requests:04}.json"));
         if config.capture_requests {
@@ -124,6 +138,19 @@ async fn run_loop(
                 };
                 let c = match c {
                     Ok(c) => c,
+                    Err(error)
+                        if budget > base_budget
+                            && (error.is::<ContextLengthExceeded>()
+                                || error.is::<BadRequest>()) =>
+                    {
+                        // The raised budget may not fit the context window or the
+                        // provider's output cap. Back off and never raise it this far again.
+                        ceiling = (budget / 2).max(base_budget);
+                        budget = ceiling;
+                        ctx.trace.event(&ctx.id, "output_budget", json!({"turn": outcome.turns, "tokens": budget, "error": format!("{error:#}")}));
+                        outcome.turns -= 1;
+                        continue;
+                    }
                     Err(error)
                         if error.is::<ContextLengthExceeded>() && !compacted_since_response =>
                     {
@@ -195,6 +222,19 @@ async fn run_loop(
             })
             .collect();
         let incomplete = completion.incomplete.clone();
+        if calls.is_empty()
+            && incomplete.as_deref() == Some("max_output_tokens")
+            && budget < ceiling
+        {
+            // Redo the cut-off turn with more room. The model never sees it.
+            budget = budget.saturating_mul(2).min(ceiling);
+            ctx.trace.event(
+                &ctx.id,
+                "output_budget",
+                json!({"turn": outcome.turns, "tokens": budget}),
+            );
+            continue;
+        }
         // Function calls have to come before their outputs in the history.
         items.extend(completion.items);
         if calls.is_empty() {

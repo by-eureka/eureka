@@ -341,6 +341,20 @@ impl std::fmt::Display for ContextLengthExceeded {
 
 impl std::error::Error for ContextLengthExceeded {}
 
+/// An HTTP 400 that is not a context overflow. Providers cap output tokens
+/// differently and word the refusal differently, so the agent backs off an output
+/// budget it raised itself on this error; otherwise it is fatal like any 4xx.
+#[derive(Debug)]
+pub struct BadRequest(pub(crate) String);
+
+impl std::fmt::Display for BadRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for BadRequest {}
+
 // vLLM-based servers, including Amazon Bedrock's OpenAI-compatible endpoint,
 // report the limit only in the message, sometimes inside a stream error event.
 fn context_length_exceeded(error: &Value) -> bool {
@@ -476,22 +490,27 @@ impl Client {
         cache_key: Option<&str>,
     ) -> Value {
         let mut body = self.body(instructions, input, tools, cache_key);
-        let limit = self.config.max_output_tokens.min(8192);
+        self.set_output_budget(&mut body, self.config.max_output_tokens.min(8192));
         match self.config.wire {
-            Wire::Responses => {
-                body["max_output_tokens"] = limit.into();
-                body["tool_choice"] = "none".into();
-            }
+            Wire::Responses => body["tool_choice"] = "none".into(),
             Wire::Chat => {
-                body["max_tokens"] = limit.into();
                 if body.get("tools").is_some() {
                     body["tool_choice"] = "none".into();
                 }
             }
             // Converse has no choice that forbids tools; the instructions do.
-            Wire::Converse => body["inferenceConfig"]["maxTokens"] = limit.into(),
+            Wire::Converse => {}
         }
         body
+    }
+
+    /// Replace the output-token limit in a body built by `body`.
+    pub fn set_output_budget(&self, body: &mut Value, tokens: u32) {
+        match self.config.wire {
+            Wire::Responses => body["max_output_tokens"] = tokens.into(),
+            Wire::Chat => body["max_tokens"] = tokens.into(),
+            Wire::Converse => body["inferenceConfig"]["maxTokens"] = tokens.into(),
+        }
     }
 
     pub fn endpoint(&self) -> &str {
@@ -579,6 +598,9 @@ impl Client {
                 return Err(ContextLengthExceeded(format!("HTTP {status}: {text}")).into());
             }
             // Bad credentials/configuration remain fatal; never hide an arbitrary 400.
+            if status.as_u16() == 400 {
+                return Err(BadRequest(format!("HTTP {status}: {text}")).into());
+            }
             bail!("HTTP {status}: {text}");
         }
 
