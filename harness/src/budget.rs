@@ -2,10 +2,8 @@
 //! lock excludes other writers. Reserve before sending the request so a
 //! crash, a broken stream or cancellation cannot spend the same tokens twice.
 use crate::campaign::checkpoint;
-use anyhow::{Context, Result, ensure};
+use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
-use std::borrow::Cow;
 use std::{
     fs,
     path::PathBuf,
@@ -75,18 +73,7 @@ impl OutputBudget {
         state.pending == 0 && state.charged == state.limit
     }
 
-    pub(crate) async fn authorize(&self, body: &mut Cow<'_, Value>) -> Result<Reservation<'_>> {
-        let maximum = body["max_output_tokens"]
-            .as_u64()
-            .context("missing output cap")?;
-        let permit = self.reserve(maximum).await?;
-        if permit.tokens < maximum {
-            body.to_mut()["max_output_tokens"] = permit.tokens.into();
-        }
-        Ok(permit)
-    }
-
-    async fn reserve(&self, maximum: u64) -> Result<Reservation<'_>> {
+    pub(crate) async fn reserve(&self, maximum: u64) -> Result<Reservation<'_>> {
         ensure!(maximum > 0, "empty request budget");
         let mut changed = self.0.changed.subscribe();
         loop {
@@ -122,13 +109,6 @@ pub(crate) struct Reservation<'a> {
 }
 
 impl Reservation<'_> {
-    pub fn finish(self, response: Option<&Value>) -> Result<()> {
-        if let Some(tokens) = response.and_then(|r| r["usage"]["output_tokens"].as_u64()) {
-            self.settle(tokens)?;
-        }
-        Ok(())
-    }
-
     pub fn settle(self, used: u64) -> Result<()> {
         ensure!(
             used <= self.tokens,

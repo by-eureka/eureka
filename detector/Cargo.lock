@@ -524,6 +524,7 @@ dependencies = [
  "clap",
  "eventsource-stream",
  "futures",
+ "percent-encoding",
  "reqwest",
  "rmcp",
  "rusqlite",

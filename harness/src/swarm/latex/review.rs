@@ -303,6 +303,7 @@ fn detector_command(action: &str, runtime: &WorkerOptions) -> Result<Command> {
     command
         .arg(action)
         .env_remove("DEEPSEEK_API_KEY")
+        .env_remove("AWS_BEARER_TOKEN_BEDROCK")
         .env_remove("OPENAI_API_KEY");
     for header in &runtime.header_env {
         if let Some((_, variable)) = header.split_once('=') {

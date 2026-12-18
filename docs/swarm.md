@@ -4,7 +4,7 @@ Use the [PETSc example](../README.md#run-a-repository-swarm) to run a group of L
 
 ## Start from LaTeX
 
-Prepare the [dev runtime](../harness/deploy/README.md#setup) and export `DEEPSEEK_API_KEY`. Use one UTF-8 question per `.tex` file. The controller reads text directly. It takes only the immediate `.tex` files in a directory, rejects symlinks and pins the bytes in a private Git snapshot. Keep solutions outside the input directory.
+Prepare the [dev runtime](../harness/deploy/README.md#setup) and export `DEEPSEEK_API_KEY` or [configure another provider](runs.md#use-another-provider). Use one UTF-8 question per `.tex` file. The controller reads text directly. It takes only the immediate `.tex` files in a directory, rejects symlinks and pins the bytes in a private Git snapshot. Keep solutions outside the input directory.
 
 When the question refers to a named object without defining it, you can pass `--references runs/notes`. For `orbit.tex` put the definition and a citation in `runs/notes/orbit.md`. The note is optional for each question. At least one filename must match. Only matching regular UTF-8 notes enter the snapshot under `references/`. Keep answers and private data out of these files.
 
@@ -26,6 +26,18 @@ jq . runs/trial/results.json
 jq -r '.source_reading.statement, .card.readback, .rationale' \
   runs/trial/p001/translation-1/review/decision.json
 ~~~
+
+For Amazon Bedrock, set `AWS_REGION`, `MODEL` and `API_KEY_FILE` on the controller. After the same build and `source scripts/env.sh`, use this batch in place of the one above.
+
+~~~bash
+batch=(--input runs/questions --run runs/bedrock --packages "$PACKAGES" --image "$BEAM_IMAGE"
+       --wire-api converse --base-url "https://bedrock-runtime.${AWS_REGION}.amazonaws.com"
+       --model "$MODEL" --api-key-file "$API_KEY_FILE" --logprobs=false
+       --jobs 1 --max-output-tokens 8192)
+"$HARNESS" swarm latex "${batch[@]}" --review-only
+~~~
+
+This command spends model tokens on translation and review. Inspect `runs/bedrock/results.json` before continuing. For a Chat Completions model, use `--wire-api chat` and its [Chat base URL](runs.md#use-another-provider). All worker model overrides share that API and endpoint. The controller contacts Bedrock while the Lean sandboxes stay offline. Both routes use the same statement lock and comparator audit.
 
 Each question goes through `autoformalize`. The detector elaborates the proposed theorem and follows the definitions it uses. One reader gets these expressions without the source, comments or draft report. A second gets only the numbered source. A third sees the two originals and both readings and cites source lines and Lean declarations. All three use separate sessions with just `finish_report`. They have no Lean workspace, peer inbox or shell. An oversized packet fails review so that a summary cannot silently replace part of the question. The readers can share the same model and make the same mistake.
 

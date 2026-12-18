@@ -4,7 +4,7 @@ use super::Claim;
 use anyhow::{Context, Result, ensure};
 use harness::{
     agent::research::{PeerLimits, WebSearch},
-    responses::{Client, ModelConfig, OPENAI_URL, bearer_key},
+    responses::{Auth, Client, ModelConfig, OPENAI_URL, Wire},
 };
 use serde::{Deserialize, Serialize};
 use std::{
@@ -90,7 +90,8 @@ impl Settings {
             // Never forward a worker's headers or base URL to this provider.
             Provider::OpenAI => Client::new(ModelConfig {
                 base_url: OPENAI_URL.into(),
-                api_key: bearer_key(OPENAI_URL)?,
+                wire: Wire::Responses,
+                auth: Auth::Bearer(Wire::Responses.bearer_key(OPENAI_URL)?),
                 model: self.model.clone(),
                 effort: self.effort.clone(),
                 max_output_tokens: self.max_output_tokens.get(),

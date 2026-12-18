@@ -22,21 +22,17 @@ the handoff, under 1500 words.";
 /// if even the freshly compacted conversation cannot fit the provider's window.
 pub(crate) async fn compact(
     client: &Client,
-    request: &Value,
+    mut history: Vec<Item>,
+    tools: &[Value],
     ctx: &Ctx,
     number: usize,
     capture: bool,
     usage: &mut Usage,
 ) -> Result<Vec<Item>> {
-    let mut body = request.clone();
-    let input = body["input"]
-        .as_array_mut()
-        .context("missing conversation")?;
-    let first = input.first().context("missing initial task")?;
-    let task: Item = serde_json::from_value(first.clone()).context("decode initial task")?;
-    let instruction = Item::user("Write the continuation handoff now.");
-    input.push(serde_json::to_value(instruction)?);
-    body["instructions"] = SUMMARY_INSTRUCTIONS.into();
+    let task = history.first().context("missing initial task")?.clone();
+    history.push(Item::user("Write the continuation handoff now."));
+    let mut body = client.summary_body(SUMMARY_INSTRUCTIONS, &history, tools, Some(&ctx.id));
+    history.pop(); // Snapshots and fallback excerpts contain the original conversation.
     let dir = ctx.artifacts.join(format!("compaction-{number:04}"));
     std::fs::create_dir(&dir)?;
     for path in &ctx.proof_files {
@@ -53,16 +49,17 @@ pub(crate) async fn compact(
         artifact(&dest, &bytes)?;
     }
     if capture {
-        json_artifact(&dir.join("history.json"), &request["input"])?;
+        json_artifact(&dir.join("history.json"), &history)?;
     }
-    ctx.trace.event(&ctx.id, "compaction_start", json!({
-        "number": number, "items_before": request["input"].as_array().map(Vec::len), "artifacts": dir,
-    }));
+    ctx.trace.event(
+        &ctx.id,
+        "compaction_start",
+        json!({
+            "number": number, "items_before": history.len(), "artifacts": dir,
+        }),
+    );
 
-    // Reserving a short answer usually fits where the normal 300k output reserve
-    // does not. Keep tool definitions for historical calls, but forbid new calls.
-    body["max_output_tokens"] = client.config.max_output_tokens.min(8192).into();
-    body["tool_choice"] = "none".into();
+    // A shorter output reservation may let the original history fit.
     let mut summary = None;
     for pass in 0..2 {
         let stem = format!("summary-{}", pass + 1);
@@ -108,13 +105,14 @@ pub(crate) async fn compact(
         }
         // One large tool result can fill even the summary request. Use bounded
         // excerpts as plain text, never dangling function-call/output items.
-        body["input"] = serde_json::to_value([Item::user(excerpt(&request["input"])?)])?;
+        let excerpt = [Item::user(excerpt(&history)?)];
+        body = client.summary_body(SUMMARY_INSTRUCTIONS, &excerpt, tools, Some(&ctx.id));
     }
     // If reasoning used the summary's output budget, preserve recent raw state
     // instead. This fallback adds no claims and the saved file is still intact.
     let summary = match summary {
         Some(text) => text,
-        None => excerpt(&request["input"])?,
+        None => excerpt(&history)?,
     };
     let handoff = format!(
         "Conversation compacted. Continue the original task; do not give up. \
@@ -139,7 +137,7 @@ pub(crate) async fn compact(
     Ok(vec![task, Item::user(handoff)])
 }
 
-fn excerpt(items: &Value) -> Result<String> {
+fn excerpt(items: &[Item]) -> Result<String> {
     let text = serde_json::to_string(items)?;
     let limit = 32 * 1024;
     if text.len() <= 2 * limit {

@@ -17,6 +17,7 @@ rustix = { version = "1", features = ["fs"] }
 clap = { version = "4", features = ["derive"] }
 eventsource-stream = "0.2"
 futures = "0.3"
+percent-encoding = "2"
 reqwest = { version = "0.12", default-features = false, features = ["json", "stream", "rustls-tls"] }
 # Pinned to a commit; beam.rs is written against this version's API.
 rmcp = { git = "https://github.com/modelcontextprotocol/rust-sdk", rev = "3e636cab26c013eca5131103c03d20237f12c4df", default-features = false, features = ["client", "transport-child-process"] }

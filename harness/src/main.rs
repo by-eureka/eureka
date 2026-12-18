@@ -8,7 +8,7 @@ use anyhow::{Context, Result};
 use clap::{CommandFactory, FromArgMatches, Parser};
 mod swarm;
 use harness::agent::AgentConfig;
-use harness::responses::{Client, ModelConfig, bearer_key, headers_from_env};
+use harness::responses::{Auth, Client, ModelConfig, Wire, headers_from_env};
 use harness::runtime;
 use harness::sandbox::SandboxSpec;
 use harness::search::{Harness, SwarmTask};
@@ -112,8 +112,14 @@ struct WorkerOptions {
     #[arg(long, default_value_t = 2.0)]
     cpus: f32,
     /// Model endpoint (defaults to https://api.deepseek.com). Required with custom headers.
-    #[arg(long)]
+    #[arg(long, required_if_eq("wire_api", "converse"))]
     base_url: Option<String>,
+    /// Model API. Bedrock Converse needs a regional runtime base URL and --logprobs=false.
+    #[arg(long, value_enum, default_value_t = Wire::Responses)]
+    wire_api: Wire,
+    /// Reread a bearer key on the controller before every HTTP request, including retries.
+    #[arg(long, conflicts_with = "no_bearer_auth")]
+    api_key_file: Option<PathBuf>,
     #[arg(long, default_value = "deepseek-flash")]
     model: String,
     /// Do not send an Authorization: Bearer header to the model provider.
@@ -127,7 +133,7 @@ struct WorkerOptions {
         requires = "base_url"
     )]
     header_env: Vec<String>,
-    /// Reasoning effort: none, low, high, max.
+    /// Reasoning effort. Chat also accepts a numeric budget or an empty value to omit it.
     #[arg(long, default_value = "high")]
     effort: String,
     #[arg(long, default_value_t = 60)]
@@ -179,15 +185,18 @@ impl WorkerOptions {
             .base_url
             .as_deref()
             .unwrap_or("https://api.deepseek.com");
-        let api_key = if self.no_bearer_auth {
-            String::new()
+        let auth = if self.no_bearer_auth {
+            Auth::None
+        } else if let Some(file) = &self.api_key_file {
+            Auth::KeyFile(file.clone())
         } else {
-            bearer_key(base_url)?
+            Auth::Bearer(self.wire_api.bearer_key(base_url)?)
         };
         let mut client = Client::new_with_headers(
             ModelConfig {
                 base_url: base_url.to_owned(),
-                api_key,
+                wire: self.wire_api,
+                auth,
                 model: self.model.clone(),
                 effort: self.effort.clone(),
                 max_output_tokens: self.max_output_tokens,
@@ -195,7 +204,6 @@ impl WorkerOptions {
                 idle_timeout: Duration::from_secs(60 * 60),
                 max_attempts: 5,
             },
-            !self.no_bearer_auth,
             headers_from_env(&self.header_env)?,
         )?;
         client.budget.clone_from(&self.budget);

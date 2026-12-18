@@ -108,6 +108,53 @@ fn parse(extra: &[&str]) -> Cli {
 }
 
 #[test]
+fn bedrock_configuration_is_explicit_and_logprobs_are_checked_before_dispatch() -> Result<()> {
+    let base = "https://bedrock-runtime.us-west-2.amazonaws.com";
+    let args = |extra: &[&str]| {
+        Cli::try_parse_from(
+            [
+                "harness",
+                "--template",
+                ".",
+                "--packages",
+                ".",
+                "--store",
+                ".",
+                "--wire-api",
+                "converse",
+                "--api-key-file",
+                "private/key",
+            ]
+            .into_iter()
+            .chain(extra.iter().copied()),
+        )
+    };
+    assert_eq!(
+        args(&[]).unwrap_err().kind(),
+        clap::error::ErrorKind::MissingRequiredArgument
+    );
+    assert_eq!(
+        args(&["--base-url", base, "--no-bearer-auth"])
+            .unwrap_err()
+            .kind(),
+        clap::error::ErrorKind::ArgumentConflict
+    );
+    let runtime = args(&["--base-url", base])?.runtime;
+    let error = runtime
+        .model_client()
+        .err()
+        .expect("Converse cannot return logprobs");
+    assert!(error.to_string().contains("--logprobs=false"));
+    let client = args(&["--base-url", base, "--logprobs=false"])?
+        .runtime
+        .model_client()?;
+    assert_eq!(client.config.wire, Wire::Converse);
+    assert!(matches!(client.config.auth,Auth::KeyFile(path) if path == Path::new("private/key")));
+    assert_eq!(parse(&[]).runtime.wire_api, Wire::Responses);
+    Ok(())
+}
+
+#[test]
 fn workflow_options_require_the_matching_workflow() {
     for (flag, expected) in [
         (

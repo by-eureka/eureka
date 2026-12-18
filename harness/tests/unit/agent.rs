@@ -1195,7 +1195,7 @@ async fn an_invalid_scored_response_is_captured_but_a_later_attempt_can_recover_
     let key = cache_path(
         &attempt.config,
         &attempt.capture("request-0001.json"),
-        model.client.endpoint(),
+        &model.client.cache_endpoint(),
     )
     .unwrap();
     assert!(
@@ -1284,7 +1284,7 @@ async fn cache_storage_failures_allow_the_attempt_to_finish_without_partial_entr
                 .client
                 .body(RULES, &[Item::user(TASK)], &[], Some(&attempt.ctx.id));
             fs::create_dir_all(
-                cache_path(&attempt.config, &body, model.client.endpoint()).unwrap(),
+                cache_path(&attempt.config, &body, &model.client.cache_endpoint()).unwrap(),
             )
             .unwrap();
         }
@@ -1349,7 +1349,12 @@ async fn a_tool_watchdog_on_the_final_turn_records_cancellation() {
         incomplete: None,
         response: None,
     };
-    store_completion(&attempt.config, &body, &response, model.client.endpoint());
+    store_completion(
+        &attempt.config,
+        &body,
+        &response,
+        &model.client.cache_endpoint(),
+    );
     tokio::time::pause();
     let out = attempt.run(&model, &[stalled]).await;
     tokio::time::resume();
@@ -1534,26 +1539,21 @@ async fn provider_failure_and_unscored_summary_preserve_only_completed_usage() {
 async fn compaction_rejects_missing_tasks_before_allocating_snapshots_or_calling_the_provider() {
     let attempt = Attempt::new().await;
     let model = Model::new(vec![], false).await;
-    for (input, reason) in [
-        (Value::Null, "missing conversation"),
-        (json!([]), "missing initial task"),
-        (json!([{"type":"missing"}]), "decode initial task"),
-    ] {
-        let mut usage = Usage::default();
-        let error = crate::compaction::compact(
-            &model.client,
-            &json!({"input":input}),
-            &attempt.ctx,
-            1,
-            true,
-            &mut usage,
-        )
-        .await
-        .unwrap_err();
-        assert!(error.to_string().contains(reason));
-        assert_eq!(usage.input_tokens, 0);
-        assert!(!attempt.ctx.artifacts.join("compaction-0001").exists());
-    }
+    let mut usage = Usage::default();
+    let error = crate::compaction::compact(
+        &model.client,
+        vec![],
+        &[],
+        &attempt.ctx,
+        1,
+        true,
+        &mut usage,
+    )
+    .await
+    .unwrap_err();
+    assert!(error.to_string().contains("missing initial task"));
+    assert_eq!(usage.input_tokens, 0);
+    assert!(!attempt.ctx.artifacts.join("compaction-0001").exists());
     model.finish().await;
 }
 
@@ -1575,4 +1575,54 @@ async fn an_unwritable_response_capture_keeps_usage_and_prevents_tool_execution(
     assert!(attempt.ctx.ending.lock().unwrap().is_none());
     assert!(!attempt.ctx.artifacts.join("response-0001.tmp").exists());
     model.finish().await;
+}
+
+#[tokio::test]
+async fn bedrock_workers_keep_the_task_and_share_the_proof_cap_across_compaction() -> Result<()> {
+    use crate::responses::Wire;
+    let chat = Reply::Events(vec![json!({
+        "choices": [{"delta": {"content": "Check lemma two."}, "finish_reason": "stop"}],
+        "usage": {"completion_tokens": 1},
+    })]);
+    let converse = Reply::Http(
+        "200 OK",
+        json!({
+            "output": {"message": {"content": [{"text": "Check lemma two."}]}},
+            "stopReason": "end_turn",
+            "usage": {"outputTokens": 1},
+        }),
+    );
+    for (wire, cap, summary) in [
+        (Wire::Chat, "/max_tokens", chat),
+        (Wire::Converse, "/inferenceConfig/maxTokens", converse),
+    ] {
+        let submit = crate::model_fixture::tool_turn(wire, vec![call("submit", "a", json!({}))]);
+        let attempt = Attempt::new().await;
+        let ledger = attempt.dir.path().join("proof-budget.json");
+        let mut model =
+            Model::on_wire(wire, vec![Reply::ContextLimit, summary, submit], false).await;
+        model.client.budget = crate::budget::OutputBudget::open(ledger.clone(), Some(8))?;
+        let out = attempt.run(&model, &[Arc::new(Submit)]).await;
+        assert_eq!(out.termination, Termination::Submitted, "{:?}", out.error);
+        assert_eq!((out.turns, out.usage.output_tokens), (1, 8));
+        let requests = model.finish().await;
+        let limits: Vec<_> = requests
+            .iter()
+            .map(|r| r.pointer(cap).unwrap().as_u64().unwrap())
+            .collect();
+        assert_eq!(limits, [8, 8, 7]);
+        if wire == Wire::Chat {
+            assert_eq!(requests[1]["tool_choice"], "none");
+        } else {
+            assert_eq!(
+                requests[1]["toolConfig"]["tools"][0]["toolSpec"]["name"],
+                "submit"
+            );
+        }
+        let handoff = requests[2]["messages"].to_string();
+        assert!(handoff.contains(TASK) && handoff.contains("Check lemma two."));
+        let balance: Value = serde_json::from_slice(&fs::read(ledger)?)?;
+        assert_eq!(balance, json!({"limit":8,"charged":8,"reported":8}));
+    }
+    Ok(())
 }

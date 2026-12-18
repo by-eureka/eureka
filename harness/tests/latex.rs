@@ -1803,3 +1803,66 @@ async fn a_counterexample_to_an_answer_goes_back_to_translation() -> Result<()> 
     assert_eq!(read("results.json")?["q.tex"]["status"], "error");
     Ok(())
 }
+
+#[tokio::test]
+#[ignore = "requires development Docker image, detector and HARNESS_PACKAGES"]
+async fn bedrock_routes_preserve_statement_review_and_the_lean_release_check() -> Result<()> {
+    use responses::Wire;
+    let dir = tempfile::tempdir()?;
+    let source = dir.path().join("p.tex");
+    fs::write(&source, SOURCE)?;
+    let statement = TARGET.replace("answer", "Swarm.proposal");
+    let solution = SOLUTION.replace("answer", "Swarm.proposal");
+
+    for (wire, flag) in [(Wire::Chat, "chat"), (Wire::Converse, "converse")] {
+        let work = dir.path().join(flag);
+        let turns = reviewed(
+            &statement,
+            SOURCE,
+            "One plus one is two in Nat.",
+            "faithful",
+            "The sum is over natural numbers.",
+        );
+        let replies = turns
+            .into_iter()
+            .chain([proof(&solution)])
+            .map(|turn| {
+                let Reply::Items(calls) = turn else {
+                    panic!("expected tool calls")
+                };
+                model_fixture::tool_turn(wire, calls)
+            })
+            .collect();
+        let model = Model::on_wire(wire, replies, false).await;
+        let out = batch(&work, &model.client.config.base_url)?
+            .args(["--wire-api", flag, "--model", "proof-model"])
+            .args([
+                "--library",
+                "core",
+                "--jobs",
+                "1",
+                "--proof-tokens",
+                "10",
+                "--input",
+            ])
+            .arg(&source)
+            .output()
+            .await?;
+        ensure!(
+            out.status.success(),
+            "{flag}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let requests = model.finish().await;
+        assert_eq!(requests.len(), 5);
+        assert!(!requests[1]["messages"].to_string().contains(SOURCE));
+        assert!(requests[2]["messages"].to_string().contains(SOURCE));
+        let release: Value = serde_json::from_slice(&fs::read(work.join("results.json"))?)?;
+        let proof = &release["p.tex"];
+        assert_eq!(proof["status"], "verified");
+        assert_eq!(proof["sha256"], digest(solution.as_bytes()));
+        let audit: Value = serde_json::from_slice(&fs::read(proof["audit"].as_str().unwrap())?)?;
+        assert_eq!(audit["open_evidence"], json!([]));
+    }
+    Ok(())
+}

@@ -1,4 +1,4 @@
-use super::responses::{Client, ModelConfig};
+use super::responses::{Auth, Client, ModelConfig, Wire};
 use serde_json::{Value, json};
 use std::time::Duration;
 use tokio::{
@@ -45,13 +45,77 @@ pub(crate) fn message(text: &str) -> Value {
     json!({"type":"message","role":"assistant","content":[{"type":"output_text","text":text}]})
 }
 
+/// Render one complete tool turn on the selected API. The default Responses
+/// fixture also reports seven output tokens per turn.
+pub(crate) fn tool_turn(wire: Wire, calls: Vec<Value>) -> Reply {
+    match wire {
+        Wire::Responses => Reply::Items(calls),
+        Wire::Chat => {
+            let tools: Vec<_> = calls
+                .iter()
+                .enumerate()
+                .map(|(index, call)| {
+                    json!({
+                        "index": index,
+                        "id": call["call_id"],
+                        "type": "function",
+                        "function": {"name": call["name"], "arguments": call["arguments"]},
+                    })
+                })
+                .collect();
+            Reply::Events(vec![json!({
+                "choices": [{"delta": {"tool_calls": tools}, "finish_reason": "tool_calls"}],
+                "usage": {"completion_tokens": 7},
+            })])
+        }
+        Wire::Converse => {
+            let content: Vec<_> = calls
+                .iter()
+                .map(|call| {
+                    let args: Value =
+                        serde_json::from_str(call["arguments"].as_str().unwrap()).unwrap();
+                    json!({"toolUse": {
+                        "toolUseId": call["call_id"], "name": call["name"], "input": args,
+                    }})
+                })
+                .collect();
+            Reply::Http(
+                "200 OK",
+                json!({
+                    "output": {"message": {"role": "assistant", "content": content}},
+                    "stopReason": "tool_use",
+                    "usage": {"outputTokens": 7},
+                }),
+            )
+        }
+    }
+}
+
 pub(crate) struct Model {
     pub(crate) client: Client,
     server: JoinHandle<Vec<Value>>,
 }
 
+pub(crate) fn config(wire: Wire) -> ModelConfig {
+    ModelConfig {
+        base_url: "http://127.0.0.1:1/v1".into(),
+        auth: Auth::Bearer("fixture".into()),
+        wire,
+        model: "proof-model".into(),
+        effort: "low".into(),
+        max_output_tokens: 16384,
+        logprobs: false,
+        idle_timeout: Duration::from_secs(5),
+        max_attempts: 1,
+    }
+}
+
 impl Model {
     pub(crate) async fn new(replies: Vec<Reply>, logprobs: bool) -> Self {
+        Self::on_wire(Wire::Responses, replies, logprobs).await
+    }
+
+    pub(crate) async fn on_wire(wire: Wire, replies: Vec<Reply>, logprobs: bool) -> Self {
         let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
         let url = format!("http://{}/v1", listener.local_addr().unwrap());
         let server = tokio::spawn(async move {
@@ -63,7 +127,12 @@ impl Model {
                 let mut headers = Vec::new();
                 let mut line = String::new();
                 reader.read_line(&mut line).await.unwrap();
-                assert_eq!(line, "POST /v1/responses HTTP/1.1\r\n");
+                let path = match wire {
+                    Wire::Responses => "responses",
+                    Wire::Chat => "chat/completions",
+                    Wire::Converse => "model/proof-model/converse",
+                };
+                assert_eq!(line, format!("POST /v1/{path} HTTP/1.1\r\n"));
                 loop {
                     line.clear();
                     assert_ne!(reader.read_line(&mut line).await.unwrap(), 0);
@@ -120,13 +189,8 @@ impl Model {
         });
         let client = Client::new(ModelConfig {
             base_url: url,
-            api_key: "fixture".into(),
-            model: "proof-model".into(),
-            effort: "low".into(),
-            max_output_tokens: 16384,
             logprobs,
-            idle_timeout: Duration::from_secs(5),
-            max_attempts: 1,
+            ..config(wire)
         })
         .unwrap();
         Self { client, server }

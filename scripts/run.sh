@@ -6,7 +6,8 @@
 # Settings (environment):
 #   BASE_URL, MODEL        endpoint and model (default: DeepSeek's API, deepseek-flash)
 #   DEEPSEEK_API_KEY       prompted for if missing. Use OPENAI_API_KEY for api.openai.com.
-#   API_KEY_FILE           read the API key from this file instead
+#   AWS_BEARER_TOKEN_BEDROCK   for Amazon Bedrock endpoints
+#   API_KEY_FILE           controller rereads this file before each request
 #   NO_BEARER_AUTH=true    skip the provider bearer key (also accepts --no-bearer-auth)
 #   MAX_TURNS              default 200
 #   MAX_OUTPUT_TOKENS      default 200000, reasoning included; input plus output
@@ -52,21 +53,21 @@ fi
 configure_auth() {
     local key=DEEPSEEK_API_KEY destination=${BASE_URL:-} previous=''
     for arg in "$@"; do
-        [[ "$arg" != --no-bearer-auth ]] || return 0
+        case "$arg" in --no-bearer-auth|--api-key-file|--api-key-file=*) return 0 ;; esac
         if [[ "$previous" == --base-url ]]; then destination=$arg; fi
         if [[ "$arg" == --base-url=* ]]; then destination=${arg#*=}; fi
         previous=$arg
     done
     if [[ ${destination,,} =~ ^https://api\.openai\.com\.?(:443)?(/|$) ]]; then
         key=OPENAI_API_KEY
+    elif [[ ${destination,,} =~ ^https://bedrock-(runtime(-fips)?|mantle)\. ]]; then
+        # The controller validates the full hostname before selecting a token.
+        key=AWS_BEARER_TOKEN_BEDROCK
     fi
     if [ "${NO_BEARER_AUTH:-false}" = true ]; then
         args+=(--no-bearer-auth)
     elif [ -n "${API_KEY_FILE:-}" ]; then
-        local value
-        value=$(cat "$API_KEY_FILE")
-        printf -v "$key" '%s' "$value"
-        export "$key"
+        args+=(--api-key-file "$API_KEY_FILE")
     elif [ -z "${!key:-}" ]; then
         read -rsp 'API key: ' "$key"
         echo

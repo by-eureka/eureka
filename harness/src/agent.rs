@@ -246,8 +246,13 @@ async fn run_loop(
         Tools::Report(_, Some(resources)) => resources.web_search.as_ref().map(|s| s.session()),
         _ => None,
     };
+    anyhow::ensure!(
+        web.is_none() || client.config.wire == crate::responses::Wire::Responses,
+        "provider web search requires the Responses API"
+    );
     let accepts_report = specs.iter().any(|tool| tool["name"] == "finish_report");
     let can_probe = specs.iter().any(|tool| tool["name"] == "lean_check");
+    let cache_endpoint = client.cache_endpoint();
     let mut items = vec![Item::user(prompt)];
     let mut requests = 0;
     let mut compactions = 0;
@@ -314,7 +319,7 @@ async fn run_loop(
         }
         ctx.trace.event(ctx.id, "model_start", json!({"turn": outcome.turns, "request_number": requests, "request": config.capture_requests.then_some(&request_file)}));
         // Older controllers could cache a response before checking its required scores.
-        let previous = cached_completion(config, &body, client.endpoint())
+        let previous = cached_completion(config, &body, &cache_endpoint)
             .filter(|c| !client.config.logprobs || c.require_logprobs().is_ok());
         let (completion, cached) = match previous {
             Some(c) => (c, true),
@@ -343,11 +348,12 @@ async fn run_loop(
                             return Err(error)
                                 .context("complete packet exceeds the context window");
                         };
+                        drop(body);
                         compactions += 1;
                         items = tokio::select! {
                             biased;
                             _ = ctx.stop.cancelled() => { return Ok(Termination::Cancelled); }
-                            result = crate::compaction::compact(client, &body, workspace,
+                            result = crate::compaction::compact(client, items, &specs, workspace,
                                 compactions, config.capture_requests, &mut outcome.usage) => result?,
                         };
                         compacted_since_response = true;
@@ -396,7 +402,7 @@ async fn run_loop(
             if client.config.logprobs {
                 completion.require_logprobs()?;
             }
-            store_completion(config, &body, &completion, client.endpoint());
+            store_completion(config, &body, &completion, &cache_endpoint);
         }
         if let Some(text) = completion
             .items

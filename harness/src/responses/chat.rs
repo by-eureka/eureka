@@ -1,0 +1,289 @@
+//! Translate Chat Completions to the conversation used by Lean workers.
+//! A streamed tool call is provisional until the choice finishes.
+
+use super::{Attempt, Completion, Content, Item, ModelConfig};
+use anyhow::{Result, ensure};
+use serde::Deserialize;
+use serde_json::{Map, Value, json};
+
+pub(super) fn body(
+    config: &ModelConfig,
+    instructions: &str,
+    input: &[Item],
+    tools: &[Value],
+) -> Value {
+    let mut body = json!({
+        "model": config.model,
+        "stream": true,
+        "stream_options": {"include_usage": true},
+        "messages": messages(instructions, input),
+        "max_tokens": config.max_output_tokens,
+    });
+    // SGLang also supports an integer effort budget. Some gateways reject the field.
+    if !config.effort.is_empty() {
+        body["reasoning_effort"] = match config.effort.parse::<u32>() {
+            Ok(budget) => budget.into(),
+            Err(_) => config.effort.as_str().into(),
+        };
+    }
+    if !tools.is_empty() {
+        body["tools"] = tools.iter().map(|tool| json!({"type": "function", "function": {
+            "name": tool["name"], "description": tool["description"], "parameters": tool["parameters"],
+        }})).collect();
+        body["tool_choice"] = "auto".into();
+        body["parallel_tool_calls"] = true.into();
+    }
+    if config.logprobs {
+        body["logprobs"] = true.into();
+    }
+    body
+}
+
+fn messages(instructions: &str, input: &[Item]) -> Vec<Value> {
+    let mut messages = vec![json!({"role": "system", "content": instructions})];
+    let mut reasoning = None;
+    for item in input {
+        match item {
+            // DeepSeek needs the exact reasoning_content of the assistant turn
+            // on tool continuations. Other providers' private state stays local.
+            Item::Reasoning { rest } => {
+                reasoning = rest.get("reasoning_content");
+                continue;
+            }
+            Item::Message { role, content, .. } => {
+                messages.push(json!({"role": role, "content": Content::join(content)}));
+            }
+            Item::FunctionCall {
+                call_id,
+                name,
+                arguments,
+                ..
+            } => {
+                let call = json!({"id": call_id, "type": "function",
+                    "function": {"name": name, "arguments": replayable(arguments)}});
+                // Text and parallel calls from one turn form a single message.
+                let last = messages.last_mut().unwrap();
+                if last["role"] == "assistant" && reasoning.is_none() {
+                    match last["tool_calls"].as_array_mut() {
+                        Some(calls) => calls.push(call),
+                        None => last["tool_calls"] = json!([call]),
+                    }
+                } else {
+                    messages
+                        .push(json!({"role": "assistant", "content": null, "tool_calls": [call]}));
+                }
+            }
+            Item::FunctionCallOutput { call_id, output } => {
+                messages.push(json!({"role": "tool", "tool_call_id": call_id, "content": output}));
+            }
+            Item::WebSearchCall { .. } => continue,
+        }
+        if let Some(text) = reasoning.take() {
+            let message = messages.last_mut().unwrap();
+            if message["role"] == "assistant" {
+                message["reasoning_content"] = text.clone();
+            }
+        }
+    }
+    messages
+}
+
+// A rejected tool call (e.g. an unescaped LaTeX backslash) must not make every
+// subsequent request fail. Preserve the offending text inside valid JSON.
+fn replayable(arguments: &str) -> String {
+    if arguments.trim().is_empty() {
+        "{}".into()
+    } else if serde_json::from_str::<Value>(arguments).is_ok() {
+        arguments.into()
+    } else {
+        json!({"invalid_arguments": arguments}).to_string()
+    }
+}
+
+#[derive(Deserialize)]
+struct Chunk {
+    #[serde(default)]
+    choices: Vec<Choice>,
+    usage: Option<Value>,
+    error: Option<Value>,
+}
+
+#[derive(Deserialize)]
+struct Choice {
+    #[serde(default)]
+    index: u32,
+    delta: Delta,
+    finish_reason: Option<String>,
+    #[serde(default)]
+    logprobs: Value,
+}
+
+#[derive(Deserialize)]
+struct Delta {
+    content: Option<String>,
+    reasoning: Option<String>,
+    reasoning_content: Option<String>,
+    tool_calls: Option<Vec<CallDelta>>,
+}
+
+#[derive(Deserialize)]
+struct CallDelta {
+    index: Option<usize>,
+    id: Option<String>,
+    function: Function,
+}
+
+#[derive(Deserialize)]
+struct Function {
+    name: Option<String>,
+    arguments: Option<String>,
+}
+
+#[derive(Default)]
+struct Call {
+    id: String,
+    name: String,
+    arguments: String,
+}
+
+#[derive(Default)]
+pub(super) struct Stream {
+    text: String,
+    reasoning: String,
+    reasoning_content: Option<String>,
+    calls: Vec<Call>,
+    logprobs: Vec<Value>,
+    finish: Option<String>,
+    usage: Value,
+}
+
+impl Stream {
+    pub(super) fn push(&mut self, data: &str) -> Result<()> {
+        let chunk: Chunk = serde_json::from_str(data)?;
+        if let Some(error) = chunk.error {
+            return Err(super::stream_error(&error));
+        }
+        if let Some(usage) = chunk.usage {
+            self.usage = usage;
+        }
+        // A final usage-only chunk has no choices. Combining two candidate
+        // completions could splice unrelated tool calls into a single action.
+        ensure!(chunk.choices.len() <= 1, "multiple chat choices");
+        for choice in chunk.choices {
+            ensure!(
+                choice.index == 0 && self.finish.is_none(),
+                "unexpected chat choice"
+            );
+            let delta = choice.delta;
+            if let Some(text) = delta.content {
+                self.text.push_str(&text);
+            }
+            if let Some(text) = delta.reasoning {
+                self.reasoning.push_str(&text);
+            }
+            if let Some(text) = delta.reasoning_content {
+                self.reasoning_content
+                    .get_or_insert_default()
+                    .push_str(&text);
+            }
+            for call in delta.tool_calls.unwrap_or_default() {
+                self.call(call)?;
+            }
+            if let Some(scores) = choice.logprobs["content"].as_array() {
+                self.logprobs.extend_from_slice(scores);
+            }
+            self.finish = choice.finish_reason;
+        }
+        Ok(())
+    }
+
+    fn call(&mut self, delta: CallDelta) -> Result<()> {
+        let index = match delta.index {
+            Some(index) => index,
+            None if delta.id.is_some() || delta.function.name.is_some() => self.calls.len(),
+            None => {
+                ensure!(self.calls.len() == 1, "ambiguous unindexed tool call");
+                0
+            }
+        };
+        ensure!(
+            index <= self.calls.len(),
+            "tool call index {index} skips a call"
+        );
+        if index == self.calls.len() {
+            self.calls.push(Call::default());
+        }
+        let call = &mut self.calls[index];
+        // Some servers repeat identifiers. A changed identifier is ambiguous.
+        if let Some(id) = delta.id {
+            ensure!(call.id.is_empty() || call.id == id, "tool call ID changed");
+            call.id = id;
+        }
+        if let Some(name) = delta.function.name {
+            ensure!(
+                call.name.is_empty() || call.name == name,
+                "tool name changed"
+            );
+            call.name = name;
+        }
+        if let Some(args) = delta.function.arguments {
+            call.arguments.push_str(&args);
+        }
+        Ok(())
+    }
+
+    pub(super) fn finish(self) -> Result<Attempt> {
+        let stop = self.finish.as_deref().unwrap_or_default();
+        let incomplete = match stop {
+            "stop" if self.calls.is_empty() => None,
+            "tool_calls" if !self.calls.is_empty() => None,
+            "length" => Some("max_output_tokens"),
+            "content_filter" => Some("content_filter"),
+            _ => {
+                return Ok(Attempt::Retry(format!(
+                    "missing or invalid chat finish reason: {stop}"
+                )));
+            }
+        };
+        let mut items = Vec::new();
+        let mut rest = Map::new();
+        if let Some(text) = self.reasoning_content {
+            rest.insert("reasoning_content".into(), text.into());
+        }
+        if !self.reasoning.is_empty() {
+            rest.insert("reasoning".into(), self.reasoning.into());
+        }
+        if !rest.is_empty() {
+            items.push(Item::Reasoning { rest });
+        }
+        if !self.text.is_empty() {
+            items.push(Item::assistant(self.text));
+        }
+        // Parallel calls can be interleaved. A length stop confirms none of them.
+        if incomplete.is_none() {
+            for call in self.calls {
+                items.push(Item::FunctionCall {
+                    call_id: call.id,
+                    name: call.name,
+                    arguments: call.arguments,
+                    rest: Map::new(),
+                });
+            }
+        }
+        let usage = &self.usage;
+        let cached = usage["prompt_tokens_details"]["cached_tokens"]
+            .as_u64()
+            .or_else(|| usage["prompt_cache_hit_tokens"].as_u64());
+        let normalized = json!({
+            "input_tokens": usage["prompt_tokens"],
+            "input_tokens_details": {"cached_tokens": cached},
+            "output_tokens": usage["completion_tokens"],
+            "output_tokens_details": {"reasoning_tokens": usage["completion_tokens_details"]["reasoning_tokens"]},
+        });
+        Completion::translated(items, normalized, usage, stop, incomplete, self.logprobs)
+    }
+}
+
+#[cfg(test)]
+#[path = "../../tests/unit/chat.rs"]
+mod tests;
