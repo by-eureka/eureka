@@ -514,6 +514,36 @@ async fn a_withdrawn_key_stops_before_dispatch_and_releases_the_reservation() ->
     Ok(())
 }
 
+#[tokio::test]
+async fn an_sglang_context_error_compacts_only_on_the_chat_wire() -> Result<()> {
+    let sglang = || {
+        Reply::Http(
+            "400 Bad Request",
+            json!({
+                "object": "error", "type": "BadRequestError", "param": null, "code": 400,
+                "message": "The input (600000 tokens) is longer than the model's context length (524288 tokens).",
+            }),
+        )
+    };
+    for (wire, compacts) in [(Wire::Chat, true), (Wire::Responses, false)] {
+        let model = Model::on_wire(wire, vec![sglang()], false).await;
+        let dir = tempfile::tempdir()?;
+        let trace = Trace::open(&dir.path().join("trace.jsonl"))?;
+        let body = model
+            .client
+            .body("rules", &[Item::user("question")], &[], None);
+        let error = model
+            .client
+            .complete(&body, &trace, "t", None)
+            .await
+            .unwrap_err();
+        assert_eq!(error.is::<ContextLengthExceeded>(), compacts, "{error:#}");
+        assert!(error.to_string().contains("HTTP 400"));
+        assert_eq!(model.finish().await.len(), 1);
+    }
+    Ok(())
+}
+
 #[test]
 fn converse_models_with_identical_bodies_do_not_share_cached_completions() -> Result<()> {
     let mut client = Client::new(crate::model_fixture::config(Wire::Converse))?;
