@@ -523,6 +523,38 @@ async fn a_mathematical_planner_has_bounded_read_only_search_and_keeps_citations
 }
 
 #[tokio::test]
+async fn provider_web_search_stops_before_a_chat_or_converse_request() -> Result<()> {
+    use crate::responses::Wire;
+    let web: research::WebSearch =
+        serde_json::from_value(json!({"max_calls":1,"allowed_domains":["example.org"]}))?;
+    let plan = Plan(Research {
+        web_search: Some(web),
+        ..Research::default()
+    });
+    for wire in [Wire::Chat, Wire::Converse] {
+        let dir = tempfile::tempdir()?;
+        let model = Model::on_wire(wire, vec![], false).await;
+        let error = report(
+            &model.client,
+            3,
+            "Plan",
+            TASK,
+            &plan,
+            dir.path(),
+            &CancellationToken::new(),
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            format!("{error:#}").contains("provider web search requires the Responses API"),
+            "{error:#}"
+        );
+        assert!(model.finish().await.is_empty());
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn an_outline_reviewer_can_leave_the_argument_alone() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let experiments = research::Experiments::new(

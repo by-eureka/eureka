@@ -514,6 +514,108 @@ async fn a_withdrawn_key_stops_before_dispatch_and_releases_the_reservation() ->
     Ok(())
 }
 
+#[tokio::test]
+async fn a_withdrawn_key_without_an_allowance_also_stops_before_dispatch() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let trace = Trace::open(&dir.path().join("trace.jsonl"))?;
+    let mut model = Model::on_wire(Wire::Chat, vec![], false).await;
+    model.client.config.auth = Auth::KeyFile(dir.path().join("removed"));
+    assert!(model.client.budget.is_none());
+    let body = model.client.body("rules", &[], &[], None);
+    let error = model
+        .client
+        .complete(&body, &trace, "t", None)
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("read the API key"));
+    assert!(model.finish().await.is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_allowance_above_the_cap_sends_the_requested_cap() -> Result<()> {
+    let chat = Reply::Stream {
+        bytes: br#"data: {"choices":[{"delta":{"content":"Done"},"finish_reason":"stop"}],"usage":{"prompt_tokens":3,"completion_tokens":2}}
+
+data: [DONE]
+
+"#,
+        hold_open: false,
+    };
+    let converse = Reply::Http(
+        "200 OK",
+        json!({
+            "output": {"message": {"content": [{"text": "Done"}]}},
+            "stopReason": "end_turn",
+            "usage": {"inputTokens": 3, "outputTokens": 2},
+        }),
+    );
+    for (wire, cap, reply) in [
+        (Wire::Chat, "/max_tokens", chat),
+        (Wire::Converse, "/inferenceConfig/maxTokens", converse),
+    ] {
+        let mut model = Model::on_wire(wire, vec![reply], false).await;
+        let dir = tempfile::tempdir()?;
+        let trace = Trace::open(&dir.path().join("trace.jsonl"))?;
+        let ledger = dir.path().join("budget.json");
+        model.client.budget = crate::budget::OutputBudget::open(ledger.clone(), Some(1 << 40))?;
+        let body = model
+            .client
+            .body("rules", &[Item::user("question")], &[], None);
+        let requested = body.pointer(cap).and_then(Value::as_u64).unwrap();
+        let result = model.client.complete(&body, &trace, "t", None).await?;
+        assert_eq!(result.items, [Item::assistant("Done".into())]);
+        let requests = model.finish().await;
+        assert_eq!(requests.len(), 1);
+        assert_eq!(
+            requests[0].pointer(cap).and_then(Value::as_u64),
+            Some(requested)
+        );
+        let balance: Value = serde_json::from_slice(&fs::read(ledger)?)?;
+        assert_eq!(balance["charged"], 2);
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_truncated_converse_reply_is_retried() -> Result<()> {
+    let done = json!({
+        "output": {"message": {"content": [{"text": "Done"}]}},
+        "stopReason": "end_turn",
+    });
+    let mut model = Model::on_wire(
+        Wire::Converse,
+        vec![
+            Reply::Truncated(r#"{"output":{"mess"#),
+            Reply::Http("200 OK", done),
+        ],
+        false,
+    )
+    .await;
+    model.client.config.max_attempts = 2;
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("trace.jsonl");
+    let trace = Trace::open(&path)?;
+    let body = model
+        .client
+        .body("rules", &[Item::user("question")], &[], None);
+    let result = model.client.complete(&body, &trace, "t", None).await?;
+    assert_eq!(result.items, [Item::assistant("Done".into())]);
+    assert_eq!(model.finish().await, [body.clone(), body]);
+    let retries: Vec<_> = trace_events(&path)
+        .into_iter()
+        .filter(|e| e["event"] == "request_retry")
+        .collect();
+    assert_eq!(retries.len(), 1);
+    assert!(
+        retries[0]["reason"]
+            .as_str()
+            .unwrap()
+            .starts_with("reply: ")
+    );
+    Ok(())
+}
+
 #[test]
 fn converse_models_with_identical_bodies_do_not_share_cached_completions() -> Result<()> {
     let mut client = Client::new(crate::model_fixture::config(Wire::Converse))?;

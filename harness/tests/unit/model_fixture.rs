@@ -24,6 +24,8 @@ pub(crate) enum Reply {
     },
     ContextLimit,
     Wait(tokio::sync::oneshot::Sender<()>),
+    /// Promise a longer JSON body than this and close the connection.
+    Truncated(&'static str),
 }
 
 fn stream(terminal: &str, items: Vec<Value>, mut data: Value) -> String {
@@ -171,6 +173,13 @@ impl Model {
                         if hold_open {
                             assert_eq!(reader.read(&mut [0]).await.unwrap(), 0);
                         }
+                        continue;
+                    }
+                    Reply::Truncated(partial) => {
+                        reader.get_mut().write_all(format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{partial}",
+                            partial.len() + 64
+                        ).as_bytes()).await.unwrap();
                         continue;
                     }
                     Reply::Wait(started) => {
