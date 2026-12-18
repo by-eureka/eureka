@@ -521,11 +521,13 @@ fn stream_error(error: &Value) -> anyhow::Error {
 
 // vLLM-based servers, including Amazon Bedrock's OpenAI-compatible endpoint,
 // report the limit only in the message, sometimes inside a stream error event.
+// SGLang words it differently.
 fn context_length_exceeded(error: &Value) -> bool {
     error["code"].as_str() == Some("context_length_exceeded")
-        || error["message"]
-            .as_str()
-            .is_some_and(|s| s.contains("maximum context length"))
+        || error["message"].as_str().is_some_and(|s| {
+            s.contains("maximum context length")
+                || s.contains("longer than the model's context length")
+        })
 }
 
 impl Client {
@@ -768,6 +770,8 @@ impl Client {
             if status.as_u16() == 400
                 && serde_json::from_str::<Value>(&text).is_ok_and(|body| {
                     context_length_exceeded(&body["error"])
+                        // SGLang and vLLM put the error object at the top level.
+                        || (self.config.wire == Wire::Chat && context_length_exceeded(&body))
                         || (self.config.wire == Wire::Converse
                             && converse::context_length_exceeded(&body))
                 })
@@ -1070,6 +1074,10 @@ mod tests {
         assert!(context_length_exceeded(&serde_json::json!({
             "code":"validation_error", "param":null,
             "message":"ErrorEvent { error: APIError { message: \"This model's maximum context length is 202752 tokens.\" } }"
+        })));
+        assert!(context_length_exceeded(&serde_json::json!({
+            "object":"error", "type":"BadRequestError", "param":null, "code":400,
+            "message":"The input (1402873 tokens) is longer than the model's context length (524288 tokens)."
         })));
         for error in [
             serde_json::json!({"code":400,"param":"model","message":"unknown model"}),
