@@ -109,6 +109,13 @@ impl Report for Readback {
         })
     }
 
+    // A chat model can send the report object as its message instead of a
+    // tool call. Accept exactly that object. Prose is still not a reading.
+    fn text_args(&self, text: &str) -> Option<Value> {
+        let args: Value = serde_json::from_str(text.trim()).ok()?;
+        (args.as_object()?.len() == 1 && args["note"].is_string()).then_some(args)
+    }
+
     fn accept(&self, args: Value) -> Result<String> {
         let note = args["note"].as_str().context("expected a statement")?;
         validate_text(note)?;
@@ -631,6 +638,24 @@ impl Claim<'_> {
 mod tests {
     use super::*;
     use harness::campaign::plan::digest;
+
+    #[test]
+    fn a_reading_sent_as_its_report_object_counts_as_the_report() -> Result<()> {
+        let reply = "{\n  \"note\": \"For all n, n + 0 = n.\"\n}\n";
+        let args = Readback.text_args(reply).context("report object")?;
+        assert_eq!(Readback.accept(args)?, "For all n, n + 0 = n.");
+        for other in [
+            "For all n, n + 0 = n.",
+            r#"{"note":"For all n.","verdict":"faithful"}"#,
+            r#"{"note":["For all n."]}"#,
+            r#"["For all n."]"#,
+            r#"Reading: {"note":"For all n."}"#,
+        ] {
+            assert!(Readback.text_args(other).is_none(), "{other}");
+        }
+        assert!(Readback.accept(json!({"note":" "})).is_err());
+        Ok(())
+    }
 
     #[test]
     fn an_article_uses_the_whole_audited_proof_and_the_reviewed_question() -> Result<()> {
