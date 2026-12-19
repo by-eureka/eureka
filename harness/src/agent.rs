@@ -81,7 +81,9 @@ pub async fn run(
         ending: &ctx.ending,
         tools: Tools::Workspace { ctx, tools },
     };
-    attempt(client, config, instructions, prompt, &session).await
+    attempt(client, config, instructions, prompt, &session)
+        .await
+        .0
 }
 
 /// By default the packet supplies all available evidence. Validation failures
@@ -178,7 +180,7 @@ pub async fn report(
         "attempt_start",
         json!({"role":role,"artifacts":artifacts}),
     );
-    let outcome = attempt(client, &config, instructions, prompt, &session).await;
+    let (outcome, failure) = attempt(client, &config, instructions, prompt, &session).await;
     let note = ending.lock().unwrap().take().and_then(Ending::note);
     let receipt = json!({
         "id":session.id, "workflow":workflow, "termination":outcome.termination,
@@ -197,7 +199,11 @@ pub async fn report(
     match outcome.termination {
         Termination::OutputLimit => Err(crate::budget::Exhausted.into()),
         Termination::TurnLimit => Err(ReportTurnLimit.into()),
-        _ => result,
+        // Keep the type, so a caller can ask for a smaller packet.
+        _ => match failure {
+            Some(error) if error.is::<ContextLengthExceeded>() => Err(error),
+            _ => result,
+        },
     }
 }
 
@@ -207,8 +213,9 @@ async fn attempt(
     instructions: &str,
     prompt: &str,
     ctx: &Session<'_>,
-) -> Outcome {
+) -> (Outcome, Option<anyhow::Error>) {
     let mut outcome = Outcome::default();
+    let mut failure = None;
     outcome.termination =
         match run_loop(client, config, instructions, prompt, ctx, &mut outcome).await {
             Ok(reason) => reason,
@@ -219,10 +226,11 @@ async fn attempt(
                     "agent_error",
                     json!({"turn": outcome.turns, "error": outcome.error, "usage": outcome.usage}),
                 );
+                failure = Some(error);
                 Termination::Error
             }
         };
-    outcome
+    (outcome, failure)
 }
 
 async fn run_loop(

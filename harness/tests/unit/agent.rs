@@ -761,6 +761,11 @@ async fn an_interrupted_or_oversized_reading_never_approves_an_excerpt() -> Resu
         .unwrap_err();
         assert!(error.to_string().contains(reason), "{error}");
         assert_eq!(error.is::<ReportTurnLimit>(), reason == "turn_limit");
+        // The swarm asks for a smaller statement on this error.
+        assert_eq!(
+            error.is::<ContextLengthExceeded>(),
+            reason == "complete packet exceeds"
+        );
         assert_eq!(model.finish().await.len(), expected);
         let result: Value = serde_json::from_slice(&fs::read(dir.path().join("result.json"))?)?;
         assert_eq!(result["status"], "failed");
