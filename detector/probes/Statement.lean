@@ -26,7 +26,7 @@ private def describe (env : Environment) (n : Name) (ci : ConstantInfo)
   return (Json.mkObj fields, uses)
 
 private def eurekaStatement (env : Environment) (targets : Array String)
-    (render : Expr → MetaM Json := fullExpr) : MetaM Json := do
+    (render : Expr → MetaM Json := fullExpr) (includePredicates := false) : MetaM Json := do
   let mut todo := targets.map String.toName
   for n in todo do
     unless (env.find? n).any (fun c ↦ c.isTheorem) do
@@ -34,6 +34,7 @@ private def eurekaStatement (env : Environment) (targets : Array String)
   let mut seen : NameSet := {}
   let mut declarations := #[]
   let mut boundary := #[]
+  let mut predicates := #[]
   while !todo.isEmpty do
     let n := todo.back!
     todo := todo.pop
@@ -48,8 +49,16 @@ private def eurekaStatement (env : Environment) (targets : Array String)
       todo := todo ++ uses
     else
       boundary := boundary.push n.toString
-  return Json.mkObj [("targets", toJson targets), ("declarations", Json.arr declarations),
+      -- A relation's name and type alone need not tell the reader which
+      -- argument plays which role. Show the actual body, one step deep.
+      if includePredicates then
+        if let some (.defnInfo d) := env.find? n then
+          if d.type.getForallBody.isProp then
+            predicates := predicates.push <| Json.mkObj [
+              ("name", toJson n.toString), ("definition", ← render d.value)]
+  let fields := [("targets", toJson targets), ("declarations", Json.arr declarations),
     ("library_constants", toJson boundary)]
+  return Json.mkObj (if includePredicates then ("predicates", Json.arr predicates) :: fields else fields)
 
 -- The printer needs the constants' binder information to elide implicit
 -- arguments. Use the same extension-free import as the kernel replay.
@@ -58,4 +67,4 @@ private def eurekaStatement (env : Environment) (targets : Array String)
 private def compactStatement (env : Environment) (targets : Array String) : MetaM Json :=
   withEnv env <| withOptions (fun o =>
     (o.setBool `pp.fieldNotation false).setBool `pp.funBinderTypes true) <|
-    eurekaStatement env targets fun e => do return toJson (← printExpr e)
+    eurekaStatement env targets (fun e => do return toJson (← printExpr e)) true

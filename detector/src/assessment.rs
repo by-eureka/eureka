@@ -173,10 +173,16 @@ pub(crate) fn source_context(
 
 impl Prepare {
     pub async fn run(self) -> Result<()> {
-        let (Statement { blind, compact }, context) = self.target.extract(false).await?;
+        let (Statement { blind, mut compact }, context) = self.target.extract(false).await?;
+        // Keep the existing statement packets byte-stable on resume.
+        let predicates = compact
+            .as_object_mut()
+            .and_then(|c| c.remove("predicates"))
+            .context("missing library predicate inventory")?;
         let temp = StagedDir::new(&self.output)?;
         checkpoint(&temp.path().join("blind.json"), &blind)?;
         checkpoint(&temp.path().join("compact.json"), &compact)?;
+        checkpoint(&temp.path().join("predicates.json"), &predicates)?;
         checkpoint(&temp.path().join("source.json"), &context)?;
         temp.publish()?;
         println!("blind statement {}", fingerprint(&blind)?);

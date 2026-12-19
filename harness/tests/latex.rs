@@ -52,6 +52,55 @@ fn setup(root: &Path) -> Result<()> {
     Ok(())
 }
 
+#[tokio::test]
+#[ignore = "requires development Docker image, detector and HARNESS_PACKAGES"]
+async fn a_reader_can_check_an_imported_relations_argument_order() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    setup(root)?;
+    fs::write(
+        root.join("target.lean"),
+        "theorem answer (xs : List Nat) : List.IsPrefix [] xs := by sorry\n",
+    )?;
+    let packet = root.join("packet");
+    let out = Command::new(env!("CARGO_BIN_EXE_harness"))
+        .args(["swarm", "prepare", "--repo"])
+        .arg(root)
+        .arg("--plan")
+        .arg(root.join("plan.json"))
+        .args(["--task", "question", "--packages"])
+        .arg(env::var_os("HARNESS_PACKAGES").context("set HARNESS_PACKAGES")?)
+        .arg("--image")
+        .arg(env::var("HARNESS_IMAGE").unwrap_or_else(|_| "eureka-lean:dev".into()))
+        .arg("--output")
+        .arg(&packet)
+        .output()
+        .await?;
+    ensure!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let facts: Vec<Value> = serde_json::from_slice(&fs::read(packet.join("predicates.json"))?)?;
+    let prefix = facts
+        .iter()
+        .find(|p| p["name"] == "List.IsPrefix")
+        .context("missing List.IsPrefix")?;
+    let body = prefix["definition"]
+        .as_str()
+        .context("expected predicate body")?;
+    assert!(
+        body.contains("l₁") && body.contains("l₂") && body.contains("Exists"),
+        "{body}"
+    );
+    for name in ["blind.json", "compact.json"] {
+        let statement: Value = serde_json::from_slice(&fs::read(packet.join(name))?)?;
+        assert!(statement.get("predicates").is_none());
+        assert_eq!(statement["declarations"].as_array().unwrap().len(), 1);
+    }
+    Ok(())
+}
+
 fn reading(request: &Value) -> Vec<Value> {
     let input = request["input"].to_string();
     let text = if input.contains("numbered_question") {
