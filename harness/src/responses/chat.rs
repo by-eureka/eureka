@@ -158,6 +158,8 @@ struct Call {
 
 #[derive(Default)]
 pub(super) struct Stream {
+    /// The offered functions, to recover a call the server returned as text.
+    tools: Vec<Value>,
     text: String,
     reasoning: String,
     reasoning_content: Option<String>,
@@ -168,6 +170,14 @@ pub(super) struct Stream {
 }
 
 impl Stream {
+    pub(super) fn new(body: &Value) -> Self {
+        let tools = body["tools"].as_array().into_iter().flatten();
+        Self {
+            tools: tools.map(|tool| tool["function"].clone()).collect(),
+            ..Self::default()
+        }
+    }
+
     pub(super) fn push(&mut self, data: &str) -> Result<()> {
         let chunk: Chunk = serde_json::from_str(data)?;
         if let Some(error) = chunk.error {
@@ -242,7 +252,15 @@ impl Stream {
         Ok(())
     }
 
-    pub(super) fn finish(self) -> Result<Attempt> {
+    pub(super) fn finish(mut self) -> Result<Attempt> {
+        if self.finish.as_deref() == Some("stop")
+            && self.calls.is_empty()
+            && let Some(call) = written_call(&self.text, &self.tools)
+        {
+            self.text.clear();
+            self.calls.push(call);
+            self.finish = Some("tool_calls".into());
+        }
         let stop = self.finish.as_deref().unwrap_or_default();
         let incomplete = match stop {
             "stop" if self.calls.is_empty() => None,
@@ -292,6 +310,49 @@ impl Stream {
         });
         Completion::translated(items, normalized, usage, stop, incomplete, self.logprobs)
     }
+}
+
+/// A server can miss the model's tool-call markup and return the call as
+/// text, either wrapped in <tool_calls> or as the bare arguments. Recover a
+/// message that is exactly one call to an offered function. Anything else,
+/// including prose around a call, stays text.
+fn written_call(text: &str, tools: &[Value]) -> Option<Call> {
+    let text = text.trim();
+    let (wrapped, json) = match text.strip_prefix("<tool_calls>") {
+        Some(rest) => (true, rest.trim_end().trim_end_matches("</tool_calls>")),
+        None => (false, text),
+    };
+    let value: Value = serde_json::from_str(json).ok()?;
+    let object = value.as_object()?;
+    let named = object.len() == 2 && value["arguments"].is_object();
+    let tool = if let Some(name) = object.get("name").and_then(Value::as_str)
+        && named
+    {
+        tools.iter().find(|tool| tool["name"] == name)?
+    } else if let [tool] = tools
+        && !wrapped
+        && fits(object, &tool["parameters"])
+    {
+        tool
+    } else {
+        return None;
+    };
+    let arguments = if named { &value["arguments"] } else { &value };
+    Some(Call {
+        id: "text-call".into(),
+        name: tool["name"].as_str()?.into(),
+        arguments: arguments.to_string(),
+    })
+}
+
+/// Bare arguments must use only the declared fields and include the required ones.
+fn fits(arguments: &Map<String, Value>, schema: &Value) -> bool {
+    let Some(fields) = schema["properties"].as_object() else {
+        return false;
+    };
+    let mut required = schema["required"].as_array().into_iter().flatten();
+    arguments.keys().all(|key| fields.contains_key(key))
+        && required.all(|key| key.as_str().is_some_and(|key| arguments.contains_key(key)))
 }
 
 #[cfg(test)]
