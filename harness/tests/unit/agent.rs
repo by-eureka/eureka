@@ -406,6 +406,39 @@ async fn a_question_can_fail_without_revealing_the_worker_error_or_spending_a_la
 }
 
 #[tokio::test]
+async fn unsupported_hosted_search_stops_before_the_first_planner_turn() -> Result<()> {
+    use crate::responses::Wire;
+
+    let plan = Plan(Research {
+        web_search: Some(serde_json::from_value(json!({"max_calls": 1}))?),
+        ..Research::default()
+    });
+    for wire in [Wire::Chat, Wire::Converse] {
+        let dir = tempfile::tempdir()?;
+        let client = Client::new(crate::model_fixture::config(wire))?;
+        let error = report(
+            &client,
+            2,
+            RULES,
+            TASK,
+            &plan,
+            dir.path(),
+            &CancellationToken::new(),
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("web search requires the Responses API")
+        );
+        let receipt: Value = serde_json::from_slice(&fs::read(dir.path().join("result.json"))?)?;
+        assert_eq!(receipt["turns"], 0);
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn a_mathematical_planner_has_bounded_read_only_search_and_keeps_citations() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let path = dir.path().join("index.sqlite");

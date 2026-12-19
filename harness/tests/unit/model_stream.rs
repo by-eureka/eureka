@@ -537,12 +537,7 @@ async fn a_context_stop_charges_generated_tokens_but_an_interrupted_stream_holds
             "stopReason":"model_context_window_exceeded", "usage":{"outputTokens":4}
         }),
     );
-    let mut model = Model::on_wire(
-        Wire::Converse,
-        vec![first, Reply::DisconnectBeforeHeaders],
-        false,
-    )
-    .await;
+    let mut model = Model::on_wire(Wire::Converse, vec![first, Reply::TruncatedBody], false).await;
     model.client.budget = crate::budget::OutputBudget::open(path.clone(), Some(10))?;
     let body = model
         .client
@@ -553,13 +548,12 @@ async fn a_context_stop_charges_generated_tokens_but_an_interrupted_stream_holds
         .await
         .unwrap_err();
     assert!(error.is::<ContextLengthExceeded>());
-    assert!(
-        model
-            .client
-            .complete(&body, &trace, "t", None)
-            .await
-            .is_err()
-    );
+    let error = model
+        .client
+        .complete(&body, &trace, "t", None)
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("reply:"), "{error:#}");
     let requests = model.finish().await;
     assert_eq!(requests[1]["inferenceConfig"]["maxTokens"], 6);
     let balance: Value = serde_json::from_slice(&fs::read(path)?)?;

@@ -13,6 +13,7 @@ pub(crate) enum Reply {
     Terminal(&'static str, Vec<Value>, Value),
     Events(Vec<Value>),
     DisconnectBeforeHeaders,
+    TruncatedBody,
     Stream {
         bytes: &'static [u8],
         hold_open: bool,
@@ -152,6 +153,12 @@ impl Model {
                 let (status, mime, response) = match reply {
                     Reply::ForRequest(answer) => ("200 OK", "text/event-stream", stream("response.completed", answer(requests.last().unwrap()), json!({}))),
                     Reply::DisconnectBeforeHeaders => continue,
+                    Reply::TruncatedBody => {
+                        reader.get_mut().write_all(
+                            b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 20\r\n\r\n{\"output\":"
+                        ).await.unwrap();
+                        continue;
+                    }
                     Reply::Events(events) => ("200 OK", "text/event-stream", events.iter().map(|event| format!("data: {event}\n\n")).collect()),
                     Reply::Http(status, body) => (status, "application/json", body.to_string()),
                     Reply::Redirect {location, expected_header} => {
