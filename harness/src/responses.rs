@@ -715,7 +715,7 @@ impl Client {
             // Long reasoning can stream for more than 30 minutes. Let the
             // output-token limit bound it; only silence should time out here.
             // agent.rs can still cancel the request when the run is stopped.
-            let response = self.once(http, capture, id, attempt + 1).await;
+            let response = self.once(http, &request, capture, id, attempt + 1).await;
             if let Some(permit) = permit
                 && let Some(tokens) = reported_tokens(&response)
             {
@@ -743,6 +743,7 @@ impl Client {
     async fn once(
         &self,
         request: reqwest::Request,
+        body: &Value,
         capture: Option<&crate::trace::Trace>,
         id: &str,
         attempt: u32,
@@ -801,19 +802,20 @@ impl Client {
             };
             return converse::completion(&reply);
         }
-        self.stream(response, capture, id, attempt).await
+        self.stream(response, body, capture, id, attempt).await
     }
 
     async fn stream(
         &self,
         response: reqwest::Response,
+        body: &Value,
         capture: Option<&crate::trace::Trace>,
         id: &str,
         attempt: u32,
     ) -> Result<Attempt> {
         let mut events = response.bytes_stream().eventsource();
         let mut items = Vec::new();
-        let mut chat = chat::Stream::default();
+        let mut chat = chat::Stream::new(body);
         let mut failure: Option<String> = None;
         loop {
             let next = tokio::time::timeout(self.config.idle_timeout, events.next()).await;
