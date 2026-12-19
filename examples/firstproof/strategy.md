@@ -47,7 +47,7 @@ To start from LaTeX, set `HPC_BASEURL` to the [Chat Completions base](../../docs
 ~~~bash
 reply=131072
 jq --arg model "$HPC_MODEL_ID" --argjson limit "$reply" \
-  '.model = $model | .max_output_tokens = $limit | .outline_review_turns = 6 |
+  '.model = $model | .max_output_tokens = $limit | .outline_review_turns = 24 |
   .peer_questions = {max_calls:3, max_turns:16}' "$out/flash.json" > "$out/chat.json"
 raw=(--input "runs/public/bench/$id.tex" --run "$out/raw"
      --wire-api chat --base-url "$HPC_BASEURL" --api-key-file "$API_KEY_FILE"
@@ -62,7 +62,7 @@ Read the question, locked file and decision together. After a gap, repeating the
 ~~~bash
 "$HARNESS" swarm latex "${raw[@]}" --math-planner "$out/chat.json" \
   --decompose 32 --review-lemmas --challenge-stalled --attempts 5 \
-  --max-turns 200 --max-output-tokens "$reply" --seconds 28800 --proof-tokens 2000000
+  --max-turns 200 --max-output-tokens "$reply" --seconds 28800 --proof-tokens 1250000
 ~~~
 
 Inspect `p001/translation-*/mathematics/packet.json` under `$out/raw` for any hints. Check that the first strategy uses just the question, the locked file and the general assignment. Translation and review fall outside the proof allowance. Run [the measurement](#read-the-evidence) on `"$out/raw"` alone and check the model names in both `preparation.by_model` and `work.by_model`.
@@ -198,6 +198,16 @@ $$
 for every integer vector $z$, where $u$ is the branch root. Flash computed both sides recursively in Lean and proved the bound by induction. When all weights exceed one, let $r$ be the unique vertex of weight below its degree. The bound helped prove that only $e_r$ and $-e_r$ minimize the form on $e_r + 2L(T)$. Equality matters because a decomposition with pairing zero still counts.
 
 Translation and review took 14 Flash turns and 11,214 output tokens. Planning and proof across all three splits took 425 turns and 1,112,975 output tokens. Comparator accepted the eleven targets and the release audit covered 182 declarations. The restart and the new translation make this a separate result from A.
+
+### A fresh tree plan on self-hosted Flash
+
+I used [one Chat deployment](#let-one-deployment-do-the-planning-and-proving) of DeepSeek V4.1 Flash throughout. The first translation read “a single vertex” as “at least one”. A separate Flash reviewer caught the difference and the translator revised the hypothesis to require exactly one. The two drafts and their reviews took 25 turns and 41,794 output tokens.
+
+I started a fresh planning run at `9f98a07` with that lock, the original question and a Mathlib index. I withheld previous proof plans, proofs and hints. The strategist proposed a branch estimate but left a gap in the rounding argument. The lemma reviewer added a shortest-vector claim for the inverse form. A worker independently derived the stronger bound above and proved the claim in 129 turns. The final worker reached 200 turns with six Lean errors and an open theorem. Its successor received the same 2,566 lines and finished in 30 turns.
+
+Comparator accepted all six lemmas and the original theorem. The release audit replayed 260 declarations. Planning through verification took 8,604 seconds, 449 turns, 63,373,203 input tokens and 620,236 output tokens. These counts exclude earlier planning attempts on the same translation.
+
+I used equality of the two forms on every pair of vectors to transport the proof to [the existing challenge](b2-06/Challenge.lean). Comparator accepted that proof too. Both statements use the same reading of “a single vertex”, so interpreting the source still needs judgment.
 
 ### What a second reader can catch
 
