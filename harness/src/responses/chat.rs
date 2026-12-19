@@ -16,7 +16,7 @@ pub(super) fn body(
         "model": config.model,
         "stream": true,
         "stream_options": {"include_usage": true},
-        "messages": messages(instructions, input),
+        "messages": messages(&config.model, instructions, input),
         "max_tokens": config.max_output_tokens,
     });
     // SGLang also supports an integer effort budget. Some gateways reject the field.
@@ -39,15 +39,25 @@ pub(super) fn body(
     body
 }
 
-fn messages(instructions: &str, input: &[Item]) -> Vec<Value> {
+fn messages(model: &str, instructions: &str, input: &[Item]) -> Vec<Value> {
     let mut messages = vec![json!({"role": "system", "content": instructions})];
+    let deepseek = model
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .any(|part| part.eq_ignore_ascii_case("deepseek"));
     let mut reasoning = None;
-    for item in input {
+    for (i, item) in input.iter().enumerate() {
         match item {
-            // DeepSeek needs the exact reasoning_content of the assistant turn
-            // on tool continuations. Other providers' private state stays local.
+            // Some DeepSeek servers stream the tool continuation under
+            // `reasoning`. The same turn can have text before the calls.
             Item::Reasoning { rest } => {
-                reasoning = rest.get("reasoning_content");
+                let calls = matches!(
+                    &input[i + 1..],
+                    [Item::FunctionCall { .. }, ..]
+                        | [Item::Message { .. }, Item::FunctionCall { .. }, ..]
+                );
+                reasoning = rest
+                    .get("reasoning_content")
+                    .or_else(|| rest.get("reasoning").filter(|_| deepseek && calls));
                 continue;
             }
             Item::Message { role, content, .. } => {

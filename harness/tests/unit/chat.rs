@@ -122,7 +122,7 @@ fn replayed_tool_arguments_are_always_valid_json() {
             r#"{"invalid_arguments":"{\"text\": \"$\\alpha$\"}"}"#,
         ),
     ] {
-        let sent = messages("", &[with(arguments)]);
+        let sent = messages("open-model", "", &[with(arguments)]);
         assert_eq!(sent[1]["tool_calls"][0]["function"]["arguments"], replayed);
     }
 }
@@ -159,7 +159,7 @@ async fn streamed_tool_calls_keep_their_reasoning_on_the_next_request() -> Resul
     assert_eq!(result.usage.reasoning_tokens, 5);
     input.extend(result.items);
     input.extend([Item::output("a", "Nat : Type"), Item::output("b", "done")]);
-    let history = messages("Be careful.", &input);
+    let history = messages("deepseek-flash", "Be careful.", &input);
     assert_eq!(history[2]["reasoning_content"], "Check n=2.");
     assert_eq!(history[2]["content"], "Try it.");
     assert_eq!(
@@ -186,8 +186,40 @@ fn a_length_stop_confirms_no_calls_even_when_some_arguments_parse() -> Result<()
     };
     assert_eq!(result.incomplete.as_deref(), Some("max_output_tokens"));
     assert!(matches!(&result.items[..], [Item::Reasoning { .. }]));
-    assert_eq!(messages("", &result.items).len(), 1);
+    assert_eq!(messages("deepseek-flash", "", &result.items).len(), 1);
     Ok(())
+}
+
+#[test]
+fn only_deepseek_tool_continuations_accept_the_reasoning_alias() {
+    let state = Item::Reasoning {
+        rest: Map::from_iter([("reasoning".into(), json!("opaque"))]),
+    };
+    let input = [
+        state.clone(),
+        Item::assistant("Checking.".into()),
+        call("a", "lean_check"),
+        call("b", "lean_check"),
+        Item::output("a", "done"),
+        Item::output("b", "done"),
+        state.clone(),
+        call("c", "lean_check"),
+    ];
+    let sent = messages("DeepSeek-V4.1-Flash", "", &input);
+    assert_eq!(sent[1]["reasoning_content"], "opaque");
+    assert_eq!(sent[1]["tool_calls"].as_array().unwrap().len(), 2);
+    assert_eq!(sent[4]["reasoning_content"], "opaque");
+    assert!(
+        !messages("open-model", "", &input)
+            .iter()
+            .any(|m| m.get("reasoning_content").is_some())
+    );
+    let text = messages(
+        "deepseek-flash",
+        "",
+        &[state, Item::assistant("Done.".into())],
+    );
+    assert!(text[1].get("reasoning_content").is_none());
 }
 
 #[test]

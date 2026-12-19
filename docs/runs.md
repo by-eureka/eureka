@@ -24,6 +24,8 @@ Choose a tool-capable model. Pass `--base-url` and `--model` to the harness or s
 
 Choose the [Chat Completions route](https://docs.aws.amazon.com/bedrock/latest/userguide/inference-chat-completions.html) or [Converse](https://docs.aws.amazon.com/bedrock/latest/APIReference/API_runtime_Converse.html) supported by your Bedrock model. For Converse, pass `--logprobs=false` (`LOGPROBS=false` with the wrapper). For Chat, `--effort ''` omits the effort field and a numeric value sends an integer. For Converse, `--effort none` omits the model-specific reasoning fields. Check the model's output limit before using the wrapper's large default.
 
+Some Chat gateways stream DeepSeek tool calls with `reasoning` instead of `reasoning_content`. For model IDs with a separate `deepseek` component (case insensitive, e.g. `DeepSeek-V4.1-Flash`), Eureka sends that state back as `reasoning_content` with completed tool calls. Count those tokens toward the next request's input. An opaque model alias disables this fallback.
+
 For Bedrock, set [`AWS_BEARER_TOKEN_BEDROCK`](https://docs.aws.amazon.com/bedrock/latest/userguide/api-keys.html) or pass `--api-key-file PATH` (`API_KEY_FILE` with the wrapper). This client uses bearer tokens and does not sign requests with SigV4. Keep the file private and outside the project. To rotate a short-lived key, replace the file atomically. The controller reads it before each request, including retries, and stops if it is missing or empty. Custom Chat or Converse gateways need an explicit key file or `--no-bearer-auth`. See [gateway authentication](../harness/deploy/README.md#litellm-and-tapis-authentication) for custom headers.
 
 | Setting | When to use it |
