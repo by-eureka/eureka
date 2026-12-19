@@ -435,7 +435,7 @@ impl Batch {
             {
                 return Ok(None);
             }
-            let stage = StagedDir::new(&dest)?;
+            let mut stage = StagedDir::new(&dest)?;
             if !sketch.lemmas.is_empty() {
                 let (expanded, solution) = planner.expand(&sketch)?;
                 let proposed = Target::lock(claim.repo, stage.path(), expanded, target.id.clone())?;
@@ -478,6 +478,11 @@ impl Batch {
                     selected = Some((stage, sketch));
                     next = amend::Next::Check(change);
                     continue;
+                }
+                if !stop.is_cancelled()
+                    && let Some(smaller) = reduction.trim(&planner, &sketch, &dest).await?
+                {
+                    (stage, sketch) = smaller;
                 }
             }
             if !sketch.lemmas.is_empty() || selected.is_none() {

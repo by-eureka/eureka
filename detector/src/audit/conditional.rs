@@ -13,6 +13,44 @@ impl std::fmt::Display for CandidateCheck {
 }
 
 impl Observed {
+    /// A revised proof can leave whole branches of the old plan behind.
+    /// Keep a module if any root declaration uses even one of its definitions,
+    /// plus every prerequisite its worker can see. The rest are candidates
+    /// for removal only. Elaboration may still need their notation or tactics.
+    pub(super) fn unused_premises(
+        &self,
+        plan: &Plan,
+        root: &str,
+        open: &BTreeSet<String>,
+    ) -> Result<Vec<String>> {
+        let owner = module(root);
+        let names: BTreeSet<_> = self
+            .declarations
+            .iter()
+            .filter(|d| d.module == owner)
+            .flat_map(|d| d.type_uses.iter().chain(&d.body_uses))
+            .collect();
+        let used: BTreeSet<_> = self
+            .declarations
+            .iter()
+            .filter(|d| names.contains(&d.name))
+            .map(|d| &d.module)
+            .collect();
+        let roots: Vec<_> = open
+            .iter()
+            .filter(|id| used.contains(&module(id)))
+            .cloned()
+            .collect();
+        // An empty list selects the whole plan. Keep direct proofs on their
+        // own path instead of converting a split into one here.
+        let required = closure(plan, &roots)?;
+        Ok(open
+            .iter()
+            .filter(|id| !required.contains_key(*id))
+            .cloned()
+            .collect())
+    }
+
     /// A joint build sees every premise. Each worker receives only its
     /// declared prerequisites and their imports. Compare compiled module
     /// names so aliases, quoted identifiers and comments need no parser.
@@ -204,6 +242,8 @@ impl Speculate {
                 evidence["open_alias"] = json!(name);
             }
             evidence["replay_imports"] = json!(replay);
+            evidence["unused_premises"] =
+                json!(observed.unused_premises(&plan, &self.task, &open)?);
         }
         evidence["assumed_tasks"] = json!(open);
         checkpoint(&result.path().join("conditional.json"), &evidence)?;

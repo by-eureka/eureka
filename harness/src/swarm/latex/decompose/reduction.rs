@@ -1,12 +1,12 @@
 //! Check the proposed reduction before scheduling a single premise. Only
 //! failures in the proof of the root are eligible for a local Beam repair.
-use super::{Claim, Planner, Sketch, amend};
+use super::{Claim, Planner, Sketch, Target, amend};
 use crate::swarm::{conditional, job::Seed};
 use anyhow::{Context, Result, ensure};
 use harness::{
     agent,
     campaign::{attempts, import_header, plan::Plan},
-    storage::pin,
+    storage::{StagedDir, pin},
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -33,6 +33,42 @@ pub(super) struct Reduction<'a> {
 }
 
 impl Reduction<'_> {
+    /// Try one smaller split without calling a model. Rebuild from the
+    /// original lock, then check the new imports and proof together. The
+    /// caller keeps the checked split if Lean rejects the smaller one.
+    pub(super) async fn trim<'a>(
+        &self,
+        planner: &Planner<'_>,
+        sketch: &Sketch,
+        dest: &'a Path,
+    ) -> Result<Option<(StagedDir<'a>, Sketch)>> {
+        let unused = conditional::Receipt::read(&self.output)?.unused_premises;
+        if unused.is_empty() {
+            return Ok(None);
+        }
+        let mut smaller = sketch.clone();
+        smaller.lemmas.retain(|l| !unused.contains(&l.id));
+        if smaller.lemmas.is_empty() || smaller.lemmas.len() == sketch.lemmas.len() {
+            return Ok(None);
+        }
+        let stage = StagedDir::new(dest)?;
+        let (plan, solution) = planner.expand(&smaller)?;
+        let target = Target::lock(self.claim.repo, stage.path(), plan, planner.root.into())?;
+        let check = Reduction {
+            claim: Claim {
+                plan: &target.plan,
+                ..self.claim
+            },
+            hash: &target.hash,
+            output: stage.path().join("conditional"),
+            ..*self
+        };
+        if check.audit("trimmed.lean", &solution).await?.is_some() {
+            return Ok(None);
+        }
+        Ok(Some((stage, smaller)))
+    }
+
     /// Ask once, after elaboration. The planner receives the actual open
     /// contracts. An empty response keeps the checked reduction intact.
     pub(super) async fn inspect(

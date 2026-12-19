@@ -773,6 +773,33 @@ mod tests {
     }
 
     #[test]
+    fn a_revised_proof_keeps_definitions_and_worker_prerequisites() -> Result<()> {
+        let open = BTreeSet::from(["aux", "form", "step", "old"].map(String::from));
+        let mut plan = Plan {
+            revision: "a".repeat(40),
+            tasks: open
+                .iter()
+                .map(|id| Task::draft(id.clone(), "q.tex".into(), id.clone()))
+                .collect(),
+            coverage: vec![],
+            profile: Default::default(),
+        };
+        let step = plan.tasks.iter_mut().find(|t| t.id == "step").unwrap();
+        step.imports.push("aux".into());
+        let mut helper = declaration("root", "privateHelper");
+        helper["type_uses"] = json!(["pairing"]);
+        helper["body_uses"] = json!(["estimate"]);
+        let inventory = observe(&[
+            helper,
+            declaration("step", "estimate"),
+            declaration("form", "pairing"),
+            declaration("old", "discarded"),
+        ])?;
+        assert_eq!(inventory.unused_premises(&plan, "root", &open)?, ["old"]);
+        Ok(())
+    }
+
+    #[test]
     fn identical_generated_theorems_may_repeat_but_targets_need_one_owner() -> Result<()> {
         let left = declaration("left", "helper.eq_1");
         let right = declaration("right", "helper.eq_1");

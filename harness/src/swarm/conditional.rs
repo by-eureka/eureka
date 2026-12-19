@@ -16,7 +16,7 @@ use harness::{
 };
 use serde::Deserialize;
 use std::{
-    collections::{BTreeMap, btree_map::Entry},
+    collections::{BTreeMap, BTreeSet, btree_map::Entry},
     fs,
     path::{Path, PathBuf},
 };
@@ -162,6 +162,8 @@ pub(super) struct Receipt {
     candidate_sha256: String,
     #[serde(default)]
     pub(super) replay_imports: Vec<String>,
+    #[serde(default)]
+    pub(super) unused_premises: BTreeSet<String>,
     pub(super) open_alias: Option<String>,
 }
 

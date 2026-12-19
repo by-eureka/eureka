@@ -129,6 +129,8 @@ For a split, the detector first elaborates the locked statement with the new imp
 
 Sometimes a plan gives one worker the whole question under a new name. If Lean sees a bare reference to a single open lemma in the initial proof, the planner gets one chance to reconsider when the attempt and lemma limits allow it. It can keep that plan. The receipt names the lemma in `open_alias`.
 
+When a new proof leaves part of a split unused, Eureka tries the smaller split before dispatch. It keeps the modules referenced by the root file's compiled types and proofs, including shared definitions, and all their declared prerequisites. Only generated tasks can be dropped. The detector checks the same statement and proof again with the shorter import list. If Lean still needs an import, for example for notation, the original checked split stands. This check costs no model calls. It leaves saved plans intact.
+
 For a difficult split, add `--review-lemmas` to ask a fresh Lean planner to check the open statements before dispatch.
 
 ~~~bash
