@@ -99,6 +99,8 @@ struct Cli {
 struct WorkerOptions {
     #[arg(skip)]
     budget: Option<harness::budget::OutputBudget>,
+    #[arg(skip)]
+    library: Option<harness::agent::research::Library>,
     /// The agent image's prepared `.lake/packages`, extracted to the host.
     #[arg(long)]
     packages: PathBuf,

@@ -164,6 +164,7 @@ impl Run {
         .unwrap();
         Arc::get_mut(&mut self.h).unwrap().swarm = Some(SwarmTask {
             agent: board.activate("question", "test", &[]).unwrap(),
+            library: None,
             tools: vec![],
             helper_budget: 0.into(),
             helper_model: None,
@@ -798,6 +799,13 @@ async fn a_swarm_reserves_its_shared_budget_and_routes_only_the_child_to_the_hel
                         .as_array()
                         .unwrap()
                         .iter()
+                        .any(|t| t["name"] == "search_library")
+                );
+                assert!(
+                    b["tools"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
                         .any(|t| t["name"] == "coordinate")
                 );
                 let input = b["input"].to_string();
@@ -835,6 +843,13 @@ async fn a_swarm_reserves_its_shared_budget_and_routes_only_the_child_to_the_hel
             }),
             Reply::ForRequest(|b| {
                 assert_eq!(b["model"], "child-model");
+                assert!(
+                    b["tools"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .any(|t| t["name"] == "search_library")
+                );
                 assert!(!b["input"].to_string().contains("Direct peer notes"));
                 assert!(!b["input"].to_string().contains("Start with add_comm"));
                 assert!(!b["tools"].as_array().unwrap().iter().any(|t| matches!(
@@ -868,9 +883,19 @@ async fn a_swarm_reserves_its_shared_budget_and_routes_only_the_child_to_the_hel
         .unwrap()
         .send("lead", "Start with add_comm")
         .unwrap();
+    let path = run.dir.path().join("index.sqlite");
+    rusqlite::Connection::open(&path)
+        .unwrap()
+        .execute_batch(
+            "CREATE TABLE versions(name, revision);
+         INSERT INTO versions VALUES ('TauCeti','v1');
+         CREATE VIRTUAL TABLE library USING fts5(topic, name, signature, location UNINDEXED);",
+        )
+        .unwrap();
     let h = Arc::get_mut(&mut run.h).unwrap();
     h.swarm = Some(SwarmTask {
         agent: board.activate("lead", "test", &[]).unwrap(),
+        library: Some(agent::research::Library::open(path).unwrap()),
         tools: vec![],
         helper_budget: 1.into(),
         helper_model: Some("child-model".into()),

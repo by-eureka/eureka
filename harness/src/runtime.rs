@@ -38,7 +38,8 @@ pub fn validate_packages(template: &Path, packages: &Path) -> Result<()> {
         let path = packages.join(name);
         ensure!(
             path.is_dir(),
-            "prepared package {name} is missing; run scripts/setup-runtime.sh"
+            "prepared package {name} is missing from {}. Check --packages and the selected library",
+            packages.display()
         );
         if entry["type"] == "git" {
             let expected = entry["rev"]

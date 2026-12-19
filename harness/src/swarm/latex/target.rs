@@ -19,6 +19,7 @@ fn translation_goal(library: plan::Library) -> String {
     let imports = match library {
         plan::Library::Core => "Lean Core and Std",
         plan::Library::Mathlib => "ordinary Lean and Mathlib",
+        plan::Library::TauCeti => "Lean, Mathlib and TauCeti",
     };
     format!(
         "Translate the entire LaTeX question into one Lean statement. \

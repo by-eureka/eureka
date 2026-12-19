@@ -132,7 +132,7 @@ fn spec(packages: PathBuf, image: &str, root: &Path, library: Library) -> Sandbo
         // Mathlib closure needs the same envelope as the proof worker.
         memory_mib: match library {
             Library::Core => 4096,
-            Library::Mathlib => 12 * 1024,
+            Library::Mathlib | Library::TauCeti => 12 * 1024,
         },
         cpus: 2.,
         pids: 256,

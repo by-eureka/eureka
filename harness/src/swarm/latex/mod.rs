@@ -15,7 +15,7 @@ use futures::{StreamExt, stream};
 use harness::campaign::review::Verdict;
 use harness::campaign::{
     Status, checkpoint,
-    plan::{Library, Plan},
+    plan::{Library, Plan, Profile},
 };
 use harness::storage::pin;
 use input::Inputs;
@@ -192,6 +192,22 @@ impl Batch {
             sdk.path().join("lean-toolchain"),
             include_str!("../../../../examples/core/lean-toolchain"),
         )?;
+        if self.plan.is_none() {
+            let profile = Profile {
+                library: self.library,
+                ..Profile::default()
+            };
+            fs::write(sdk.path().join("lake-manifest.json"), profile.manifest())?;
+            harness::runtime::validate_packages(sdk.path(), &self.workers.runtime.packages)
+                .with_context(|| format!("prepare packages for {:?}", self.library))?;
+        }
+        // All workers and the strategist share one read-only index.
+        self.workers.runtime.library = self
+            .math_planner
+            .as_ref()
+            .and_then(|s| s.library_index.clone())
+            .map(harness::agent::research::Library::open)
+            .transpose()?;
         let image_file = self.run.join("image");
         let image = if image_file.try_exists()? {
             fs::read_to_string(&image_file)?
@@ -604,6 +620,34 @@ mod tests {
     use super::*;
 
     #[test]
+    fn tauceti_extends_the_mathlib_snapshot() -> Result<()> {
+        let packages = |library| -> Result<BTreeMap<String, String>> {
+            let profile = Profile {
+                library,
+                ..Profile::default()
+            };
+            let manifest: serde_json::Value = serde_json::from_str(profile.manifest())?;
+            manifest["packages"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|package| {
+                    Ok((
+                        package["name"].as_str().unwrap().into(),
+                        package["rev"].as_str().unwrap().into(),
+                    ))
+                })
+                .collect()
+        };
+        let profile: Profile = serde_json::from_str(r#"{"library":"tauceti"}"#)?;
+        let mut extended = packages(profile.library)?;
+        let rev = extended.remove("TauCeti").context("missing TauCeti")?;
+        assert!(profile.lakefile().contains(&rev));
+        assert_eq!(extended, packages(Library::Mathlib)?);
+        Ok(())
+    }
+
+    #[test]
     fn a_worker_and_its_retry_share_the_same_proof_allowance() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let batch = Batch::try_parse_from([
@@ -644,6 +688,7 @@ mod tests {
             "--input p.tex --decompose 3 --challenge-stalled",
             "--input p.tex --decompose 4 --review-lemmas",
             "--input p.tex --library core",
+            "--input p.tex --library tauceti",
             "--plan plan.json --task root --input p.tex",
             "--repo src --plan plan.json --task root",
             "--repo src --plan plan.json --task root --decision reviewed.json",
@@ -651,6 +696,7 @@ mod tests {
             let args = parse(valid).unwrap();
             assert_eq!(args.workers.runtime.model, "deepseek-flash");
             assert_eq!(args.library == Library::Core, valid.ends_with("core"));
+            assert_eq!(args.library == Library::TauCeti, valid.ends_with("tauceti"));
         }
         for invalid in [
             "",

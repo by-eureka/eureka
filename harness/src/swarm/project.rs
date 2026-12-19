@@ -69,7 +69,9 @@ pub(super) fn write(
     let code = task.contract_source().unwrap_or_else(|| {
         let draft = match profile.library {
             Library::Core => "-- Draft the assigned declarations here.\n",
-            Library::Mathlib => "import Mathlib\n\n-- Draft the assigned declarations here.\n",
+            Library::Mathlib | Library::TauCeti => {
+                "import Mathlib\n\n-- Draft the assigned declarations here.\n"
+            }
         };
         import_header(&task.imports) + draft
     });

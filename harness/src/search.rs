@@ -49,6 +49,7 @@ fn append_attempt_error(error: &mut Option<String>, detail: String) {
 /// descendants draw from the same helper budget, including nested calls.
 pub struct SwarmTask {
     pub agent: crate::coordination::Agent,
+    pub library: Option<agent::research::Library>,
     pub tools: Vec<Arc<dyn Tool>>,
     pub helper_budget: AtomicUsize,
     pub helper_model: Option<String>,
@@ -254,10 +255,13 @@ impl Harness {
             tools.extend(crate::mail::tools(peer));
             tools.push(peer.tool());
         }
-        if let Some(swarm) = &self.swarm
-            && role == Role::Lead
-        {
-            tools.extend(swarm.tools.iter().cloned());
+        if let Some(swarm) = &self.swarm {
+            if let Some(library) = &swarm.library {
+                tools.push(Arc::new(library.clone()));
+            }
+            if role == Role::Lead {
+                tools.extend(swarm.tools.iter().cloned());
+            }
         }
         let can_delegate = match &self.swarm {
             Some(swarm) => swarm.helper_budget.load(Ordering::Relaxed) > 0,

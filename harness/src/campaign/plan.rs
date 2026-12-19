@@ -35,6 +35,9 @@ pub enum Library {
     #[default]
     Core,
     Mathlib,
+    #[value(name = "tauceti")]
+    #[serde(rename = "tauceti")]
+    TauCeti,
 }
 impl Profile {
     fn is_default(&self) -> bool {
@@ -44,12 +47,14 @@ impl Profile {
         match self.library {
             Library::Core => include_str!("../../../examples/core/lakefile.toml"),
             Library::Mathlib => include_str!("../../../examples/simple/lakefile.toml"),
+            Library::TauCeti => include_str!("../../../examples/tauceti/lakefile.toml"),
         }
     }
     pub fn manifest(&self) -> &'static str {
         match self.library {
             Library::Core => include_str!("../../../examples/core/lake-manifest.json"),
             Library::Mathlib => include_str!("../../../examples/simple/lake-manifest.json"),
+            Library::TauCeti => include_str!("../../../examples/tauceti/lake-manifest.json"),
         }
     }
 }

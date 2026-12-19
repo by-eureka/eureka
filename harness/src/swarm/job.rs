@@ -315,8 +315,14 @@ impl Job {
                 lines.push(format!("{label}: {}", items.join(", ")));
             }
         }
-        if self.assignment.profile.library == plan::Library::Core {
-            lines.push("Use only Lean Core and Std imports.".into());
+        match self.assignment.profile.library {
+            plan::Library::Core => lines.push("Use only Lean Core and Std imports.".into()),
+            plan::Library::Mathlib => {}
+            plan::Library::TauCeti => lines.push(
+                "Mathlib and TauCeti are available. Import the specific TauCeti modules you need. \
+                 The root import exports nothing."
+                    .into(),
+            ),
         }
         for (available, instruction) in [
             (
@@ -483,6 +489,7 @@ impl Job {
         }
         let task = harness::search::SwarmTask {
             agent: self.agent,
+            library: cli.runtime.library.clone(),
             tools,
             helper_budget: usize::from(self.helper_budget).into(),
             helper_model: self.helper_model,

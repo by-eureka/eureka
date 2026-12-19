@@ -14,7 +14,7 @@ When the task has references or the extracted Lean declarations include a local 
 
 A reference can be wrong and the reader can miss a distinction. In one interpolation problem a reversed inequality changed the rank of the first coordinate of `(0, 2)` from one to zero. A proof of the resulting theorem would still use the wrong nodes.
 
-New translations use Mathlib by default. For a question that needs only Lean Core and Std, pass `--library core` with `--input`. You can then point `--packages` at an empty directory. A supplied plan chooses its own library.
+New translations use Mathlib by default. For a question that needs only Lean Core and Std, pass `--library core` with `--input`. You can then point `--packages` at an empty directory. To add TauCeti, [prepare a separate snapshot](#add-tauceti-and-local-search). A supplied plan chooses its own library.
 
 ~~~bash
 scripts/build.sh --detector
@@ -93,6 +93,19 @@ The compiler runs offline with a read-only cache, a temporary filesystem and res
 
 `results.json` keeps the proof's `verified` status even if `writeup.status` is `abstained`. Inspect the detail there and the private `writeup/` directory for the drafts, compiler logs and referee reports. The edition includes a one-page abstention for every unfinished question, including those never started when the batch runs out of time. Any abstention gives the command a nonzero exit status. To allow more revisions increase `--attempts` and use a new output directory. This budget counts earlier article drafts. Leave time for the last audit and compilation to finish.
 
+### Add TauCeti and local search
+
+Start with the prepared dev Mathlib packages and a fresh destination. This downloads the pinned [TauCeti release](https://github.com/TauCetiProject/TauCeti/tree/040e460d13a512f97280ca701265d75f71114490), restores its compiled modules and builds a local search index. Allow about 25 GiB of free space during setup. The finished snapshot used 16 GiB on Linux. The script needs Git, jq and the matching Lean toolchain.
+
+~~~bash
+scripts/build.sh --detector
+source scripts/env.sh
+snapshot="$PWD/runs/dependencies/tauceti-dev"
+scripts/setup-tauceti.sh "$snapshot"
+~~~
+
+Use `--library tauceti --packages "$snapshot/packages"` for a new LaTeX batch. In the [strategist settings](#choose-a-mathematical-strategist) set `library_index` to the path of `$snapshot/library.db`. Use the expanded absolute path or a path relative to the settings file. The index covers both libraries. Workers can import individual modules such as `TauCeti.Algebra.AddCircle`. The upstream root module exports nothing. Keep the original snapshot and binaries for existing runs.
+
 ### Choose a mathematical strategist
 
 To have a separate session work out the argument, add `--math-planner FILE` to the proof command. The [First Proof comparison](../examples/firstproof/strategy.md) includes a tested Flash configuration and two questions. Without this option the workers can still plan in Lean with `--decompose`.
@@ -106,7 +119,7 @@ Set `provider`, `model`, `effort`, `max_turns` and `max_output_tokens` in the JS
 * `"provider": "worker"` uses the worker endpoint, credentials and proof allowance. The strategist can still use a different model. `--proof-model` selects the Lean planner and proof workers independently.
 * `"provider": "openai"` uses the OpenAI Responses endpoint and `OPENAI_API_KEY` with its own limits. Worker headers and endpoints stay with the workers. Supply an exact model ID available to your account. Source material, proof drafts and research results in this session go to that provider. Leave keys out of the file.
 * `max_sessions` defaults to one per reviewed question. Each revision can use at most one session. The controller reserves it before making a request. A crash or an exhausted turn limit still consumes that slot. Resuming reuses any saved advice. Set `questions` to a list of source paths such as `["b2-06.tex"]` to restrict consultations.
-* `library_index` names a trusted `swarm index` database relative to the settings file. The strategist can search names and signature excerpts. These may omit assumptions from the enclosing section. Set `lean_experiments` to the number of disposable Lean files it may check per session. Each runs offline in a new workspace with the question's library and a 60 second command limit. Only the compiler output returns. No files become proof inputs.
+* `library_index` names a trusted `swarm index` database relative to the settings file. Translators, proof workers and the strategist can search names and signature excerpts. These may omit assumptions from the enclosing section. Set `lean_experiments` to the number of disposable Lean files the strategist may check per session. Each runs offline in a new workspace with the question's library and a 60 second command limit. Only the compiler output returns. No files become proof inputs.
 * Add `"peer_questions": {"max_calls": 3, "max_turns": 16}` to let the strategist ask up to three questions per session. Each call to `ask_peer` sends only the text of that question to a new `--model` worker for at most 16 turns. The strategist sees the reply before deciding what to try next. These workers share the remaining Lean experiments and the proof token budget. They cannot ask more workers, use web search or edit a project. A reply is unverified and can be empty. Inspect `mathematics/peers/1/packet.json` and `result.json` for the first exchange.
 * Add `"outline_review_turns": 20` to ask a fresh worker to test each nonempty outline without a Lean proposal. It gets the question, locked files, outline and remaining Lean experiments. It uses `--model` and the worker proof allowance, with no web search. An observation in `mathematics/critique/result.json` accompanies the outline as unverified advice. An empty note leaves the outline alone. If the reviewer runs out of turns, the planner can still see its last completed Lean experiment and diagnostics from `critique/trace.jsonl`. Check the code and output together. The experiment may contain errors.
 * For OpenAI only, `"web_search": {"allowed_domains": ["leanprover-community.github.io"], "max_calls": 2}` permits hosted search with a per-session cap. Use bare domains. Omitting the list permits unrestricted domains. Omit the entire field to keep hosted search off. Check `web_search` and `citations` events in the trace. Hosted calls can incur additional charges.

@@ -1,7 +1,7 @@
 //! Research tools for mathematical planning. None can modify a proof project.
 use crate::{
     responses::{Completion, Content, Item},
-    tools::definition,
+    tools::{Tool, definition},
     trace::Trace,
 };
 use anyhow::{Result, bail, ensure};

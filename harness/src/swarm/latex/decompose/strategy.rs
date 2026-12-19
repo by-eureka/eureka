@@ -7,7 +7,7 @@ use anyhow::{Context, Result, ensure};
 use harness::{
     agent::{
         self, Report, ReportKind,
-        research::{Experiments, Library, Observation, Peers, Research},
+        research::{Experiments, Observation, Peers, Research},
     },
     campaign::{plan::digest, review::validate_text},
     storage::{StagedDir, pin},
@@ -289,11 +289,7 @@ impl<'a> Reviewed<'a> {
         ensure!(!stop.is_cancelled(), "mathematical planning interrupted");
         let client = settings.client(claim)?;
         let tools = Research {
-            library: settings
-                .library_index
-                .clone()
-                .map(Library::open)
-                .transpose()?,
+            library: claim.runtime.library.clone(),
             web_search: settings.web_search.clone(),
             peers: if let Some(limits) = settings.peer_questions {
                 Some(Peers::new(claim.runtime.model_client()?, path.join("peers"), limits).into())

@@ -805,6 +805,7 @@ async fn swarm_helper_override_keeps_the_lead_model_and_records_both_routes() {
     let board = Board::open(project.dir.path(), "review", std::iter::once(peer)).unwrap();
     let swarm = SwarmTask {
         agent: board.activate("review", "first", &[]).unwrap(),
+        library: None,
         helper_model: Some("helper-model".into()),
         helper_budget: 1.into(),
         tools: vec![],

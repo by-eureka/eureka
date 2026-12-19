@@ -1,7 +1,11 @@
 //! Search a trusted, prebuilt index. No paths, SQL or Lean expressions
 //! supplied by the planner are interpreted by the controller.
-use crate::beam::ToolSpec;
+use crate::{
+    beam::ToolSpec,
+    tools::{Ctx, Tool},
+};
 use anyhow::{Context, Result, ensure};
+use futures::future::BoxFuture;
 use rusqlite::{Connection, OpenFlags, params};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -11,10 +15,34 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 pub struct Library {
     db: Arc<Mutex<Connection>>,
     versions: BTreeMap<String, String>,
+}
+
+impl Tool for Library {
+    fn spec(&self) -> ToolSpec {
+        ToolSpec {
+            name: "search_library".into(),
+            description: "Search Lean declaration names, signature excerpts and module paths. \
+                Try two or three terms. When no declaration contains all terms, \
+                partial results match only some of them. \
+                The results may be from a different version. Confirm in Lean."
+                .into(),
+            input_schema: json!({"type":"object","required":["query"],"additionalProperties":false,
+                "properties":{
+                    "query":{"type":"string","maxLength":256},
+                    "library":{"type":"string","enum":self.versions.keys().collect::<Vec<_>>()}
+                }
+            }),
+            read_only: true,
+        }
+    }
+
+    fn call<'a>(&'a self, args: Value, _: &'a Ctx) -> BoxFuture<'a, Result<String>> {
+        Box::pin(self.search(args))
+    }
 }
 
 #[derive(Deserialize)]
@@ -42,24 +70,6 @@ impl Library {
 
     pub fn versions(&self) -> &BTreeMap<String, String> {
         &self.versions
-    }
-
-    pub(in crate::agent) fn spec(&self) -> ToolSpec {
-        ToolSpec {
-            name: "search_library".into(),
-            description: "Search Lean declaration names, signature excerpts and module paths. \
-                Try two or three terms. When no declaration contains all terms, \
-                partial results match only some of them. \
-                The results may be from a different version. Confirm in Lean."
-                .into(),
-            input_schema: json!({"type":"object","required":["query"],"additionalProperties":false,
-                "properties":{
-                    "query":{"type":"string","maxLength":256},
-                    "library":{"type":"string","enum":self.versions.keys().collect::<Vec<_>>()}
-                }
-            }),
-            read_only: true,
-        }
     }
 
     pub(in crate::agent) async fn search(&self, args: Value) -> Result<String> {
