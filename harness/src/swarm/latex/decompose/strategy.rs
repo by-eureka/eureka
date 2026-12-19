@@ -150,6 +150,13 @@ struct Session {
     packet_sha256: String,
 }
 
+#[derive(Deserialize)]
+#[serde(tag = "status", rename_all = "lowercase")]
+enum Receipt {
+    Reported { note: String },
+    Failed { termination: Option<String> },
+}
+
 /// Publish the reservation before sending the first request. Resuming a
 /// crashed consultation must never issue a second request to a costly model.
 impl Session {
@@ -178,22 +185,20 @@ impl Session {
                 && session.packet_sha256 == digest(&fs::read(path.join("packet.json"))?),
             "mathematical planning context changed"
         );
-        Self::report(path)?
-            .map(|note| serde_json::from_str(&note).context("read strategy"))
-            .transpose()
+        let Some(Receipt::Reported { note }) = Self::receipt(path)? else {
+            return Ok(None);
+        };
+        serde_json::from_str(&note)
+            .context("read strategy")
+            .map(Some)
     }
 
-    fn report(path: &Path) -> Result<Option<String>> {
+    fn receipt(path: &Path) -> Result<Option<Receipt>> {
         let file = path.join("result.json");
         if !file.try_exists()? {
             return Ok(None);
         }
-        let receipt: Value = serde_json::from_slice(&fs::read(file)?)?;
-        if receipt["status"] != "reported" {
-            return Ok(None);
-        }
-        let note = receipt["note"].as_str().context("missing report")?;
-        Ok(Some(note.to_owned()))
+        Ok(Some(serde_json::from_slice(&fs::read(file)?)?))
     }
 }
 

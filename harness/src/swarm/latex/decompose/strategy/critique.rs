@@ -1,10 +1,10 @@
 //! An outline can contain a false intermediate claim that never appears in
 //! the reduction. Give a worker a fresh look before choosing Lean statements.
 //! Its note travels with the outline and has no authority over a task.
-use super::{Claim, Experiments, Observation, Session, agent, pin, validate_text};
+use super::{Claim, Experiments, Observation, Receipt, Session, agent, pin, validate_text};
 use anyhow::{Result, ensure};
 use serde_json::{Value, json};
-use std::{fs, num::NonZeroUsize, path::Path, sync::Arc};
+use std::{fs, io::BufReader, num::NonZeroUsize, path::Path, sync::Arc};
 use tokio_util::sync::CancellationToken;
 
 const INSTRUCTIONS: &str = "Try to break the most doubtful step of the proposed argument \
@@ -52,18 +52,46 @@ pub(super) async fn examine(
     }
 }
 
-/// An interrupted review consumes its slot. Keep the original advice.
+/// A deliberate empty report takes precedence over any experiments.
 pub(super) fn annotate(path: &Path, outline: &str) -> Result<String> {
     let dir = path.join("critique");
-    let Some(note) = Session::report(&dir)? else {
-        return Ok(outline.into());
+    let (label, observation) = match Session::receipt(&dir)? {
+        Some(Receipt::Reported { note }) => ("Independent review", note),
+        Some(Receipt::Failed {
+            termination: Some(reason),
+        }) if reason == "turn_limit" => {
+            let Some(trial) = last_experiment(&dir) else {
+                return Ok(outline.into());
+            };
+            ("Review ran out of turns. Last Lean experiment", trial)
+        }
+        _ => return Ok(outline.into()),
     };
     let packet: Value = serde_json::from_slice(&fs::read(dir.join("packet.json"))?)?;
     ensure!(packet["idea"] == outline, "reviewed outline changed");
-    Ok(if note.is_empty() {
-        outline.into()
-    } else {
-        validate_text(&note)?;
-        format!("{outline}\n\nIndependent review (unverified)\n{note}")
-    })
+    if observation.is_empty() {
+        return Ok(outline.into());
+    }
+    validate_text(&observation)?;
+    Ok(format!("{outline}\n\n{label} (unverified)\n{observation}"))
+}
+
+// A reviewer can spend its last turn asking for a tool that is no longer
+// available. Keep the last completed experiment together with its diagnostics.
+// A missing or incomplete trace supplies no advice.
+fn last_experiment(dir: &Path) -> Option<String> {
+    let file = fs::File::open(dir.join("trace.jsonl")).ok()?;
+    let events = serde_json::Deserializer::from_reader(BufReader::new(file));
+    let mut last = None;
+    for event in events.into_iter::<Value>() {
+        let event = event.ok()?;
+        if event["event"] == "tool" && event["name"] == "lean_experiment" && event["error"] == false
+        {
+            let args: Value = serde_json::from_str(event["arguments"].as_str()?).ok()?;
+            let code = args["code"].as_str()?;
+            let output = event["output"].as_str()?;
+            last = Some(format!("{code}\nCompiler output\n{output}"));
+        }
+    }
+    last.filter(|text| validate_text(text).is_ok())
 }

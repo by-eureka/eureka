@@ -274,3 +274,53 @@ fn an_outline_review_can_only_append_an_observation_to_the_same_argument() -> Re
     assert!(critique::annotate(dir.path(), "Different argument").is_err());
     Ok(())
 }
+
+#[test]
+fn a_review_out_of_turns_keeps_the_last_completed_lean_experiment() -> Result<()> {
+    let dir = tempdir()?;
+    let review = dir.path().join("critique");
+    fs::create_dir(&review)?;
+    fs::write(review.join("packet.json"), r#"{"idea":"Lower bound"}"#)?;
+    let result = review.join("result.json");
+    let exhausted = r#"{"status":"failed","termination":"turn_limit"}"#;
+    fs::write(&result, exhausted)?;
+    let advice = || critique::annotate(dir.path(), "Lower bound");
+    assert_eq!(advice()?, "Lower bound");
+
+    let log = review.join("trace.jsonl");
+    let trace = harness::trace::Trace::open(&log)?;
+    let trial = |code: &str, output: &str, error: bool| {
+        trace.event(
+            "review",
+            "tool",
+            json!({
+                "name":"lean_experiment", "arguments":json!({"code":code}).to_string(),
+                "output":output, "error":error
+            }),
+        );
+    };
+    trial("#eval 2", "2", false);
+    trial("#eval 9 - 8", "1", false);
+    trial("unavailable", "unknown tool", true);
+    trace.event("review", "tool_start", json!({"name":"lean_experiment"}));
+    trace.event("review", "model", json!({"text":"no verdict"}));
+    trace.check()?;
+    let saved = advice()?;
+    assert!(saved.starts_with("Lower bound") && saved.contains("unverified"));
+    assert!(saved.ends_with("#eval 9 - 8\nCompiler output\n1"));
+    assert!(!saved.contains("#eval 2"));
+    assert_eq!(advice()?, saved);
+    assert!(critique::annotate(dir.path(), "Other argument").is_err());
+
+    for receipt in [
+        r#"{"status":"reported","note":""}"#,
+        r#"{"status":"failed","termination":"cancelled"}"#,
+    ] {
+        fs::write(&result, receipt)?;
+        assert_eq!(advice()?, "Lower bound");
+    }
+    fs::write(&result, exhausted)?;
+    trial("#eval 0", &"0".repeat(32768), false);
+    assert_eq!(advice()?, "Lower bound");
+    Ok(())
+}

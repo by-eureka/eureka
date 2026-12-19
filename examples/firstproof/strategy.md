@@ -12,7 +12,7 @@ Use fresh run directories. Keep prior proofs, plans and notes out of A and B. Th
 
 ## Prepare the experiment
 
-Follow the [setup and question download](README.md#start-with-the-public-text). Run the commands below in Bash at the repository root with `DEEPSEEK_API_KEY` exported. These steps use paid inference once review starts.
+Follow the [setup and question download](README.md#start-with-the-public-text). Run the commands below in Bash at the repository root. The comparison uses `DEEPSEEK_API_KEY`. A [Chat deployment](#let-one-deployment-do-the-planning-and-proving) uses its own credentials. Both workflows spend tokens from the first `--review-only` command.
 
 ~~~bash
 scripts/build.sh --detector
@@ -39,6 +39,33 @@ JSON
 ~~~
 
 Use `id=b1-09` and `root=tensor` for the other question. The index reads committed Lean files at HEAD in a Git checkout. To include another library, add another `--source` with the path of its module directory. Exclusions skip files whose path or contents contain the named text, ignoring case and punctuation. Inspect the library yourself for prior solutions. Search results give the module path and a signature excerpt. Always check the full type in Lean.
+
+## Let one deployment do the planning and proving
+
+To start from LaTeX, set `HPC_BASEURL` to the [Chat Completions base](../../docs/runs.md#use-another-provider), `HPC_MODEL_ID` to the served Flash model ID and `API_KEY_FILE` to a private key file outside the checkout. Use the index and settings above. The strategist inherits the worker connection and takes its model ID from the JSON file.
+
+~~~bash
+reply=131072
+jq --arg model "$HPC_MODEL_ID" --argjson limit "$reply" \
+  '.model = $model | .max_output_tokens = $limit | .outline_review_turns = 6 |
+  .peer_questions = {max_calls:3, max_turns:16}' "$out/flash.json" > "$out/chat.json"
+raw=(--input "runs/public/bench/$id.tex" --run "$out/raw"
+     --wire-api chat --base-url "$HPC_BASEURL" --api-key-file "$API_KEY_FILE"
+     --model "$HPC_MODEL_ID" --effort '' --logprobs=false
+     --packages "$PACKAGES" --image "$BEAM_IMAGE" --jobs 2 --helper-budget 0)
+"$HARNESS" swarm latex "${raw[@]}" --review-only --attempts 1 --max-turns 30 --max-output-tokens 16384
+jq . "$out/raw/results.json"
+~~~
+
+Read the question, locked file and decision together. After a gap, repeating the review command lets Flash revise the translation. Once the statement is faithful, run the proof. Choose `reply` to fit the server's output limit. It covers reasoning and the answer together. Use the same value for the strategist and the workers, including peers.
+
+~~~bash
+"$HARNESS" swarm latex "${raw[@]}" --math-planner "$out/chat.json" \
+  --decompose 32 --review-lemmas --challenge-stalled --attempts 5 \
+  --max-turns 200 --max-output-tokens "$reply" --seconds 28800 --proof-tokens 2000000
+~~~
+
+Inspect `p001/translation-*/mathematics/packet.json` under `$out/raw` for any hints. Check that the first strategy uses just the question, the locked file and the general assignment. Translation and review fall outside the proof allowance. Run [the measurement](#read-the-evidence) on `"$out/raw"` alone and check the model names in both `preparation.by_model` and `work.by_model`.
 
 ## Compare the statements
 
@@ -157,6 +184,20 @@ We also tried restarting from a stalled Flash plan for the tree. The plan requir
 In another fresh run, I set `outline_review_turns` to 20. The strategist made the same false minimum-weight claim. In six turns the reviewer found the same five-vertex star before any proof worker started. The Lean planner discarded that claim and kept the weight-one case. Almost the entire remaining argument still went to a single worker. This check can detect a gap without finding a good decomposition.
 
 In a fresh test with `"peer_questions": {"max_calls": 3, "max_turns": 16}`, Flash used `ask_peer` on its first turn. It asked whether any basis vector had to be shortest. The peer found the star above in one turn from 617 input tokens and used 10,764 output tokens. Flash included the example in its next question and asked how irreducibility might survive the failure of minimality. That exchange happened before the first Lean plan. Only the earlier, separately checked refutation establishes that the proposed lemma was false.
+
+### A tree proof from LaTeX
+
+In a separate run Flash translated the tree question and chose its own lemmas. The first two plans stalled on an estimate for a branch. I resumed with a newer harness, enabled peer questions and lemma review, and kept the original allowance. The planner carried forward the proofs of positive weights and the weight-one case. I supplied no mathematical hints or proof files.
+
+The strategist asked a peer about the inverse matrix $B$ of a rooted branch. The peer suggested proving
+
+$$
+z^T B z \ge |e_u^T B z|
+$$
+
+for every integer vector $z$, where $u$ is the branch root. Flash computed both sides recursively in Lean and proved the bound by induction. When all weights exceed one, let $r$ be the unique vertex of weight below its degree. The bound helped prove that only $e_r$ and $-e_r$ minimize the form on $e_r + 2L(T)$. Equality matters because a decomposition with pairing zero still counts.
+
+Translation and review took 14 Flash turns and 11,214 output tokens. Planning and proof across all three splits took 425 turns and 1,112,975 output tokens. Comparator accepted the eleven targets and the release audit covered 182 declarations. The restart and the new translation make this a separate result from A.
 
 ### What a second reader can catch
 
