@@ -8,34 +8,59 @@
 //! `--cache-dir`, proof requests are also memoized on disk, keyed by their exact
 //! bodies. Compaction summaries are captured with their own artifacts.
 
+use crate::beam::ToolSpec;
 use crate::responses::{Client, Completion, ContextLengthExceeded, Item, Usage, parse_arguments};
 use crate::tools::{Ctx, Ending, Tool, definition};
+use crate::trace::{Trace, json_artifact};
 use anyhow::{Context, Result};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use std::path::PathBuf;
-use std::sync::Arc;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 use std::time::Instant;
+use tokio_util::sync::CancellationToken;
+
+pub mod research;
+use research::Research;
 
 #[derive(Clone, Debug)]
 pub struct AgentConfig {
     /// HTTP retries within a turn don't count against this.
     pub max_turns: usize,
+    /// Consecutive clipped replies without a message or tool call. Zero disables this limit.
+    pub max_empty_turns: usize,
     pub cache_dir: Option<PathBuf>,
     pub capture_requests: bool,
     /// A text-only reply is a continuation, not permission to abandon the task.
     pub dont_give_up: bool,
+    pub remind_at_limit: bool,
+}
+
+/// Why a conversation ended. Verification is a separate decision about the saved files.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Termination {
+    /// The lead called `submit` or a helper called `finish`.
+    Submitted,
+    Reported,
+    Abstained,
+    #[default]
+    TurnLimit,
+    OutputLimit,
+    EmptyTurnLimit,
+    NoToolCalls,
+    Cancelled,
+    StartupError,
+    Error,
 }
 
 #[derive(Debug, Default)]
 pub struct Outcome {
-    /// The model called `submit` (lead) or `finish` (helper). Nothing is verified yet.
-    pub submitted: bool,
     pub turns: usize,
     pub usage: Usage,
     pub last_message: Option<String>,
     pub error: Option<String>,
-    pub termination: String,
+    pub termination: Termination,
 }
 
 /// On error, the Outcome still has the usage and last message from the turns
@@ -48,29 +73,155 @@ pub async fn run(
     tools: &[Arc<dyn Tool>],
     ctx: &Ctx,
 ) -> Outcome {
+    let session = Session {
+        id: &ctx.id,
+        trace: &ctx.trace,
+        artifacts: &ctx.artifacts,
+        stop: &ctx.stop,
+        ending: &ctx.ending,
+        tools: Tools::Workspace { ctx, tools },
+    };
+    attempt(client, config, instructions, prompt, &session).await
+}
+
+/// By default the packet supplies all available evidence. Validation failures
+/// go back to the model just like compiler diagnostics in a Lean session.
+pub trait Report: Sync {
+    fn kind(&self) -> ReportKind {
+        ReportKind::Reading
+    }
+    fn description(&self) -> &str;
+    fn schema(&self) -> Value;
+    /// A free-form document can arrive as a complete message. Structured
+    /// decisions require a tool call. Both paths use the same validator.
+    fn text_args(&self, _text: &str) -> Option<Value> {
+        None
+    }
+    fn accept(&self, args: Value) -> Result<String>;
+}
+
+pub enum ReportKind {
+    Reading,
+    Mathematics(Research),
+    OutlineReview(Research),
+    PeerReply(Research),
+    ProofPlan,
+    Writeup,
+}
+
+/// Optional advice may run out of turns. A required report (in particular
+/// a statement assessment) must still fail closed.
+#[derive(Debug, thiserror::Error)]
+#[error("no report, termination \"turn_limit\"")]
+pub struct ReportTurnLimit;
+
+enum Tools<'a> {
+    Workspace {
+        ctx: &'a Ctx,
+        tools: &'a [Arc<dyn Tool>],
+    },
+    Report(&'a dyn Report, Option<&'a Research>),
+}
+
+struct Session<'a> {
+    id: &'a str,
+    trace: &'a Trace,
+    artifacts: &'a Path,
+    stop: &'a CancellationToken,
+    ending: &'a Mutex<Option<Ending>>,
+    tools: Tools<'a>,
+}
+
+/// No proof workspace or shell. A mathematical planner may use the research
+/// tools provided for its session. A report is never a proof submission.
+pub async fn report(
+    client: &Client,
+    max_turns: usize,
+    instructions: &str,
+    prompt: &str,
+    form: &dyn Report,
+    artifacts: &Path,
+    stop: &CancellationToken,
+) -> Result<String> {
+    let trace = Trace::open(&artifacts.join("trace.jsonl"))?;
+    let config = AgentConfig {
+        max_turns,
+        max_empty_turns: 0,
+        capture_requests: false,
+        cache_dir: None,
+        dont_give_up: true,
+        remind_at_limit: false,
+    };
+    let ending = Mutex::new(None);
+    let (role, workflow, research) = match form.kind() {
+        ReportKind::Reading => ("Reader", "review", None),
+        ReportKind::Mathematics(tools) => ("Mathematician", "outline", Some(tools)),
+        ReportKind::OutlineReview(tools) => ("Reviewer", "check_outline", Some(tools)),
+        ReportKind::PeerReply(tools) => ("Peer", "answer_question", Some(tools)),
+        ReportKind::ProofPlan => ("Planner", "decompose", None),
+        ReportKind::Writeup => ("Author", "writeup", None),
+    };
+    let session = Session {
+        id: "attempt-000001",
+        trace: &trace,
+        artifacts,
+        stop,
+        ending: &ending,
+        tools: Tools::Report(form, research.as_ref()),
+    };
+    json_artifact(
+        &artifacts.join("routing.json"),
+        &json!({"model":client.config.model, "role":role}),
+    )?;
+    trace.event(
+        session.id,
+        "attempt_start",
+        json!({"role":role,"artifacts":artifacts}),
+    );
+    let outcome = attempt(client, &config, instructions, prompt, &session).await;
+    let note = ending.lock().unwrap().take().and_then(Ending::note);
+    let receipt = json!({
+        "id":session.id, "workflow":workflow, "termination":outcome.termination,
+        "turns":outcome.turns, "usage":outcome.usage, "submitted":false, "note":note,
+        "status":if note.is_some() {"reported"} else {"failed"}, "detail":outcome.error,
+        "last_message":outcome.last_message
+    });
+    json_artifact(&artifacts.join("result.json"), &receipt)?;
+    let result = note.with_context(|| {
+        outcome
+            .error
+            .unwrap_or_else(|| format!("no report, termination {}", receipt["termination"]))
+    });
+    trace.event(session.id, "attempt_end", receipt);
+    trace.check()?;
+    match outcome.termination {
+        Termination::OutputLimit => Err(crate::budget::Exhausted.into()),
+        Termination::TurnLimit => Err(ReportTurnLimit.into()),
+        _ => result,
+    }
+}
+
+async fn attempt(
+    client: &Client,
+    config: &AgentConfig,
+    instructions: &str,
+    prompt: &str,
+    ctx: &Session<'_>,
+) -> Outcome {
     let mut outcome = Outcome::default();
-    let result = run_loop(
-        client,
-        config,
-        instructions,
-        prompt,
-        tools,
-        ctx,
-        &mut outcome,
-    )
-    .await;
-    if let Err(error) = result {
-        outcome.error = Some(format!("{error:#}"));
-        outcome.termination = "error".into();
-        ctx.trace.event(
-            &ctx.id,
-            "agent_error",
-            json!({"turn": outcome.turns, "error": outcome.error, "usage": outcome.usage}),
-        );
-    }
-    if outcome.termination.is_empty() {
-        outcome.termination = "turn_limit".into();
-    }
+    outcome.termination =
+        match run_loop(client, config, instructions, prompt, ctx, &mut outcome).await {
+            Ok(reason) => reason,
+            Err(error) => {
+                outcome.error = Some(format!("{error:#}"));
+                ctx.trace.event(
+                    ctx.id,
+                    "agent_error",
+                    json!({"turn": outcome.turns, "error": outcome.error, "usage": outcome.usage}),
+                );
+                Termination::Error
+            }
+        };
     outcome
 }
 
@@ -79,62 +230,134 @@ async fn run_loop(
     config: &AgentConfig,
     instructions: &str,
     prompt: &str,
-    tools: &[Arc<dyn Tool>],
-    ctx: &Ctx,
+    ctx: &Session<'_>,
     outcome: &mut Outcome,
-) -> Result<()> {
-    let specs: Vec<Value> = tools.iter().map(|t| definition(&t.spec())).collect();
+) -> Result<Termination> {
+    let mut specs: Vec<Value> = match ctx.tools {
+        Tools::Workspace { tools, .. } => tools.iter().map(|t| definition(&t.spec())).collect(),
+        Tools::Report(form, _) => vec![definition(&ToolSpec {
+            name: "finish_report".into(),
+            description: form.description().into(),
+            input_schema: form.schema(),
+            read_only: false,
+        })],
+    };
+    let mut web = match ctx.tools {
+        Tools::Report(_, Some(resources)) => resources.web_search.as_ref().map(|s| s.session()),
+        _ => None,
+    };
+    anyhow::ensure!(
+        web.is_none() || client.config.wire == crate::responses::Wire::Responses,
+        "provider web search requires the Responses API"
+    );
     let accepts_report = specs.iter().any(|tool| tool["name"] == "finish_report");
+    let can_probe = specs.iter().any(|tool| tool["name"] == "lean_check");
+    let cache_endpoint = client.cache_endpoint();
     let mut items = vec![Item::user(prompt)];
     let mut requests = 0;
     let mut compactions = 0;
     let mut compacted_since_response = false;
+    let mut deadline_announced = false;
+    let mut empty_turns = 0;
+    let mut inbox = match ctx.tools {
+        Tools::Workspace { ctx, .. } => ctx.peer.as_ref().map(crate::mail::Inbox::new),
+        Tools::Report(..) => None,
+    };
 
-    'turns: while outcome.turns < config.max_turns {
+    while outcome.turns < config.max_turns {
         if ctx.stop.is_cancelled() {
-            outcome.termination = "cancelled".into();
-            break;
+            return Ok(Termination::Cancelled);
         }
         ctx.trace.check()?;
+        if let Some(inbox) = &mut inbox
+            && let Some(notice) = inbox.notice().await?
+        {
+            ctx.trace
+                .event(ctx.id, "inbox_notice", json!({"text":notice}));
+            items.push(Item::user(notice));
+        }
+        let remaining = config.max_turns - outcome.turns;
+        if config.remind_at_limit && !deadline_announced && remaining <= 3 {
+            let finish = if specs.iter().any(|tool| tool["name"] == "request_replan") {
+                "submit your completed proof if ready. Otherwise keep making useful edits. \
+                 Your last draft is saved automatically"
+            } else if specs.iter().any(|tool| tool["name"] == "submit") {
+                "submit your completed proof for independent verification"
+            } else if accepts_report {
+                "finish_report with the checked claims and remaining gaps"
+            } else {
+                "finish with your checked result for the lead"
+            };
+            items.push(Item::user(format!(
+                "{remaining} model turns remain in this task. Please {finish}."
+            )));
+            deadline_announced = true;
+        }
         outcome.turns += 1;
         requests += 1;
-        let body = client.body(instructions, &items, &specs, Some(&ctx.id));
+        // Keep finish_report and offer only research calls with budget
+        // remaining and a subsequent turn to use their result.
+        if let Tools::Report(_, Some(research)) = ctx.tools {
+            specs.truncate(1);
+            if remaining == 1 {
+                items.push(Item::user("Last turn. Use finish_report now with the argument or gap you found. An empty report is fine."));
+            } else {
+                research.offer(&mut specs);
+            }
+        }
+        let mut body = client.body(instructions, &items, &specs, Some(ctx.id));
+        if remaining > 1
+            && let Some(web) = &web
+        {
+            web.configure(&mut body);
+        }
         let started = Instant::now();
         let request_file = ctx.artifacts.join(format!("request-{requests:04}.json"));
         if config.capture_requests {
             // The API key is sent as a header, so the body is safe to save.
-            crate::trace::json_artifact(&request_file, &body)?;
+            json_artifact(&request_file, &body)?;
         }
-        ctx.trace.event(&ctx.id, "model_start", json!({"turn": outcome.turns, "request_number": requests, "request": config.capture_requests.then_some(&request_file)}));
+        ctx.trace.event(ctx.id, "model_start", json!({"turn": outcome.turns, "request_number": requests, "request": config.capture_requests.then_some(&request_file)}));
         // Older controllers could cache a response before checking its required scores.
-        let previous = cached_completion(config, &body, client.endpoint())
+        let previous = cached_completion(config, &body, &cache_endpoint)
             .filter(|c| !client.config.logprobs || c.require_logprobs().is_ok());
         let (completion, cached) = match previous {
             Some(c) => (c, true),
             None => {
-                let capture = crate::trace::Trace::open_capture(
+                let capture = Trace::open_capture(
                     config.capture_requests,
                     &ctx.artifacts.join(format!("stream-{requests:04}.jsonl")),
                 )?;
                 let c = tokio::select! {
                     biased;
                     // Check cancellation first so a stopped attempt doesn't take another turn.
-                    _ = ctx.stop.cancelled() => { outcome.termination = "cancelled".into(); break; }
-                    result = client.complete(&body, &ctx.trace, &ctx.id, capture.as_ref()) => result,
+                    _ = ctx.stop.cancelled() => { return Ok(Termination::Cancelled); }
+                    result = client.complete(&body, ctx.trace, ctx.id, capture.as_ref()) => result,
                 };
                 let c = match c {
                     Ok(c) => c,
+                    Err(error) if error.is::<crate::budget::Exhausted>() => {
+                        outcome.turns -= 1;
+                        return Ok(Termination::OutputLimit);
+                    }
                     Err(error)
                         if error.is::<ContextLengthExceeded>() && !compacted_since_response =>
                     {
+                        // A blind reading must include the complete packet.
+                        let Tools::Workspace { ctx: workspace, .. } = ctx.tools else {
+                            return Err(error)
+                                .context("complete packet exceeds the context window");
+                        };
+                        drop(body);
                         compactions += 1;
                         items = tokio::select! {
                             biased;
-                            _ = ctx.stop.cancelled() => { outcome.termination = "cancelled".into(); break; }
-                            result = crate::compaction::compact(client, &body, ctx,
+                            _ = ctx.stop.cancelled() => { return Ok(Termination::Cancelled); }
+                            result = crate::compaction::compact(client, items, &specs, workspace,
                                 compactions, config.capture_requests, &mut outcome.usage) => result?,
                         };
                         compacted_since_response = true;
+                        empty_turns = 0;
                         // A rejected request did no proof work. Unique request
                         // numbers retain it without spending the agent's turn budget.
                         outcome.turns -= 1;
@@ -151,26 +374,35 @@ async fn run_loop(
         };
         compacted_since_response = false;
         outcome.usage.add(&completion.usage);
+        if let Some(web) = &mut web {
+            web.record(&completion, ctx.trace, ctx.id, outcome.turns);
+        }
         let response_file = ctx.artifacts.join(format!("response-{requests:04}.json"));
         if config.capture_requests {
-            crate::trace::json_artifact(&response_file, &completion)?;
+            json_artifact(&response_file, &completion)?;
         }
+        let message = completion
+            .items
+            .iter()
+            .filter_map(Item::assistant_text)
+            .collect::<Vec<_>>()
+            .join("\n");
         ctx.trace.event(
-            &ctx.id,
+            ctx.id,
             "model",
             json!({
                 "turn": outcome.turns, "ms": started.elapsed().as_millis(), "cached_response": cached,
                 "request_number": requests, "request": config.capture_requests.then_some(&request_file),
                 "response": config.capture_requests.then_some(&response_file),
                 "usage": completion.usage, "items": completion.items.len(), "incomplete": completion.incomplete,
-                "text": completion.items.iter().filter_map(Item::assistant_text).collect::<Vec<_>>().join("\n"),
+                "text": message,
             }),
         );
         if !cached {
             if client.config.logprobs {
                 completion.require_logprobs()?;
             }
-            store_completion(config, &body, &completion, client.endpoint());
+            store_completion(config, &body, &completion, &cache_endpoint);
         }
         if let Some(text) = completion
             .items
@@ -195,30 +427,72 @@ async fn run_loop(
             })
             .collect();
         let incomplete = completion.incomplete.clone();
-        // Function calls have to come before their outputs in the history.
-        items.extend(completion.items);
+        // Keep one continuation of an interrupted thought. Repeated clipped
+        // turns with no message or action can otherwise fill the context
+        // before the worker has made a single observation. Never discard a
+        // visible message, a tool call or its associated provider state.
+        let silent = incomplete.is_some()
+            && completion
+                .items
+                .iter()
+                .all(|i| matches!(i, Item::Reasoning { .. }));
+        if !silent || empty_turns == 0 {
+            items.extend(completion.items);
+        }
+        if silent {
+            empty_turns += 1;
+            if empty_turns == config.max_empty_turns {
+                return Ok(Termination::EmptyTurnLimit);
+            }
+        } else {
+            empty_turns = 0;
+        }
         if calls.is_empty() {
             if let Some(reason) = incomplete {
-                // The turn was cut off before any action; ask for a shorter one.
+                // Repeating an open-ended request can burn the entire budget
+                // without obtaining a single observation from the compiler.
+                let next = if can_probe {
+                    "Use lean_check now on just one definition, lemma signature or proof step. Use its result to decide the next step."
+                } else {
+                    "Make one short tool call with the essential result. Omit commentary."
+                };
                 items.push(Item::user(format!(
-                    "Your previous turn stopped early ({reason}) before calling any tool. Continue from where you were, keep reasoning brief, and act with tools in small steps."
+                    "Your previous turn stopped early ({reason}) without a tool call. {next}"
                 )));
                 continue;
             }
+            if let Tools::Report(form, _) = ctx.tools
+                && !message.is_empty()
+                && let Some(args) = form.text_args(&message)
+            {
+                match form.accept(args) {
+                    Ok(note) => {
+                        *ctx.ending.lock().unwrap() = Some(Ending::Report(note));
+                        return Ok(Termination::Reported);
+                    }
+                    Err(e) => {
+                        items.push(Item::user(format!("Invalid report. {e:#}")));
+                        continue;
+                    }
+                }
+            }
             if accepts_report {
-                items.push(Item::user("Record your written findings with finish_report(note), or submit a complete proof if your workflow offers submit. Include the result itself in the note."));
+                items.push(Item::user("Use finish_report with the requested result, or submit a complete proof if your workflow offers submit. Follow the tool's schema."));
                 continue;
             }
             if config.dont_give_up {
-                items.push(Item::user(
+                items.push(Item::user(if can_probe {
+                    "Use a tool for the next step. If the full proof is out of reach, check one \
+                    useful lemma and save it in the Lean file for the next attempt. Skip status \
+                    reports. Use the completion tool when your assignment is ready."
+                } else {
                     "Continue the assigned workflow. Use the available completion tool for your role \
-                     when its requested proof, report or handoff is ready.",
-                ));
+                    when its requested proof, report or handoff is ready."
+                }));
                 continue;
             }
             // A reply with no tool calls ends the attempt without a submission.
-            outcome.termination = "no_tool_calls".into();
-            break;
+            return Ok(Termination::NoToolCalls);
         }
 
         // Model call order is observable. Concurrency is explicit in lean_check
@@ -226,67 +500,84 @@ async fn run_loop(
         for (call_id, name, arguments) in &calls {
             let output = tokio::select! {
                 biased;
-                _ = ctx.stop.cancelled() => { outcome.termination = "cancelled".into(); break 'turns; }
-                output = invoke(tools, call_id, name, arguments, outcome.turns, ctx) => output,
+                // An experiment observes cancellation itself. Give it time
+                // to close its private sandbox before dropping the call.
+                _ = ctx.stop.cancelled(), if matches!(ctx.tools, Tools::Workspace { .. }) => { return Ok(Termination::Cancelled); }
+                output = invoke(call_id, name, arguments, outcome.turns, &specs, ctx) => output,
             };
             items.push(Item::output(call_id, output));
             if let Some(ending) = ctx.ending.lock().unwrap().as_ref() {
-                outcome.submitted = !matches!(ending, Ending::Report(_));
-                outcome.termination = if outcome.submitted {
-                    "submitted"
-                } else {
-                    "reported"
-                }
-                .into();
-                break 'turns;
+                return Ok(match ending {
+                    Ending::Report(_) => Termination::Reported,
+                    Ending::Abstain => Termination::Abstained,
+                    Ending::Submit(_) | Ending::Handoff(_) => Termination::Submitted,
+                });
             }
             if ctx.stop.is_cancelled() {
-                outcome.termination = "cancelled".into();
-                break 'turns;
+                return Ok(Termination::Cancelled);
             }
         }
     }
-    Ok(())
+    Ok(Termination::TurnLimit)
 }
 
 /// Run one tool call. Errors are returned as `ERROR: ...` text for the model to
 /// read. If the watchdog fires, the tool may be wedged, so the whole attempt is
 /// cancelled.
 async fn invoke(
-    tools: &[Arc<dyn Tool>],
     call_id: &str,
     name: &str,
     arguments: &str,
     turn: usize,
-    ctx: &Ctx,
+    offered: &[Value],
+    ctx: &Session<'_>,
 ) -> String {
     let started = Instant::now();
     ctx.trace.event(
-        &ctx.id,
+        ctx.id,
         "tool_start",
         json!({"turn": turn, "call_id": call_id, "name": name, "arguments": arguments}),
     );
-    let output = match (
-        tools.iter().find(|t| t.spec().name == name),
-        parse_arguments(arguments),
-    ) {
-        (Some(tool), Ok(args)) => {
-            // Longer than the maximum shell timeout, so this only fires for a stuck tool.
-            match tokio::time::timeout(std::time::Duration::from_secs(1830), tool.call(args, ctx))
-                .await
-            {
-                Ok(result) => result.unwrap_or_else(|e| format!("ERROR: {e:#}")),
-                Err(_) => {
-                    ctx.stop.cancel();
-                    "ERROR: tool watchdog expired; stopping attempt".into()
+    let call = async {
+        let args = parse_arguments(arguments)?;
+        match ctx.tools {
+            Tools::Workspace { ctx, tools } => {
+                let tool = tools
+                    .iter()
+                    .find(|t| t.spec().name == name)
+                    .with_context(|| format!("unknown tool `{name}`"))?;
+                tool.call(args, ctx).await
+            }
+            Tools::Report(form, research) => {
+                if name != "finish_report"
+                    && let Some(research) = research
+                    && offered.iter().any(|spec| spec["name"] == name)
+                {
+                    return research.call(name, args, ctx.stop).await;
                 }
+                anyhow::ensure!(name == "finish_report", "unknown tool `{name}`");
+                let note = form.accept(args)?;
+                *ctx.ending.lock().unwrap() = Some(Ending::Report(note));
+                Ok("reported".to_owned())
             }
         }
-        (None, _) => format!("ERROR: unknown tool `{name}`"),
-        (_, Err(e)) => format!("ERROR: {e:#}"),
+    };
+    // The shell watchdog must not drop a nested session midway through
+    // closing an experiment. It has its own per-call limits and cancellation.
+    let result = if matches!(ctx.tools, Tools::Report(..)) && name == "ask_peer" {
+        Ok(call.await)
+    } else {
+        tokio::time::timeout(std::time::Duration::from_secs(1830), call).await
+    };
+    let output = match result {
+        Ok(result) => result.unwrap_or_else(|e| format!("ERROR: {e:#}")),
+        Err(_) => {
+            ctx.stop.cancel();
+            "ERROR: tool watchdog expired; stopping attempt".into()
+        }
     };
     ctx.trace.event(
-        &ctx.id,
+        ctx.id,
         "tool",
         json!({"turn": turn, "call_id": call_id, "name": name, "error": output.starts_with("ERROR:"), "arguments": arguments, "ms": started.elapsed().as_millis(), "output": output}),
     );

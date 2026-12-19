@@ -1,0 +1,326 @@
+use super::*;
+use crate::{
+    model_fixture::{Model, Reply, config},
+    responses::{ContextLengthExceeded, Wire},
+    trace::Trace,
+};
+
+fn call(id: &str, name: &str) -> Item {
+    Item::FunctionCall {
+        call_id: id.into(),
+        name: name.into(),
+        arguments: "{}".into(),
+        rest: Map::new(),
+    }
+}
+
+#[test]
+fn history_becomes_chat_messages_with_one_assistant_message_per_turn() {
+    let tool = json!({"type": "function", "name": "shell", "description": "Run a command.",
+                      "parameters": {"type": "object"}, "strict": false});
+    let input = [
+        Item::user("Prove it."),
+        Item::WebSearchCall { rest: Map::new() },
+        Item::Reasoning { rest: Map::new() },
+        Item::assistant("First a check.".into()),
+        call("c1", "shell"),
+        call("c2", "shell"),
+        Item::output("c1", "ok"),
+        Item::output("c2", "ok"),
+        call("c3", "shell"),
+        Item::output("c3", "done"),
+    ];
+    let body = body(
+        &ModelConfig {
+            model: "open-model".into(),
+            effort: "high".into(),
+            max_output_tokens: 4096,
+            ..config(Wire::Chat)
+        },
+        "Be careful.",
+        &input,
+        &[tool],
+    );
+    assert_eq!(
+        body["messages"],
+        json!([
+            {"role": "system", "content": "Be careful."},
+            {"role": "user", "content": "Prove it."},
+            {"role": "assistant", "content": "First a check.", "tool_calls": [
+                {"id": "c1", "type": "function", "function": {"name": "shell", "arguments": "{}"}},
+                {"id": "c2", "type": "function", "function": {"name": "shell", "arguments": "{}"}}]},
+            {"role": "tool", "tool_call_id": "c1", "content": "ok"},
+            {"role": "tool", "tool_call_id": "c2", "content": "ok"},
+            {"role": "assistant", "content": null, "tool_calls": [
+                {"id": "c3", "type": "function", "function": {"name": "shell", "arguments": "{}"}}]},
+            {"role": "tool", "tool_call_id": "c3", "content": "done"},
+        ])
+    );
+    assert_eq!(
+        body["tools"],
+        json!([{"type": "function", "function": {"name": "shell", "description": "Run a command.",
+                                                  "parameters": {"type": "object"}}}])
+    );
+    for (key, value) in [
+        ("model", json!("open-model")),
+        ("stream", json!(true)),
+        ("stream_options", json!({"include_usage": true})),
+        ("max_tokens", json!(4096)),
+        ("reasoning_effort", json!("high")),
+        ("tool_choice", json!("auto")),
+        ("parallel_tool_calls", json!(true)),
+    ] {
+        assert_eq!(body[key], value, "{key}");
+    }
+    assert!(body.get("logprobs").is_none());
+
+    let bare = super::body(
+        &ModelConfig {
+            logprobs: true,
+            ..config(Wire::Chat)
+        },
+        "",
+        &[Item::user("Hi.")],
+        &[],
+    );
+    assert!(bare.get("tools").is_none() && bare.get("tool_choice").is_none());
+    assert_eq!(bare["logprobs"], true);
+}
+
+#[test]
+fn a_numeric_effort_is_sent_as_a_number_and_an_empty_one_is_left_out() {
+    let effort = |effort: &str| {
+        body(
+            &ModelConfig {
+                effort: effort.into(),
+                ..config(Wire::Chat)
+            },
+            "",
+            &[],
+            &[],
+        )
+    };
+    assert_eq!(effort("60")["reasoning_effort"], json!(60));
+    assert_eq!(effort("max")["reasoning_effort"], json!("max"));
+    assert_eq!(effort("-1")["reasoning_effort"], json!("-1"));
+    assert!(effort("").get("reasoning_effort").is_none());
+}
+
+#[test]
+fn replayed_tool_arguments_are_always_valid_json() {
+    let with = |arguments: &str| Item::FunctionCall {
+        call_id: "c".into(),
+        name: "lean_check".into(),
+        arguments: arguments.into(),
+        rest: Map::new(),
+    };
+    for (arguments, replayed) in [
+        (r#"{"text": "1 + 1"}"#, r#"{"text": "1 + 1"}"#),
+        (" ", "{}"),
+        (
+            r#"{"text": "$\alpha$"}"#,
+            r#"{"invalid_arguments":"{\"text\": \"$\\alpha$\"}"}"#,
+        ),
+    ] {
+        let sent = messages("open-model", "", &[with(arguments)]);
+        assert_eq!(sent[1]["tool_calls"][0]["function"]["arguments"], replayed);
+    }
+}
+
+#[tokio::test]
+async fn streamed_tool_calls_keep_their_reasoning_on_the_next_request() -> Result<()> {
+    let chunks = vec![
+        json!({"choices":[{"delta":{"reasoning_content":"Check "}}]}),
+        json!({"choices":[{"delta":{"reasoning_content":"n=2.","content":"Try it."},
+            "logprobs":{"content":[{"token":"Try","logprob":-0.1}]}}]}),
+        json!({"choices":[{"delta":{"tool_calls":[
+            {"index":0,"id":"a","function":{"name":"lean_check","arguments":"{\"text\":"}},
+            {"index":1,"id":"b","function":{"name":"read","arguments":"{}"}}
+        ]}}]}),
+        json!({"choices":[{"delta":{"tool_calls":[
+            {"index":0,"id":"a","function":{"name":"lean_check","arguments":"\"#check Nat\"}"}}
+        ]},"finish_reason":"tool_calls"}]}),
+        json!({"choices":[],"usage":{"prompt_tokens":30,"completion_tokens":12,
+            "prompt_tokens_details":{"cached_tokens":10},"completion_tokens_details":{"reasoning_tokens":5}}}),
+    ];
+    let model = Model::on_wire(Wire::Chat, vec![Reply::Events(chunks)], true).await;
+    let dir = tempfile::tempdir()?;
+    let trace = Trace::open(&dir.path().join("trace.jsonl"))?;
+    let mut input = vec![Item::user("Prove it.")];
+    let body = model.client.body("Be careful.", &input, &[], None);
+    let result = model
+        .client
+        .complete(&body, &trace, "t", Some(&trace))
+        .await?;
+    result.require_logprobs()?;
+    assert_eq!(result.usage.input_tokens, 30);
+    assert_eq!(result.usage.cached_input_tokens, 10);
+    assert_eq!(result.usage.output_tokens, 12);
+    assert_eq!(result.usage.reasoning_tokens, 5);
+    input.extend(result.items);
+    input.extend([Item::output("a", "Nat : Type"), Item::output("b", "done")]);
+    let history = messages("deepseek-flash", "Be careful.", &input);
+    assert_eq!(history[2]["reasoning_content"], "Check n=2.");
+    assert_eq!(history[2]["content"], "Try it.");
+    assert_eq!(
+        history[2]["tool_calls"][0]["function"]["arguments"],
+        r##"{"text":"#check Nat"}"##
+    );
+    assert_eq!(history[2]["tool_calls"][1]["id"], "b");
+    assert_eq!(history[3]["tool_call_id"], "a");
+    assert_eq!(model.finish().await, [body]);
+    Ok(())
+}
+
+#[test]
+fn a_length_stop_confirms_no_calls_even_when_some_arguments_parse() -> Result<()> {
+    let mut stream = Stream::default();
+    stream.push(
+        r#"{"choices":[{"delta":{"reasoning":"trace","tool_calls":[
+        {"id":"a","function":{"name":"submit","arguments":"{}"}},
+        {"id":"b","function":{"name":"read","arguments":"{"}}
+    ]},"finish_reason":"length"}]}"#,
+    )?;
+    let Attempt::Done(result) = stream.finish()? else {
+        panic!("expected clipped turn")
+    };
+    assert_eq!(result.incomplete.as_deref(), Some("max_output_tokens"));
+    assert!(matches!(&result.items[..], [Item::Reasoning { .. }]));
+    assert_eq!(messages("deepseek-flash", "", &result.items).len(), 1);
+    Ok(())
+}
+
+#[test]
+fn only_deepseek_tool_continuations_accept_the_reasoning_alias() {
+    let state = Item::Reasoning {
+        rest: Map::from_iter([("reasoning".into(), json!("opaque"))]),
+    };
+    let input = [
+        state.clone(),
+        Item::assistant("Checking.".into()),
+        call("a", "lean_check"),
+        call("b", "lean_check"),
+        Item::output("a", "done"),
+        Item::output("b", "done"),
+        state.clone(),
+        call("c", "lean_check"),
+    ];
+    let sent = messages("DeepSeek-V4.1-Flash", "", &input);
+    assert_eq!(sent[1]["reasoning_content"], "opaque");
+    assert_eq!(sent[1]["tool_calls"].as_array().unwrap().len(), 2);
+    assert_eq!(sent[4]["reasoning_content"], "opaque");
+    assert!(
+        !messages("open-model", "", &input)
+            .iter()
+            .any(|m| m.get("reasoning_content").is_some())
+    );
+    let text = messages(
+        "deepseek-flash",
+        "",
+        &[state, Item::assistant("Done.".into())],
+    );
+    assert!(text[1].get("reasoning_content").is_none());
+}
+
+#[test]
+fn ambiguous_or_malformed_deltas_are_rejected() -> Result<()> {
+    let seed = r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"a","function":{"name":"read"}}]}}]}"#;
+    for data in [
+        "not json",
+        r#"{"choices":[{"index":1,"delta":{}}]}"#,
+        r#"{"choices":[{"delta":{"tool_calls":[{"index":2,"function":{}}]}}]}"#,
+        r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"b","function":{}}]}}]}"#,
+        r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"name":"submit"}}]}}]}"#,
+    ] {
+        let mut stream = Stream::default();
+        stream.push(seed)?;
+        assert!(stream.push(data).is_err(), "{data}");
+    }
+    for calls in [
+        json!([{"function":{"name":"read"}}]),
+        json!([{"id":"a","function":{"name":"read"}},{"id":"a","function":{"name":"read"}}]),
+    ] {
+        let mut stream = Stream::default();
+        stream.push(
+            &json!({"choices":[{"delta":{"tool_calls":calls},"finish_reason":"tool_calls"}]})
+                .to_string(),
+        )?;
+        assert!(stream.finish().is_err());
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn done_requires_a_finished_choice_and_never_clears_an_error() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let trace = Trace::open(&dir.path().join("trace.jsonl"))?;
+    for (bytes, expected) in [
+        (&b"data: [DONE]\n\n"[..], "finish reason"),
+        (
+            b"data: {\"choices\":[{\"delta\":{\"content\":\"cut\"}}]}\n\n",
+            "finish reason",
+        ),
+        (
+            b"data: {\"error\":{\"message\":\"busy\"}}\n\ndata: [DONE]\n\n",
+            "busy",
+        ),
+        (
+            b"data: {\"error\":{\"code\":\"context_length_exceeded\"}}\n\n",
+            "context_length_exceeded",
+        ),
+        (
+            b"data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"content_filter\"}]}\n\n",
+            "content_filter",
+        ),
+        (
+            b"data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"unknown\"}]}\n\n",
+            "finish reason",
+        ),
+    ] {
+        let model = Model::on_wire(
+            Wire::Chat,
+            vec![Reply::Stream {
+                bytes,
+                hold_open: false,
+            }],
+            false,
+        )
+        .await;
+        let error = model
+            .client
+            .complete(&json!({}), &trace, "t", None)
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains(expected), "{error:#}");
+        assert_eq!(
+            error.is::<ContextLengthExceeded>(),
+            expected == "context_length_exceeded"
+        );
+        model.finish().await;
+    }
+    Ok(())
+}
+
+#[test]
+fn an_unindexed_continuation_needs_one_unambiguous_call() -> Result<()> {
+    let start = json!({"id": "a", "function": {"name": "read", "arguments": "{"}});
+    let mut stream = Stream::default();
+    let first = json!({"choices": [{"delta": {"tool_calls": [start]}}]});
+    let last = json!({"choices": [{
+        "delta": {"tool_calls": [{"function": {"arguments": "}"}}]},
+        "finish_reason": "tool_calls",
+    }]});
+    stream.push(&first.to_string())?;
+    stream.push(&last.to_string())?;
+    let Attempt::Done(result) = stream.finish()? else {
+        panic!("expected completed call")
+    };
+    assert_eq!(result.items, [call("a", "read")]);
+
+    let mut stream = Stream::default();
+    stream.push(&first.to_string())?;
+    let second = json!({"id": "b", "function": {"name": "read", "arguments": "{"}});
+    stream.push(&json!({"choices": [{"delta": {"tool_calls": [second]}}]}).to_string())?;
+    assert!(stream.push(&last.to_string()).is_err());
+    Ok(())
+}

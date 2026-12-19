@@ -39,6 +39,53 @@ fn manifest_selects_existing_distinct_sources_and_protects_the_challenge() {
     }
 }
 
+#[test]
+fn the_reference_restores_only_fixed_imports_and_survives_retargeting() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    let solution = "Solution.lean";
+    let challenge = "Challenge.lean";
+    let import = "Lemma.lean";
+    for file in [solution, challenge, import, "lakefile.lean", "config.json"] {
+        std::fs::write(root.join(file), "original")?;
+    }
+    let write = |file: &str| {
+        Manifest::WithImports {
+            files: vec![solution.into()],
+            contracts: vec![file.into()],
+            imported_theorems: vec!["Lemma.parent".into()],
+        }
+        .write(root)
+    };
+    Manifest::restore_contracts(root, challenge)?;
+    for invalid in [
+        "../x.lean",
+        "config.json",
+        "lakefile.lean",
+        challenge,
+        solution,
+        "absent.lean",
+    ] {
+        write(invalid)?;
+        assert!(Manifest::restore_contracts(root, challenge).is_err());
+    }
+    write(import)?;
+    let (first, extra) = scope(root, None, challenge)?;
+    assert_eq!(first.as_str(), solution);
+    assert!(extra.is_empty());
+    assert!(Manifest::restore_contracts(root, challenge).is_err());
+    std::fs::write(root.join("Lemma.lean.contract"), "contract")?;
+    assert_eq!(
+        Manifest::retarget(root, "Refute.lean".into())?.imported_theorems(),
+        ["Lemma.parent"]
+    );
+    Manifest::restore_contracts(root, challenge)?;
+    assert_eq!(std::fs::read_to_string(root.join(import))?, "contract");
+    assert_eq!(std::fs::read_to_string(root.join(solution))?, "original");
+    assert_eq!(std::fs::read_to_string(root.join(challenge))?, "original");
+    Ok(())
+}
+
 struct FixtureVerifier;
 
 impl worktrees::Verifier for FixtureVerifier {
@@ -182,4 +229,9 @@ fn malformed_and_empty_manifests_do_not_select_the_legacy_default() {
     std::fs::remove_file(&manifest).unwrap();
     std::fs::create_dir(&manifest).unwrap();
     assert!(scope(temp.path(), None, "Ref.lean").is_err());
+    let error = Manifest::Files(vec!["A.lean".into()])
+        .write(temp.path())
+        .unwrap_err();
+    assert!(error.to_string().contains("proof-files.json"));
+    assert!(manifest.is_dir());
 }

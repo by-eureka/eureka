@@ -5,12 +5,13 @@
 //! completes the workflow, and 1 on a usage or runtime error.
 
 use anyhow::{Context, Result};
-use clap::Parser;
+use clap::{CommandFactory, FromArgMatches, Parser};
+mod swarm;
 use harness::agent::AgentConfig;
-use harness::responses::{Client, ModelConfig, headers_from_env};
+use harness::responses::{Auth, Client, ModelConfig, Wire, headers_from_env};
 use harness::runtime;
 use harness::sandbox::SandboxSpec;
-use harness::search::Harness;
+use harness::search::{Harness, SwarmTask};
 use harness::workflow::{Guides, Workflow};
 use harness::{prompt, proof_files, trace, verify};
 use std::path::{Path, PathBuf};
@@ -24,9 +25,11 @@ use worktrees::{Options, Pool, Published, Task};
 /// Prove the theorems of a Lean project template with parallel LLM agents.
 ///
 /// Each attempt runs Beam in a separate Docker sandbox or TACC pod.
-#[derive(Parser, Debug)]
+#[derive(Parser, Debug, Clone)]
 #[command(version)]
 struct Cli {
+    #[command(flatten)]
+    runtime: WorkerOptions,
     /// Trusted Lean project in the agent image's layout (Proofs/Challenge.lean,
     /// Proofs/Solution.lean, config.json, the image's lakefile and manifest).
     #[arg(long)]
@@ -40,51 +43,15 @@ struct Cli {
     /// Number of independent top-level agents.
     #[arg(short = 'n', long, default_value_t = 1)]
     agents: usize,
-    /// The agent image's prepared `.lake/packages`, extracted to the host.
-    #[arg(long)]
-    packages: PathBuf,
-    /// Image containing the Lean SDK and native Beam runtime.
-    #[arg(long, default_value = "eureka-lean:dev")]
-    image: String,
     /// Execute attempts in TACC Pods using the supplied trusted scripts/tapis-pod.py.
     #[arg(long)]
     tapis_backend: Option<PathBuf>,
     /// Docker network; use an internal network to enable optional retrieval.
     #[arg(long, default_value = "none")]
     network: String,
-    /// Memory limit per sandbox.
-    #[arg(long, default_value_t = 12 * 1024)]
-    memory_mib: u64,
-    /// CPU limit per sandbox.
-    #[arg(long, default_value_t = 2.0)]
-    cpus: f32,
-    /// Model endpoint (defaults to https://api.deepseek.com). Required with custom headers.
-    #[arg(long)]
-    base_url: Option<String>,
-    #[arg(long, default_value = "deepseek-flash")]
-    model: String,
-    /// Do not send an Authorization: Bearer header to the model provider.
-    #[arg(long)]
-    no_bearer_auth: bool,
-    /// Add a model-provider header whose value is read from an environment variable.
-    /// Repeat as needed, e.g. --header-env X-Tapis-Token=TAPIS_TOKEN.
-    #[arg(
-        long = "header-env",
-        value_name = "HEADER=ENV_VAR",
-        requires = "base_url"
-    )]
-    header_env: Vec<String>,
-    /// Reasoning effort: low, high, max.
-    #[arg(long, default_value = "high")]
-    effort: String,
-    #[arg(long, default_value_t = 60)]
-    max_turns: usize,
     /// With --workflow golf, verify a shorter saved candidate when the lead exhausts its turns.
     #[arg(long, conflicts_with = "verify_only")]
     verify_shorter_at_limit: bool,
-    /// Output token cap per model turn (reasoning included).
-    #[arg(long, default_value_t = 32_768)]
-    max_output_tokens: u32,
     /// Disable the sandboxed shell tool.
     #[arg(long)]
     no_shell: bool,
@@ -95,10 +62,6 @@ struct Cli {
     #[arg(long, default_value_t = true, action = clap::ArgAction::Set,
           num_args = 0..=1, default_missing_value = "true", require_equals = true)]
     capture_requests: bool,
-    /// Require output-text token logprobs; missing scores are an error. Disable with =false.
-    #[arg(long, default_value_t = true, action = clap::ArgAction::Set,
-          num_args = 0..=1, default_missing_value = "true", require_equals = true)]
-    logprobs: bool,
     /// Extra stdio MCP server JSON config (name, command, args).
     /// Runs in the attempt sandbox unless --tools-image selects the controller.
     #[arg(long)]
@@ -118,9 +81,6 @@ struct Cli {
     /// JSONL trace file.
     #[arg(long, default_value = "harness-trace.jsonl")]
     trace: PathBuf,
-    /// Lean Beam skill directory (SKILL.md plus references), used as the workflow.
-    #[arg(long, default_value = "lean-beam/skills/lean-beam")]
-    beam_skill: PathBuf,
     /// Select the Lean development workflow. Regular runs prove every configured theorem.
     #[arg(long, value_enum, default_value = "autoprove")]
     workflow: Workflow,
@@ -133,6 +93,65 @@ struct Cli {
     /// Continue text-only replies until submit/finish or the turn limit; encourage persistence.
     #[arg(long)]
     dont_give_up: bool,
+}
+
+#[derive(clap::Args, Clone, Debug)]
+struct WorkerOptions {
+    #[arg(skip)]
+    budget: Option<harness::budget::OutputBudget>,
+    /// The agent image's prepared `.lake/packages`, extracted to the host.
+    #[arg(long)]
+    packages: PathBuf,
+    /// Image containing the Lean SDK and native Beam runtime.
+    #[arg(long, default_value = "eureka-lean:dev")]
+    image: String,
+    /// Memory limit per sandbox.
+    #[arg(long, default_value_t = 12 * 1024)]
+    memory_mib: u64,
+    /// CPU limit per sandbox.
+    #[arg(long, default_value_t = 2.0)]
+    cpus: f32,
+    /// Model endpoint (defaults to https://api.deepseek.com). Required with custom headers.
+    #[arg(long, required_if_eq("wire_api", "converse"))]
+    base_url: Option<String>,
+    /// Model API. Bedrock Converse needs a regional runtime base URL and --logprobs=false.
+    #[arg(long, value_enum, default_value_t = Wire::Responses)]
+    wire_api: Wire,
+    /// Reread a bearer key on the controller before every HTTP request, including retries.
+    #[arg(long, conflicts_with = "no_bearer_auth")]
+    api_key_file: Option<PathBuf>,
+    #[arg(long, default_value = "deepseek-flash")]
+    model: String,
+    /// Do not send an Authorization: Bearer header to the model provider.
+    #[arg(long)]
+    no_bearer_auth: bool,
+    /// Add a model-provider header whose value is read from an environment variable.
+    /// Repeat as needed, e.g. --header-env X-Tapis-Token=TAPIS_TOKEN.
+    #[arg(
+        long = "header-env",
+        value_name = "HEADER=ENV_VAR",
+        requires = "base_url"
+    )]
+    header_env: Vec<String>,
+    /// Reasoning effort. Chat also accepts a numeric budget or an empty value to omit it.
+    #[arg(long, default_value = "high")]
+    effort: String,
+    #[arg(long, default_value_t = 60)]
+    max_turns: usize,
+    /// End a Lean attempt after this many consecutive clipped replies with no message
+    /// or tool call. Defaults to 4 in the swarm and 0 (disabled) otherwise.
+    #[arg(long)]
+    max_empty_turns: Option<usize>,
+    /// Output token cap per model turn (reasoning included).
+    #[arg(long, default_value_t = 32_768)]
+    max_output_tokens: u32,
+    /// Require output-text token logprobs; missing scores are an error. Disable with =false.
+    #[arg(long, default_value_t = true, action = clap::ArgAction::Set,
+          num_args = 0..=1, default_missing_value = "true", require_equals = true)]
+    logprobs: bool,
+    /// Lean Beam skill directory (SKILL.md plus references), used as the workflow.
+    #[arg(long, default_value = "lean-beam/skills/lean-beam")]
+    beam_skill: PathBuf,
 }
 
 impl Cli {
@@ -154,23 +173,30 @@ impl Cli {
         }
         Ok(())
     }
+}
+
+impl WorkerOptions {
+    fn at_limit(&self) -> bool {
+        self.budget.as_ref().is_some_and(|b| b.exhausted())
+    }
 
     fn model_client(&self) -> Result<Client> {
-        let api_key = if self.no_bearer_auth {
-            String::new()
+        let base_url = self
+            .base_url
+            .as_deref()
+            .unwrap_or("https://api.deepseek.com");
+        let auth = if self.no_bearer_auth {
+            Auth::None
+        } else if let Some(file) = &self.api_key_file {
+            Auth::KeyFile(file.clone())
         } else {
-            std::env::var("DEEPSEEK_API_KEY")
-                .or_else(|_| std::env::var("OPENAI_API_KEY"))
-                .context("set DEEPSEEK_API_KEY or OPENAI_API_KEY, or pass --no-bearer-auth")?
+            Auth::Bearer(self.wire_api.bearer_key(base_url)?)
         };
-        Client::new_with_headers(
+        let mut client = Client::new_with_headers(
             ModelConfig {
-                base_url: self
-                    .base_url
-                    .as_deref()
-                    .unwrap_or("https://api.deepseek.com")
-                    .to_owned(),
-                api_key,
+                base_url: base_url.to_owned(),
+                wire: self.wire_api,
+                auth,
                 model: self.model.clone(),
                 effort: self.effort.clone(),
                 max_output_tokens: self.max_output_tokens,
@@ -178,20 +204,34 @@ impl Cli {
                 idle_timeout: Duration::from_secs(60 * 60),
                 max_attempts: 5,
             },
-            !self.no_bearer_auth,
             headers_from_env(&self.header_env)?,
-        )
+        )?;
+        client.budget.clone_from(&self.budget);
+        Ok(client)
     }
 }
 
 #[tokio::main]
 async fn main() -> Result<ExitCode> {
-    dispatch(Cli::try_parse()).await
+    dispatch(command().try_get_matches()).await
 }
 
-async fn dispatch(arguments: Result<Cli, clap::Error>) -> Result<ExitCode> {
+fn command() -> clap::Command {
+    Cli::command()
+        .subcommand(swarm::command())
+        .subcommand_negates_reqs(true)
+        .args_conflicts_with_subcommands(true)
+}
+
+async fn dispatch(arguments: Result<clap::ArgMatches, clap::Error>) -> Result<ExitCode> {
     match arguments {
-        Ok(cli) => run(cli).await,
+        Ok(matches) => {
+            if let Some(args) = matches.subcommand_matches("swarm") {
+                swarm::dispatch(args, CancellationToken::new()).await?;
+                return Ok(ExitCode::SUCCESS);
+            }
+            run(Cli::from_arg_matches(&matches)?).await
+        }
         Err(error) => {
             // The editor reserves 2 for a run that started but had no completed lead.
             let status = if error.use_stderr() {
@@ -206,6 +246,33 @@ async fn dispatch(arguments: Result<Cli, clap::Error>) -> Result<ExitCode> {
 }
 
 async fn run(cli: Cli) -> Result<ExitCode> {
+    let stop = CancellationToken::new();
+    let signals = cli
+        .verify_only
+        .is_none()
+        .then(|| listen_for_shutdown(stop.clone()))
+        .transpose()?;
+    let result = run_worker(cli, None, stop).await;
+    if let Some(signals) = signals {
+        signals.abort();
+    }
+    Ok(match result? {
+        Completion::Incomplete => ExitCode::from(2),
+        Completion::Verified(_) | Completion::Reported(_) => ExitCode::SUCCESS,
+    })
+}
+
+enum Completion {
+    Verified(PathBuf),
+    Reported(Vec<PathBuf>),
+    Incomplete,
+}
+
+async fn run_worker(
+    cli: Cli,
+    swarm: Option<SwarmTask>,
+    stop: CancellationToken,
+) -> Result<Completion> {
     cli.validate()?;
     let template = cli
         .template
@@ -222,10 +289,10 @@ async fn run(cli: Cli) -> Result<ExitCode> {
     let template = refutation
         .as_ref()
         .map_or(template, |dir| dir.path().join("project"));
-    let packages = cli
-        .packages
-        .canonicalize()
-        .with_context(|| format!("open prepared packages {}", cli.packages.display()))?;
+    let packages =
+        cli.runtime.packages.canonicalize().with_context(|| {
+            format!("open prepared packages {}", cli.runtime.packages.display())
+        })?;
     runtime::validate_packages(&template, &packages)?;
     let mut verifier = verify::LeanVerifier::from_template(&template)?;
     verifier.deps = Some(packages.clone());
@@ -245,13 +312,13 @@ async fn run(cli: Cli) -> Result<ExitCode> {
     // Beam keeps per-attempt session state in .beam; it isn't part of the project.
     options.excluded_names.insert(".beam".into());
     let verifier = Arc::new(verifier);
-    let pool = Pool::create(&template, &cli.store, options, verifier.clone())?;
-    if cli.workflow.accepts_proof() || cli.verify_only.is_some() {
-        verifier
-            .prepare(&pool)
-            .context("prepare trusted reference before starting attempts")?;
-    }
+    let pool = Pool::create(&template, &cli.store, options, verifier)?;
     let task = pool.task(primary)?;
+    // A swarm lead builds the reference alongside its private workspace.
+    // A replay has no worker. Standalone runs share one export across leads.
+    if cli.verify_only.is_some() || (swarm.is_none() && cli.workflow.accepts_proof()) {
+        harness::search::prepare_verifier(&task).await?;
+    }
     let run_id = pool
         .store()
         .file_name()
@@ -265,10 +332,11 @@ async fn run(cli: Cli) -> Result<ExitCode> {
         // Re-check a saved file. No model or sandbox is involved, so this
         // happens before the API key is read.
         let published = reverify(&task, candidate, &artifacts).await?;
-        println!("VERIFIED {}", published_path(&published, multi).display());
-        return Ok(ExitCode::SUCCESS);
+        let path = published_path(&published, multi);
+        println!("VERIFIED {}", path.display());
+        return Ok(Completion::Verified(path));
     }
-    let client = cli.model_client()?;
+    let client = cli.runtime.model_client()?;
     let tapis = cli
         .tapis_backend
         .as_ref()
@@ -281,12 +349,13 @@ async fn run(cli: Cli) -> Result<ExitCode> {
             })
         })
         .transpose()?;
-    let image = if tapis.is_some() {
-        cli.image.clone()
+    let image = if tapis.is_some() || swarm.is_some() {
+        // The swarm validated and pinned its shared image before dispatch.
+        cli.runtime.image.clone()
     } else {
-        runtime::validate_image(&cli.image, &template)
+        runtime::validate_image(&cli.runtime.image, &template)
             .await
-            .with_context(|| format!("validate Docker image {}", cli.image))?
+            .with_context(|| format!("validate Docker image {}", cli.runtime.image))?
     };
     // A seed only sets the starting file; the conversation starts fresh.
     let seed = cli
@@ -295,8 +364,8 @@ async fn run(cli: Cli) -> Result<ExitCode> {
         .map(|p| proof_files::load(&task, p).with_context(|| format!("load seed {}", p.display())))
         .transpose()?;
     let guides = Arc::new(
-        Guides::load(&cli.beam_skill)
-            .with_context(|| format!("load Beam skill {}", cli.beam_skill.display()))?,
+        Guides::load(&cli.runtime.beam_skill)
+            .with_context(|| format!("load Beam skill {}", cli.runtime.beam_skill.display()))?,
     );
     let harness = Arc::new(Harness {
         task,
@@ -307,8 +376,8 @@ async fn run(cli: Cli) -> Result<ExitCode> {
             network: cli.network,
             packages,
             run_id,
-            memory_mib: cli.memory_mib,
-            cpus: cli.cpus,
+            memory_mib: cli.runtime.memory_mib,
+            cpus: cli.runtime.cpus,
             pids: 512,
             env: runtime::env(),
             tools: match cli.tools_image.as_deref().zip(cli.tools_network.as_deref()) {
@@ -318,12 +387,20 @@ async fn run(cli: Cli) -> Result<ExitCode> {
                 None => None,
             },
         },
-        trace: Arc::new(trace::Trace::open(&cli.trace)?),
+        trace: Arc::new(
+            trace::Trace::open(&cli.trace)?.with_agent(swarm.as_ref().map(|s| s.agent.clone())),
+        ),
         agent: AgentConfig {
-            max_turns: cli.max_turns,
+            max_turns: cli.runtime.max_turns,
+            max_empty_turns: cli.runtime.max_empty_turns.unwrap_or(if swarm.is_some() {
+                4
+            } else {
+                0
+            }),
             cache_dir: cli.cache_dir,
             capture_requests: cli.capture_requests,
             dont_give_up: cli.dont_give_up,
+            remind_at_limit: swarm.is_some(),
         },
         instructions: {
             let mut instructions = prompt::instructions(
@@ -343,7 +420,8 @@ async fn run(cli: Cli) -> Result<ExitCode> {
         guides,
         shell: !cli.no_shell,
         shell_timeout: Duration::from_secs(300),
-        stop: CancellationToken::new(),
+        stop,
+        swarm,
         artifacts,
         next_id: AtomicU64::new(1),
         extra_servers: cli
@@ -372,36 +450,38 @@ async fn run(cli: Cli) -> Result<ExitCode> {
             "target": harness.task.target().as_str(),
         }))?,
     )?;
-    let stop = harness.stop.clone();
+    let result = harness
+        .independent(cli.agents, &prompt, seed.as_ref())
+        .await;
+    match result? {
+        (Some(published), _) => {
+            let path = published_path(&published, multi);
+            println!("VERIFIED {}", path.display());
+            println!("{}", published.report()?);
+            Ok(Completion::Verified(path))
+        }
+        (None, reports) if !reports.is_empty() => {
+            for path in &reports {
+                println!("REPORT {}", path.display());
+            }
+            Ok(Completion::Reported(reports))
+        }
+        _ => {
+            eprintln!("no agent completed the {} workflow", cli.workflow.name());
+            Ok(Completion::Incomplete)
+        }
+    }
+}
+
+fn listen_for_shutdown(stop: CancellationToken) -> Result<tokio::task::JoinHandle<()>> {
     let mut terminate = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
-    let signals = tokio::spawn(async move {
+    Ok(tokio::spawn(async move {
         tokio::select! { _ = tokio::signal::ctrl_c() => {}, _ = terminate.recv() => {} }
         // Cancel instead of exiting so every attempt can stop its container
         // and save its candidate.
         eprintln!("stopping agents; saving candidates and joining children");
         stop.cancel();
-    });
-    let result = harness
-        .independent(cli.agents, &prompt, seed.as_ref())
-        .await;
-    signals.abort();
-    match result? {
-        (Some(published), _) => {
-            println!("VERIFIED {}", published_path(&published, multi).display());
-            println!("{}", published.report()?);
-            Ok(ExitCode::SUCCESS)
-        }
-        (None, reports) if !reports.is_empty() => {
-            for path in reports {
-                println!("REPORT {}", path.display());
-            }
-            Ok(ExitCode::SUCCESS)
-        }
-        _ => {
-            eprintln!("no agent completed the {} workflow", cli.workflow.name());
-            Ok(ExitCode::from(2))
-        }
-    }
+    }))
 }
 
 fn published_path(published: &Published, multi: bool) -> PathBuf {

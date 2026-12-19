@@ -249,6 +249,64 @@ fn independently_checks_each_named_theorem_against_the_unedited_project() {
 
 #[test]
 #[ignore = "requires installed Lean 4.35+, Bubblewrap and a systemd user session"]
+fn identical_import_names_keep_the_challenge_independent_of_worker_definitions() {
+    use harness::proof_files::Manifest;
+
+    let root = Fixture::new();
+    let template = root.0.join("template");
+    let goal = "import Proofs.Dep\ntheorem target : value = 7 := ";
+    let dep = "Proofs/Dep.lean";
+    let source = "def value : Nat := 7\ntheorem h : value = 7 := ";
+    fs::write(
+        template.join("Proofs/Challenge.lean"),
+        format!("{goal}by sorry"),
+    )
+    .unwrap();
+    fs::write(
+        template.join("Proofs/Dep.lean.contract"),
+        format!("{source}by sorry"),
+    )
+    .unwrap();
+    let primary = RelPath::new("Proofs/Candidate.lean").unwrap();
+    Manifest::WithImports {
+        files: vec![primary.as_str().into()],
+        contracts: vec![dep.into()],
+        imported_theorems: vec![],
+    }
+    .write(&template)
+    .unwrap();
+    let store = root.0.join("store");
+    fs::create_dir(&store).unwrap();
+    for (implementation, expected) in [
+        (format!("{source}rfl"), true),
+        (format!("{}rfl", source.replace(":= 7", ":= 3 + 4")), false),
+    ] {
+        fs::write(template.join(dep), &implementation).unwrap();
+        let verifier = Arc::new(LeanVerifier::from_template(&template).unwrap());
+        let pool = Pool::create(&template, &store, Options::default(), verifier.clone()).unwrap();
+        verifier.prepare(&pool).unwrap();
+        let task = pool.task(primary.clone()).unwrap();
+        let mut attempt = task.attempt("reuse").unwrap();
+        assert_eq!(
+            fs::read_to_string(attempt.root().join(dep)).unwrap(),
+            implementation
+        );
+        attempt.write(format!("{goal}h").as_bytes()).unwrap();
+        let result = attempt.freeze().unwrap().verify();
+        if expected {
+            let _checked = result.unwrap();
+        } else {
+            assert!(
+                matches!(result, Err(Error::Rejected(_))),
+                "{:?}",
+                result.err()
+            );
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires installed Lean 4.35+, Bubblewrap and a systemd user session"]
 fn refutation_checks_the_negation_of_the_original_universal() {
     let fixture = Fixture::new();
     let original = fixture.0.join("template");
@@ -292,7 +350,7 @@ fn refutation_checks_the_negation_of_the_original_universal() {
         attempt.write(candidate.as_bytes()).unwrap();
         let result = attempt.freeze().unwrap().verify();
         if valid {
-            result.unwrap();
+            let _verified = result.unwrap();
         } else {
             assert!(
                 matches!(result, Err(Error::Rejected(_))),

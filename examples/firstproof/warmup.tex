@@ -1,0 +1,55 @@
+% Build this trusted sample once to populate Tectonic's offline cache.
+\documentclass[11pt]{article}
+\usepackage[margin=1in]{geometry}
+\usepackage{amsmath,amssymb,amsthm}
+\newtheorem{theorem}{Theorem}
+\begin{document}
+\section*{A sum of squares}
+\begin{theorem}
+Let \(x_1,\ldots,x_n\in\mathbb{R}\), where \(n\in\mathbb{N}\). Then
+\[
+  \left(\sum_{i=1}^n x_i\right)^2 \leq n\sum_{i=1}^n x_i^2.
+\]
+\end{theorem}
+\begin{proof}
+Expand \(\sum_{i<j}(x_i-x_j)^2\). The result is the difference
+between the right and left sides.
+\end{proof}
+\noindent\textbf{Equality} holds if all entries of \(\mathbf{x}\) are equal.
+\emph{This document exercises only the compiler.}
+% Tectonic fetches many fonts only when a glyph is actually used.
+\subsection*{Common notation}
+\[
+  \mathcal A_{i_j}^{2^k}\quad \mathbb Q_{\mathbb Z}\quad
+  \mathbf{a}_{\mathbf{b}}\quad\implies\quad\sum_{i=1}^k 2^{i^j}
+  \quad\checkmark\quad \underset{u\sim v}{\max}\, f(u)
+\]
+\[
+  (\boldsymbol{\alpha}+\mathsf{B}+\mathfrak{g})^{\mathsf T}
+  \quad \mathcal{A}_{\mathfrak p}\quad
+  \mathbb{Z}^{\mathbb Z}\quad\varnothing\quad A_{\boldsymbol{\beta}}^{\mathbf{*}}
+\]
+\newcommand{\sample}{%
+  \textsc{Sample} \texttt{A} \textsf{B} \textbf{C} \textit{D}
+  \(1+\mathbf v_i+\mathbb E[X^2]+\sum_i x_i\)\par}
+{\small\sample}
+{\footnotesize\sample}
+{\large\sample}
+{\Large\bfseries\sample}
+\par\textbf{\textit{Notation}}\footnote{A footnote with \(\alpha_1=0\).}
+\newcommand{\indices}{\(P_{\text{in}}^{\text{out}}(X_{\alpha_{\text{min}}})\)}
+\indices\quad\emph{\indices}\quad\textbf{\indices}
+\[
+  A_{i\in I_{j\in J}}^{\mathbb R^{\mathbb N}}
+  \quad B^{i\ge j^{\pm 1}} \quad
+  C^{\mathcal{A}_{\mathcal{B}}}_{\mathbf{u}_{\mathbf{v}}}
+\]
+\[
+   \underbrace{S_1 + \cdots + S_n}_{n\text{ summands}}\quad
+   \binom{a+b}{c}\qquad a\xrightarrow{\sim} b\quad\text{and}\quad
+   \frac{\mathbb{E}[X^2]}{\sqrt{1+x^2}}\ge 0.
+\]
+\begin{verbatim}
+No input from a model is used during setup.
+\end{verbatim}
+\end{document}

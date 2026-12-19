@@ -99,6 +99,152 @@ async fn sh(sandbox: &Sandbox, script: &str) -> (bool, String) {
 
 #[tokio::test]
 #[ignore = "requires Docker and HARNESS_IMAGE"]
+async fn mathematical_experiments_share_only_the_call_budget() -> anyhow::Result<()> {
+    use harness::agent::research::Experiments;
+    use serde_json::json;
+    use tokio_util::sync::CancellationToken;
+
+    let tmp = tempfile::tempdir()?;
+    let probe = Experiments::new(
+        Default::default(),
+        std::env::var("HARNESS_IMAGE")?,
+        tmp.path().to_owned(),
+        2048,
+        1.,
+        2.try_into()?,
+    );
+    let stop = CancellationToken::new();
+    let check = |code: &str| probe.run(json!({"code":code}), &stop);
+    assert!(check(" ").await.is_err());
+    let first = check(
+        r#"
+#eval IO.FS.writeFile "marker" "scratch"
+#eval 123 * 456
+"#,
+    )
+    .await?;
+    assert!(first.starts_with("Lean experiments remaining: 1\n"));
+    assert!(
+        first.contains("56088") && first.ends_with("--- exit status: 0 ---"),
+        "{first}"
+    );
+    let second = check(
+        r#"
+#eval System.FilePath.pathExists "marker"
+#check Nat.add_comm
+#check noSuchLemma
+"#,
+    )
+    .await?;
+    assert!(second.starts_with("Lean experiments remaining: 0\n"));
+    assert!(second.lines().any(|line| line == "false"), "{second}");
+    assert!(
+        second.contains("Nat.add_comm") && second.ends_with("--- exit status: 1 ---"),
+        "{second}"
+    );
+    assert!(
+        check("#eval 7")
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("no Lean experiments")
+    );
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires Docker and HARNESS_IMAGE"]
+async fn timed_out_lean_experiment_leaves_the_same_worker_usable() -> anyhow::Result<()> {
+    use harness::{
+        beam::Beam,
+        runtime,
+        tools::{BeamTool, Ctx, LeanCheck, Role, Tool},
+        trace::Trace,
+    };
+    use serde_json::{Value, json};
+    use std::{
+        fs,
+        sync::{Arc, Mutex},
+    };
+    use worktrees::RelPath;
+
+    let fixture = Fixture::new("probe");
+    let root = fixture.dir.join("root");
+    let template = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../examples/core");
+    for name in ["lean-toolchain", "lakefile.toml", "lake-manifest.json"] {
+        fs::copy(template.join(name), root.join(name))?;
+    }
+    let source = "def answer := 37\nexample : answer = 37 := by rfl\n";
+    fs::write(root.join("Main.lean"), source)?;
+    let spec = SandboxSpec {
+        env: runtime::env(),
+        memory_mib: 2048,
+        pids: 256,
+        ..fixture.spec()
+    };
+    let sandbox = Arc::new(Sandbox::create(&spec, "test", &root).await?);
+    let beam = Beam::spawn(runtime::mcp(&sandbox), WORK).await?;
+    let target = RelPath::new("Main.lean")?;
+    let ctx = Ctx {
+        id: "probe".into(),
+        role: Role::Lead,
+        peer: None,
+        root: root.clone(),
+        target: target.clone(),
+        proof_files: vec![target],
+        beam: Arc::new(beam),
+        sandbox: sandbox.clone(),
+        trace: Arc::new(Trace::open(&fixture.dir.join("calls.jsonl"))?),
+        ending: Mutex::new(None),
+        artifacts: fixture.dir.clone(),
+        stop: Default::default(),
+    };
+    let check = |args| LeanCheck.call(args, &ctx);
+    let warm = check(json!({"text":"#eval answer"})).await?;
+    assert!(warm.contains("37"), "{warm}");
+    let slow = check(json!({"text":"#eval IO.sleep 30000","timeout_seconds":1})).await?;
+    assert_eq!(
+        serde_json::from_str::<Value>(&slow)?[0]["timed_out"],
+        true,
+        "{slow}"
+    );
+    assert!(!ctx.stop.is_cancelled());
+    let next = check(json!({"text":"#eval answer + 5"})).await?;
+    assert!(next.contains("42"), "{next}");
+    let file = ctx
+        .beam
+        .call("lean_update", &json!({"path":"Main.lean"}))
+        .await?;
+    let version = serde_json::from_str::<Value>(&file)?["version"].clone();
+    let probe = ctx
+        .beam
+        .tools()
+        .iter()
+        .find(|s| s.name == "lean_run_at")
+        .unwrap();
+    let direct = BeamTool(probe.clone())
+        .call(
+            json!({
+                "text":"#eval IO.sleep 30000", "timeout_seconds":1,
+                "path":"Main.lean", "line":1, "character":0, "version":version,
+            }),
+            &ctx,
+        )
+        .await?;
+    assert_eq!(
+        serde_json::from_str::<Value>(&direct)?["timed_out"],
+        true,
+        "{direct}"
+    );
+    let next = check(json!({"text":"#eval answer + 6"})).await?;
+    assert!(next.contains("43"), "{next}");
+    assert_eq!(fs::read_to_string(root.join("Main.lean"))?, source);
+    drop(ctx);
+    sandbox.close().await
+}
+
+#[tokio::test]
+#[ignore = "requires Docker and HARNESS_IMAGE"]
 async fn sandbox_isolates_the_attempt() {
     let f = Fixture::new("isolation");
     let root = f.dir.join("root");
@@ -130,6 +276,10 @@ async fn sandbox_isolates_the_attempt() {
     assert!(!ok, "packages are read-only");
     let (_, marker) = sh(&sandbox, &format!("cat {WORK}/.lake/packages/marker")).await;
     assert_eq!(marker, "ro");
+    let path = worktrees::RelPath::new(".lake/packages/marker").unwrap();
+    let bytes = sandbox.read_file(&root, &path, 2).await.unwrap();
+    assert_eq!(bytes, marker.as_bytes());
+    assert!(sandbox.write_file(&root, &path, b"x").await.is_err());
 
     let (ok, _) = sh(&sandbox, "touch /usr/x").await;
     assert!(!ok, "root filesystem is read-only");

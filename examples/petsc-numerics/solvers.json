@@ -1,0 +1,551 @@
+{
+  "revision": "6a416413e7b2a40f0a13d928bcbb657bfe50a5b0",
+  "tasks": [
+    {
+      "id": "ksp-bcgs",
+      "goal": "In KSPSolve_BCGS, choose a mathematically informative residual, search-direction, norm or step recurrence. Show an invariant of it, or compute a witness distinguishing two branches on finite inputs. Give one short Lean model and prove Swarm.proposal about that model. Cite the C lines corresponding to its operands and update order. State any omitted arithmetic or solver operations in the note. Finish as soon as it syncs.",
+      "sources": [
+        {
+          "path": "src/ksp/ksp/impls/bcgs/bcgs.c",
+          "lines": [
+            18,
+            143
+          ]
+        }
+      ]
+    },
+    {
+      "id": "ksp-fbcgs",
+      "goal": "In KSPSolve_FBCGS, choose a mathematically informative residual, search-direction, norm or step recurrence. Show an invariant of it, or compute a witness distinguishing two branches on finite inputs. Give one short Lean model and prove Swarm.proposal about that model. Cite the C lines corresponding to its operands and update order. State any omitted arithmetic or solver operations in the note. Finish as soon as it syncs.",
+      "sources": [
+        {
+          "path": "src/ksp/ksp/impls/bcgs/fbcgs/fbcgs.c",
+          "lines": [
+            15,
+            145
+          ]
+        }
+      ]
+    },
+    {
+      "id": "ksp-fbcgsr",
+      "goal": "In KSPSolve_FBCGSR, choose a mathematically informative residual, search-direction, norm or step recurrence. Show an invariant of it, or compute a witness distinguishing two branches on finite inputs. Give one short Lean model and prove Swarm.proposal about that model. Cite the C lines corresponding to its operands and update order. State any omitted arithmetic or solver operations in the note. Finish as soon as it syncs.",
+      "sources": [
+        {
+          "path": "src/ksp/ksp/impls/bcgs/fbcgsr/fbcgsr.c",
+          "lines": [
+            17,
+            200
+          ]
+        }
+      ]
+    },
+    {
+      "id": "ksp-pipebcgs",
+      "goal": "In KSPSolve_PIPEBCGS, choose a mathematically informative residual, search-direction, norm or step recurrence. Show an invariant of it, or compute a witness distinguishing two branches on finite inputs. Give one short Lean model and prove Swarm.proposal about that model. Cite the C lines corresponding to its operands and update order. State any omitted arithmetic or solver operations in the note. Finish as soon as it syncs.",
+      "sources": [
+        {
+          "path": "src/ksp/ksp/impls/bcgs/pipebcgs/pipebcgs.c",
+          "lines": [
+            15,
+            198
+          ]
+        }
+      ]
+    },
+    {
+      "id": "ksp-qmrcgs",
+      "goal": "In KSPSolve_QMRCGS, choose a mathematically informative residual, search-direction, norm or step recurrence. Show an invariant of it, or compute a witness distinguishing two branches on finite inputs. Give one short Lean model and prove Swarm.proposal about that model. Cite the C lines corresponding to its operands and update order. State any omitted arithmetic or solver operations in the note. Finish as soon as it syncs.",
+      "sources": [
+        {
+          "path": "src/ksp/ksp/impls/bcgs/qmrcgs/qmrcgs.c",
+          "lines": [
+            15,
+            205
+          ]
+        }
+      ]
+    },
+    {
+      "id": "ksp-bcgsl",
+      "goal": "In KSPSolve_BCGSL, choose a mathematically informative residual, search-direction, norm or step recurrence. Show an invariant of it, or compute a witness distinguishing two branches on finite inputs. Give one short Lean model and prove Swarm.proposal about that model. Cite the C lines corresponding to its operands and update order. State any omitted arithmetic or solver operations in the note. Finish as soon as it syncs.",
+      "sources": [
+        {
+          "path": "src/ksp/ksp/impls/bcgsl/bcgsl.c",
+          "lines": [
+            11,
+            298
+          ]
+        }
+      ]
+    },
+    {
+      "id": "ksp-bicg",
+      "goal": "In KSPSolve_BiCG, choose a mathematically informative residual, search-direction, norm or step recurrence. Show an invariant of it, or compute a witness distinguishing two branches on finite inputs. Give one short Lean model and prove Swarm.proposal about that model. Cite the C lines corresponding to its operands and update order. State any omitted arithmetic or solver operations in the note. Finish as soon as it syncs.",
+      "sources": [
+        {
+          "path": "src/ksp/ksp/impls/bicg/bicg.c",
+          "lines": [
+            10,
+            108
+          ]
+        }
+      ]
+    },
+    {
+      "id": "ksp-cg",
+      "goal": "In KSPSolve_CG, choose a mathematically informative residual, search-direction, norm or step recurrence. Show an invariant of it, or compute a witness distinguishing two branches on finite inputs. Give one short Lean model and prove Swarm.proposal about that model. Cite the C lines corresponding to its operands and update order. State any omitted arithmetic or solver operations in the note. Finish as soon as it syncs.",
+      "sources": [
+        {
+          "path": "src/ksp/ksp/impls/cg/cg.c",
+          "lines": [
+            119,
+            349
+          ]
+        }
+      ]
+    },
+    {
+      "id": "ksp-cg-singlereduction",
+      "goal": "In KSPSolve_CG_SingleReduction, choose a mathematically informative residual, search-direction, norm or step recurrence. Show an invariant of it, or compute a witness distinguishing two branches on finite inputs. Give one short Lean model and prove Swarm.proposal about that model. Cite the C lines corresponding to its operands and update order. State any omitted arithmetic or solver operations in the note. Finish as soon as it syncs.",
+      "sources": [
+        {
+          "path": "src/ksp/ksp/impls/cg/cg.c",
+          "lines": [
+            361,
+            528
+          ]
+        }
+      ]
+    },
+    {
+      "id": "ksp-cgls",
+      "goal": "In KSPSolve_CGLS, choose a mathematically informative residual, search-direction, norm or step recurrence. Show an invariant of it, or compute a witness distinguishing two branches on finite inputs. Give one short Lean model and prove Swarm.proposal about that model. Cite the C lines corresponding to its operands and update order. State any omitted arithmetic or solver operations in the note. Finish as soon as it syncs.",
+      "sources": [
+        {
+          "path": "src/ksp/ksp/impls/cg/cgls.c",
+          "lines": [
+            26,
+            85
+          ]
+        }
+      ]
+    },
+    {
+      "id": "ksp-cgne",
+      "goal": "In KSPSolve_CGNE, choose a mathematically informative residual, search-direction, norm or step recurrence. Show an invariant of it, or compute a witness distinguishing two branches on finite inputs. Give one short Lean model and prove Swarm.proposal about that model. Cite the C lines corresponding to its operands and update order. State any omitted arithmetic or solver operations in the note. Finish as soon as it syncs.",
+      "sources": [
+        {
+          "path": "src/ksp/ksp/impls/cg/cgne/cgne.c",
+          "lines": [
+            41,
+            170
+          ]
+        }
+      ]
+    },
+    {
+      "id": "ksp-groppcg",
+      "goal": "In KSPSolve_GROPPCG, choose a mathematically informative residual, search-direction, norm or step recurrence. Show an invariant of it, or compute a witness distinguishing two branches on finite inputs. Give one short Lean model and prove Swarm.proposal about that model. Cite the C lines corresponding to its operands and update order. State any omitted arithmetic or solver operations in the note. Finish as soon as it syncs.",
+      "sources": [
+        {
+          "path": "src/ksp/ksp/impls/cg/groppcg/groppcg.c",
+          "lines": [
+            23,
+            138
+          ]
+        }
+      ]
+    },
+    {
+      "id": "ksp-pipecg",
+      "goal": "In KSPSolve_PIPECG, choose a mathematically informative residual, search-direction, norm or step recurrence. Show an invariant of it, or compute a witness distinguishing two branches on finite inputs. Give one short Lean model and prove Swarm.proposal about that model. Cite the C lines corresponding to its operands and update order. State any omitted arithmetic or solver operations in the note. Finish as soon as it syncs.",
+      "sources": [
+        {
+          "path": "src/ksp/ksp/impls/cg/pipecg/pipecg.c",
+          "lines": [
+            20,
+            152
+          ]
+        }
+      ]
+    },
+    {
+      "id": "ksp-pipecgrr",
+      "goal": "In KSPSolve_PIPECGRR, choose a mathematically informative residual, search-direction, norm or step recurrence. Show an invariant of it, or compute a witness distinguishing two branches on finite inputs. Give one short Lean model and prove Swarm.proposal about that model. Cite the C lines corresponding to its operands and update order. State any omitted arithmetic or solver operations in the note. Finish as soon as it syncs.",
+      "sources": [
+        {
+          "path": "src/ksp/ksp/impls/cg/pipecgrr/pipecgrr.c",
+          "lines": [
+            20,
+            235
+          ]
+        }
+      ]
+    },
+    {
+      "id": "ksp-pipeprcg",
+      "goal": "In KSPSolve_PIPEPRCG, choose a mathematically informative residual, search-direction, norm or step recurrence. Show an invariant of it, or compute a witness distinguishing two branches on finite inputs. Give one short Lean model and prove Swarm.proposal about that model. Cite the C lines corresponding to its operands and update order. State any omitted arithmetic or solver operations in the note. Finish as soon as it syncs.",
+      "sources": [
+        {
+          "path": "src/ksp/ksp/impls/cg/pipeprcg/pipeprcg.c",
+          "lines": [
+            38,
+            172
+          ]
+        }
+      ]
+    },
+    {
+      "id": "ksp-cgs",
+      "goal": "In KSPSolve_CGS, choose a mathematically informative residual, search-direction, norm or step recurrence. Show an invariant of it, or compute a witness distinguishing two branches on finite inputs. Give one short Lean model and prove Swarm.proposal about that model. Cite the C lines corresponding to its operands and update order. State any omitted arithmetic or solver operations in the note. Finish as soon as it syncs.",
+      "sources": [
+        {
+          "path": "src/ksp/ksp/impls/cgs/cgs.c",
+          "lines": [
+            15,
+            122
+          ]
+        }
+      ]
+    },
+    {
+      "id": "ksp-chebyshev-firstkind",
+      "goal": "In KSPSolve_Chebyshev_FirstKind, choose a mathematically informative residual, search-direction, norm or step recurrence. Show an invariant of it, or compute a witness distinguishing two branches on finite inputs. Give one short Lean model and prove Swarm.proposal about that model. Cite the C lines corresponding to its operands and update order. State any omitted arithmetic or solver operations in the note. Finish as soon as it syncs.",
+      "sources": [
+        {
+          "path": "src/ksp/ksp/impls/cheby/cheby.c",
+          "lines": [
+            387,
+            549
+          ]
+        }
+      ]
+    },
+    {
+      "id": "ksp-chebyshev-fourthkind",
+      "goal": "In KSPSolve_Chebyshev_FourthKind, choose a mathematically informative residual, search-direction, norm or step recurrence. Show an invariant of it, or compute a witness distinguishing two branches on finite inputs. Give one short Lean model and prove Swarm.proposal about that model. Cite the C lines corresponding to its operands and update order. State any omitted arithmetic or solver operations in the note. Finish as soon as it syncs.",
+      "sources": [
+        {
+          "path": "src/ksp/ksp/impls/cheby/cheby.c",
+          "lines": [
+            551,
+            699
+          ]
+        }
+      ]
+    },
+    {
+      "id": "ksp-cr",
+      "goal": "In KSPSolve_CR, choose a mathematically informative residual, search-direction, norm or step recurrence. Show an invariant of it, or compute a witness distinguishing two branches on finite inputs. Give one short Lean model and prove Swarm.proposal about that model. Cite the C lines corresponding to its operands and update order. State any omitted arithmetic or solver operations in the note. Finish as soon as it syncs.",
+      "sources": [
+        {
+          "path": "src/ksp/ksp/impls/cr/cr.c",
+          "lines": [
+            10,
+            137
+          ]
+        }
+      ]
+    },
+    {
+      "id": "ksp-pipecr",
+      "goal": "In KSPSolve_PIPECR, choose a mathematically informative residual, search-direction, norm or step recurrence. Show an invariant of it, or compute a witness distinguishing two branches on finite inputs. Give one short Lean model and prove Swarm.proposal about that model. Cite the C lines corresponding to its operands and update order. State any omitted arithmetic or solver operations in the note. Finish as soon as it syncs.",
+      "sources": [
+        {
+          "path": "src/ksp/ksp/impls/cr/pipecr/pipecr.c",
+          "lines": [
+            20,
+            124
+          ]
+        }
+      ]
+    },
+    {
+      "id": "ksp-fcg",
+      "goal": "In KSPSolve_FCG, choose a mathematically informative residual, search-direction, norm or step recurrence. Show an invariant of it, or compute a witness distinguishing two branches on finite inputs. Give one short Lean model and prove Swarm.proposal about that model. Cite the C lines corresponding to its operands and update order. State any omitted arithmetic or solver operations in the note. Finish as soon as it syncs.",
+      "sources": [
+        {
+          "path": "src/ksp/ksp/impls/fcg/fcg.c",
+          "lines": [
+            71,
+            267
+          ]
+        }
+      ]
+    },
+    {
+      "id": "ksp-gcr-cycle",
+      "goal": "In KSPSolve_GCR_cycle, choose a mathematically informative residual, search-direction, norm or step recurrence. Show an invariant of it, or compute a witness distinguishing two branches on finite inputs. Give one short Lean model and prove Swarm.proposal about that model. Cite the C lines corresponding to its operands and update order. State any omitted arithmetic or solver operations in the note. Finish as soon as it syncs.",
+      "sources": [
+        {
+          "path": "src/ksp/ksp/impls/gcr/gcr.c",
+          "lines": [
+            16,
+            81
+          ]
+        }
+      ]
+    },
+    {
+      "id": "ksp-lsqr",
+      "goal": "In KSPSolve_LSQR, choose a mathematically informative residual, search-direction, norm or step recurrence. Show an invariant of it, or compute a witness distinguishing two branches on finite inputs. Give one short Lean model and prove Swarm.proposal about that model. Cite the C lines corresponding to its operands and update order. State any omitted arithmetic or solver operations in the note. Finish as soon as it syncs.",
+      "sources": [
+        {
+          "path": "src/ksp/ksp/impls/lsqr/lsqr.c",
+          "lines": [
+            68,
+            239
+          ]
+        }
+      ]
+    },
+    {
+      "id": "ksp-qcg",
+      "goal": "In KSPSolve_QCG, choose a mathematically informative residual, search-direction, norm or step recurrence. Show an invariant of it, or compute a witness distinguishing two branches on finite inputs. Give one short Lean model and prove Swarm.proposal about that model. Cite the C lines corresponding to its operands and update order. State any omitted arithmetic or solver operations in the note. Finish as soon as it syncs.",
+      "sources": [
+        {
+          "path": "src/ksp/ksp/impls/qcg/qcg.c",
+          "lines": [
+            136,
+            308
+          ]
+        }
+      ]
+    },
+    {
+      "id": "ts-euler",
+      "goal": "In TSStep_Euler, extract a stage, interpolation, or order-selection formula and prove a consequence for an explicit admissible input or a family of inputs. Give one short Lean model and prove Swarm.proposal about that model. Cite the C lines corresponding to its operands and update order. State any omitted arithmetic or solver operations in the note. Finish as soon as it syncs.",
+      "sources": [
+        {
+          "path": "src/ts/impls/explicit/euler/euler.c",
+          "lines": [
+            10,
+            43
+          ]
+        }
+      ]
+    },
+    {
+      "id": "ts-rk",
+      "goal": "In TSEvaluateStep_RK, extract a stage, interpolation, or order-selection formula and prove a consequence for an explicit admissible input or a family of inputs. Give one short Lean model and prove Swarm.proposal about that model. Cite the C lines corresponding to its operands and update order. State any omitted arithmetic or solver operations in the note. Finish as soon as it syncs.",
+      "sources": [
+        {
+          "path": "src/ts/impls/explicit/rk/rk.c",
+          "lines": [
+            551,
+            597
+          ]
+        }
+      ]
+    },
+    {
+      "id": "ts-rk-3",
+      "goal": "In TSSSPStep_RK_3, extract a stage, interpolation, or order-selection formula and prove a consequence for an explicit admissible input or a family of inputs. Give one short Lean model and prove Swarm.proposal about that model. Cite the C lines corresponding to its operands and update order. State any omitted arithmetic or solver operations in the note. Finish as soon as it syncs.",
+      "sources": [
+        {
+          "path": "src/ts/impls/explicit/ssp/ssp.c",
+          "lines": [
+            85,
+            133
+          ]
+        }
+      ]
+    },
+    {
+      "id": "ts-basicsymplectic",
+      "goal": "In TSStep_BasicSymplectic, extract a stage, interpolation, or order-selection formula and prove a consequence for an explicit admissible input or a family of inputs. Give one short Lean model and prove Swarm.proposal about that model. Cite the C lines corresponding to its operands and update order. State any omitted arithmetic or solver operations in the note. Finish as soon as it syncs.",
+      "sources": [
+        {
+          "path": "src/ts/impls/symplectic/basicsymplectic/basicsymplectic.c",
+          "lines": [
+            203,
+            253
+          ]
+        }
+      ]
+    },
+    {
+      "id": "ts-veclte",
+      "goal": "In TSBDF_VecLTE, extract a stage, interpolation, or order-selection formula and prove a consequence for an explicit admissible input or a family of inputs. Give one short Lean model and prove Swarm.proposal about that model. Cite the C lines corresponding to its operands and update order. State any omitted arithmetic or solver operations in the note. Finish as soon as it syncs.",
+      "sources": [
+        {
+          "path": "src/ts/impls/bdf/bdf.c",
+          "lines": [
+            132,
+            148
+          ]
+        }
+      ]
+    },
+    {
+      "id": "ts-theta",
+      "goal": "In TSStep_Theta, extract a stage, interpolation, or order-selection formula and prove a consequence for an explicit admissible input or a family of inputs. Give one short Lean model and prove Swarm.proposal about that model. Cite the C lines corresponding to its operands and update order. State any omitted arithmetic or solver operations in the note. Finish as soon as it syncs.",
+      "sources": [
+        {
+          "path": "src/ts/impls/implicit/theta/theta.c",
+          "lines": [
+            197,
+            268
+          ]
+        }
+      ]
+    },
+    {
+      "id": "ts-glee",
+      "goal": "In TSEvaluateStep_GLEE, extract a stage, interpolation, or order-selection formula and prove a consequence for an explicit admissible input or a family of inputs. Give one short Lean model and prove Swarm.proposal about that model. Cite the C lines corresponding to its operands and update order. State any omitted arithmetic or solver operations in the note. Finish as soon as it syncs.",
+      "sources": [
+        {
+          "path": "src/ts/impls/glee/glee.c",
+          "lines": [
+            433,
+            493
+          ]
+        }
+      ]
+    },
+    {
+      "id": "ts-rosw",
+      "goal": "In TSEvaluateStep_RosW, extract a stage, interpolation, or order-selection formula and prove a consequence for an explicit admissible input or a family of inputs. Give one short Lean model and prove Swarm.proposal about that model. Cite the C lines corresponding to its operands and update order. State any omitted arithmetic or solver operations in the note. Finish as soon as it syncs.",
+      "sources": [
+        {
+          "path": "src/ts/impls/rosw/rosw.c",
+          "lines": [
+            1088,
+            1123
+          ]
+        }
+      ]
+    },
+    {
+      "id": "ts-arkimex",
+      "goal": "In TSEvaluateStep_ARKIMEX, extract a stage, interpolation, or order-selection formula and prove a consequence for an explicit admissible input or a family of inputs. Give one short Lean model and prove Swarm.proposal about that model. Cite the C lines corresponding to its operands and update order. State any omitted arithmetic or solver operations in the note. Finish as soon as it syncs.",
+      "sources": [
+        {
+          "path": "src/ts/impls/arkimex/arkimex.c",
+          "lines": [
+            1225,
+            1298
+          ]
+        }
+      ]
+    },
+    {
+      "id": "ts-irk",
+      "goal": "In TSEvaluateStep_IRK, extract a stage, interpolation, or order-selection formula and prove a consequence for an explicit admissible input or a family of inputs. Give one short Lean model and prove Swarm.proposal about that model. Cite the C lines corresponding to its operands and update order. State any omitted arithmetic or solver operations in the note. Finish as soon as it syncs.",
+      "sources": [
+        {
+          "path": "src/ts/impls/implicit/irk/irk.c",
+          "lines": [
+            269,
+            295
+          ]
+        }
+      ]
+    },
+    {
+      "id": "ts-eimex",
+      "goal": "In TSInterpolate_EIMEX, extract a stage, interpolation, or order-selection formula and prove a consequence for an explicit admissible input or a family of inputs. Give one short Lean model and prove Swarm.proposal about that model. Cite the C lines corresponding to its operands and update order. State any omitted arithmetic or solver operations in the note. Finish as soon as it syncs.",
+      "sources": [
+        {
+          "path": "src/ts/impls/eimex/eimex.c",
+          "lines": [
+            149,
+            172
+          ]
+        }
+      ]
+    },
+    {
+      "id": "ts-mimex-split",
+      "goal": "In TSStep_Mimex_Split, extract a stage, interpolation, or order-selection formula and prove a consequence for an explicit admissible input or a family of inputs. Give one short Lean model and prove Swarm.proposal about that model. Cite the C lines corresponding to its operands and update order. State any omitted arithmetic or solver operations in the note. Finish as soon as it syncs.",
+      "sources": [
+        {
+          "path": "src/ts/impls/mimex/mimex.c",
+          "lines": [
+            143,
+            210
+          ]
+        }
+      ]
+    },
+    {
+      "id": "snes-bisection",
+      "goal": "In SNESLineSearchApply_Bisection, formalize a numerical step-selection or acceptance rule, including an equality boundary or fallback. Use the actual predicates in this implementation. Give one short Lean model and prove Swarm.proposal about that model. Cite the C lines corresponding to its operands and update order. State any omitted arithmetic or solver operations in the note. Finish as soon as it syncs.",
+      "sources": [
+        {
+          "path": "src/snes/linesearch/impls/bisection/linesearchbisection.c",
+          "lines": [
+            4,
+            186
+          ]
+        }
+      ]
+    },
+    {
+      "id": "snes-bt",
+      "goal": "In SNESLineSearchApply_BT, formalize a numerical step-selection or acceptance rule, including an equality boundary or fallback. Use the actual predicates in this implementation. Give one short Lean model and prove Swarm.proposal about that model. Cite the C lines corresponding to its operands and update order. State any omitted arithmetic or solver operations in the note. Finish as soon as it syncs.",
+      "sources": [
+        {
+          "path": "src/snes/linesearch/impls/bt/linesearchbt.c",
+          "lines": [
+            57,
+            346
+          ]
+        }
+      ]
+    },
+    {
+      "id": "snes-cp",
+      "goal": "In SNESLineSearchApply_CP, formalize a numerical step-selection or acceptance rule, including an equality boundary or fallback. Use the actual predicates in this implementation. Give one short Lean model and prove Swarm.proposal about that model. Cite the C lines corresponding to its operands and update order. State any omitted arithmetic or solver operations in the note. Finish as soon as it syncs.",
+      "sources": [
+        {
+          "path": "src/snes/linesearch/impls/cp/linesearchcp.c",
+          "lines": [
+            4,
+            198
+          ]
+        }
+      ]
+    },
+    {
+      "id": "snes-nleqerr",
+      "goal": "In SNESLineSearchApply_NLEQERR, formalize a numerical step-selection or acceptance rule, including an equality boundary or fallback. Use the actual predicates in this implementation. Give one short Lean model and prove Swarm.proposal about that model. Cite the C lines corresponding to its operands and update order. State any omitted arithmetic or solver operations in the note. Finish as soon as it syncs.",
+      "sources": [
+        {
+          "path": "src/snes/linesearch/impls/nleqerr/linesearchnleqerr.c",
+          "lines": [
+            33,
+            256
+          ]
+        }
+      ]
+    },
+    {
+      "id": "snes-none",
+      "goal": "In SNESLineSearchApply_None, formalize a numerical step-selection or acceptance rule, including an equality boundary or fallback. Use the actual predicates in this implementation. Give one short Lean model and prove Swarm.proposal about that model. Cite the C lines corresponding to its operands and update order. State any omitted arithmetic or solver operations in the note. Finish as soon as it syncs.",
+      "sources": [
+        {
+          "path": "src/snes/linesearch/impls/none/linesearchnone.c",
+          "lines": [
+            4,
+            53
+          ]
+        }
+      ]
+    },
+    {
+      "id": "snes-secant",
+      "goal": "In SNESLineSearchApply_Secant, formalize a numerical step-selection or acceptance rule, including an equality boundary or fallback. Use the actual predicates in this implementation. Give one short Lean model and prove Swarm.proposal about that model. Cite the C lines corresponding to its operands and update order. State any omitted arithmetic or solver operations in the note. Finish as soon as it syncs.",
+      "sources": [
+        {
+          "path": "src/snes/linesearch/impls/secant/linesearchsecant.c",
+          "lines": [
+            5,
+            213
+          ]
+        }
+      ]
+    }
+  ]
+}

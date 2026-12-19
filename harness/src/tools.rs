@@ -4,13 +4,14 @@
 //!
 //! To add a tool, implement Tool and register it in `Harness::tools`.
 
-use crate::beam::{Beam, ToolSpec};
+use crate::beam::{Beam, Probe, ToolSpec};
 use crate::lean_text::{command_line, tactic_block};
 use crate::sandbox::Sandbox;
 use crate::trace::Trace;
 use anyhow::{Context, Result, anyhow, bail};
 use futures::future::BoxFuture;
 use serde_json::{Value, json};
+use std::fmt::Write;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -35,6 +36,8 @@ pub enum Ending {
     Submit(Option<String>),
     Handoff(String),
     Report(String),
+    /// The lead saved an objection and has no proof to submit.
+    Abstain,
 }
 
 impl Ending {
@@ -42,6 +45,7 @@ impl Ending {
         match self {
             Self::Submit(note) => note,
             Self::Handoff(note) | Self::Report(note) => Some(note),
+            Self::Abstain => None,
         }
     }
 }
@@ -51,6 +55,8 @@ impl Ending {
 pub struct Ctx {
     pub id: String,
     pub role: Role,
+    /// Only a lead with peers can send or receive board messages.
+    pub peer: Option<crate::coordination::Agent>,
     pub root: PathBuf,
     pub target: RelPath,
     pub proof_files: Vec<RelPath>,
@@ -94,6 +100,19 @@ fn str_arg<'a>(args: &'a Value, key: &str) -> Result<&'a str> {
         .ok_or_else(|| anyhow!("missing string argument `{key}`"))
 }
 
+fn timeout_arg(args: &Value, default: Duration) -> Result<Duration> {
+    let seconds = match args.get("timeout_seconds") {
+        Some(value) => value
+            .as_u64()
+            .context("timeout_seconds must be an integer in 1..1800")?,
+        None => default.as_secs(),
+    };
+    if !(1..=1800).contains(&seconds) {
+        bail!("timeout_seconds must be 1..1800");
+    }
+    Ok(Duration::from_secs(seconds))
+}
+
 fn truncate(mut text: String) -> String {
     // Keep the head and tail, cut on char boundaries (Lean output is full of Unicode).
     if text.len() > MAX_OUTPUT {
@@ -115,30 +134,112 @@ fn truncate(mut text: String) -> String {
 
 pub struct BeamTool(pub ToolSpec);
 
+const SYMBOLS: &str = "lean_workspace_symbols";
+const PROBES: &[&str] = &[
+    "lean_run_at",
+    "lean_run_at_handle",
+    "lean_run_with",
+    "lean_run_with_linear",
+];
+const PROBE_TIMEOUT: Duration = Duration::from_secs(180);
+
+fn probe_timeout_schema() -> Value {
+    json!({"type":"integer","minimum":1,"maximum":1800,
+        "description":"Per command. Defaults to 180. A timeout invalidates Lean handles."})
+}
+
 impl Tool for BeamTool {
     fn spec(&self) -> ToolSpec {
-        self.0.clone()
+        let mut tool = self.0.clone();
+        if tool.name == SYMBOLS {
+            let props = &mut tool.input_schema["properties"];
+            props["offset"] = json!({"type":"integer","minimum":0,
+                "description":"Continue the same query at next_offset. Defaults to 0."});
+            props["locations"] = json!({"type":"boolean",
+                "description":"Include the full source locations. By default only names are returned."});
+        } else if PROBES.contains(&tool.name.as_str()) {
+            tool.input_schema["properties"]["timeout_seconds"] = probe_timeout_schema();
+        }
+        tool
     }
     fn call<'a>(&'a self, args: Value, ctx: &'a Ctx) -> BoxFuture<'a, Result<String>> {
         Box::pin(async move {
-            let args = normalize_probe(&self.0.name, args, ctx);
-            ctx.beam.call(&self.0.name, &args).await.map(truncate)
+            if self.0.name == SYMBOLS {
+                let search: SymbolSearch = serde_json::from_value(args)?;
+                let result = ctx
+                    .beam
+                    .call(SYMBOLS, &json!({"query": search.query}))
+                    .await?;
+                return search.page(&result);
+            }
+            let name = self.0.name.as_str();
+            if !PROBES.contains(&name) {
+                return ctx.beam.call(name, &args).await.map(truncate);
+            }
+            let timeout = timeout_arg(&args, PROBE_TIMEOUT)?;
+            let mut args = normalize_probe(name, args, ctx);
+            args.as_object_mut()
+                .context("Lean probe arguments must be an object")?
+                .remove("timeout_seconds");
+            let reply = ctx.beam.probe(name, &args, timeout).await?;
+            finish_probe(ctx, reply).await
         })
+    }
+}
+
+/// Beam returns all matches, including a URI and range per name. Page whole
+/// matches in Beam order so a broad Mathlib search never cuts a name in half.
+#[derive(serde::Deserialize)]
+struct SymbolSearch {
+    query: String,
+    #[serde(default)]
+    offset: usize,
+    #[serde(default)]
+    locations: bool,
+}
+
+impl SymbolSearch {
+    fn page(&self, result: &str) -> Result<String> {
+        let reply: Value = serde_json::from_str(result)?;
+        let symbols = reply["value"]
+            .as_array()
+            .context("expected workspace symbols")?;
+        let remaining = symbols
+            .get(self.offset..)
+            .context("offset exceeds symbol count")?;
+        let mut matches = Vec::new();
+        let mut bytes = 0;
+        for symbol in remaining {
+            let entry = if self.locations {
+                symbol
+            } else {
+                symbol.get("name").context("missing symbol name")?
+            };
+            bytes += entry.to_string().len() + 1;
+            // Aim for 8 KiB but allow a single long match up to the tool limit.
+            if bytes > 8192 && !matches.is_empty() {
+                break;
+            }
+            anyhow::ensure!(
+                bytes <= MAX_OUTPUT - 128,
+                "symbol too large at offset {}",
+                self.offset
+            );
+            matches.push(entry);
+        }
+        let next = self.offset + matches.len();
+        let mut page = json!({"matches":matches, "total":symbols.len(), "offset":self.offset});
+        if next < symbols.len() {
+            page["next_offset"] = json!(next);
+        }
+        Ok(page.to_string())
     }
 }
 
 /// Speculative-execution tools take one tactic node; group sequences so a
 /// model's natural multi-line text runs instead of failing to parse.
 fn normalize_probe(name: &str, mut args: Value, ctx: &Ctx) -> Value {
-    const PROBES: &[&str] = &[
-        "lean_run_at",
-        "lean_run_at_handle",
-        "lean_run_with",
-        "lean_run_with_linear",
-    ];
-    if PROBES.contains(&name)
-        && let Some(text) = args.get("text").and_then(Value::as_str)
-    {
+    if let Some(text) = args.get("text").and_then(Value::as_str) {
         let grouped = tactic_block(text);
         if grouped != text {
             ctx.trace.event(
@@ -195,9 +296,10 @@ impl Tool for ReadFile {
     fn spec(&self) -> ToolSpec {
         spec(
             "read_file",
-            "Read a project file with 0-based line numbers. For a long source, set start_byte to 0, then follow each next start_byte to read consecutive pages of raw text.",
+            "Read a project file with 0-based line numbers. Use line to inspect a symbol. For a long source, set start_byte to 0, then follow each next start_byte to read consecutive pages of raw text.",
             json!({"type": "object", "properties": {
-                "path": {"type": "string", "description": "Path relative to the project root."},
+                "path": {"type": "string", "description": "Relative to the project root, including .lake/packages for mounted sources."},
+                "line": {"type": "integer", "minimum": 0, "description": "Show this 0-based line with 15 lines of context on each side. Omit start_byte."},
                 "start_byte": {"type": "integer", "minimum": 0, "description": "Byte offset for a plain-text page, starting at 0."}
             }, "required": ["path"], "additionalProperties": false}),
             true,
@@ -209,15 +311,27 @@ impl Tool for ReadFile {
             // read_beneath won't follow symlinks out of the root.
             let text = String::from_utf8(ctx.sandbox.read_file(&ctx.root, &rel, MAX_READ).await?)?;
             if let Some(offset) = args.get("start_byte") {
+                anyhow::ensure!(args.get("line").is_none(), "use line or start_byte");
                 return file_page(&text, offset);
             }
-            Ok(truncate(
-                text.lines()
-                    .enumerate()
-                    .map(|(i, l)| format!("{i:4}| {l}"))
-                    .collect::<Vec<_>>()
-                    .join("\n"),
-            ))
+            let (start, count) = if let Some(line) = args.get("line") {
+                let n = line
+                    .as_u64()
+                    .and_then(|v| usize::try_from(v).ok())
+                    .context("line must be a nonnegative integer")?;
+                anyhow::ensure!(n < text.lines().count(), "line outside file");
+                let start = n.saturating_sub(15);
+                (start, n - start + 16)
+            } else {
+                (0, usize::MAX)
+            };
+            // A worker can request a draft and several imports in one turn.
+            // Identify each numbered view without changing raw page offsets.
+            let mut view = format!("File {:?}", rel.as_str());
+            for (i, line) in text.lines().enumerate().skip(start).take(count) {
+                write!(view, "\n{i:4}| {line}")?;
+            }
+            Ok(truncate(view))
         })
     }
 }
@@ -351,17 +465,7 @@ impl Tool for Shell {
     fn call<'a>(&'a self, args: Value, ctx: &'a Ctx) -> BoxFuture<'a, Result<String>> {
         Box::pin(async move {
             let command = str_arg(&args, "command")?;
-            let timeout = match args.get("timeout_seconds") {
-                Some(value) => Duration::from_secs(
-                    value
-                        .as_u64()
-                        .context("timeout_seconds must be an integer in 1..1800")?,
-                ),
-                None => self.timeout,
-            };
-            if !(1..=1800).contains(&timeout.as_secs()) {
-                bail!("timeout_seconds must be 1..1800");
-            }
+            let timeout = timeout_arg(&args, self.timeout)?;
             match ctx.sandbox.shell(command, timeout).await {
                 // A failing command is Ok, with the exit code in the text. Err
                 // means the sandbox itself broke, so the attempt is over.
@@ -383,9 +487,16 @@ impl Tool for LeanCheck {
     fn spec(&self) -> ToolSpec {
         spec(
             "lean_check",
-            "Run Lean commands speculatively in the real context of the target file (same imports and definitions) and return Lean's messages, in milliseconds. Use it to check lemma statements (`#check @Nat.gcd_comm`), search (`exact?` inside an `example`), evaluate (`#eval`), or test a whole `example : ... := by ...`. Each command must be a single top-level command (one `#check` checks one term); pass several in `commands` and they run concurrently. Results follow input order. Oversized results have truncated: true and may carry a diagnostic preview. The command runs just before the last declaration of the file, so every earlier definition and lemma is in scope. Nothing is written to disk. Never create scratch files or run `lake env lean` for this.",
+            "Try a Lean command just before the last declaration in the target file. \
+             Use `#check @Nat.gcd_comm`, `#eval` on small inputs, or an `example` with tactics. \
+             Each entry in `commands` is one top-level command. They run independently, \
+             so definitions in one are unavailable to the others. Results are in order. \
+             Long diagnostics may be truncated. A timeout resets the Lean \
+             session and invalidates handles. Your source files stay in place. \
+             Use this tool instead of a scratch file or `lake env lean`.",
             json!({"type": "object", "properties": {
                 "text": {"type": "string", "description": "One top-level Lean command."},
+                "timeout_seconds": probe_timeout_schema(),
                 "path": {"type": "string", "description": "Declared proof file; defaults to the primary target."},
                 "commands": {"type": "array", "items": {"type": "string"}, "maxItems": 32, "description": "Several independent top-level commands, run concurrently."}
             }, "additionalProperties": false}),
@@ -394,6 +505,7 @@ impl Tool for LeanCheck {
     }
     fn call<'a>(&'a self, args: Value, ctx: &'a Ctx) -> BoxFuture<'a, Result<String>> {
         Box::pin(async move {
+            let timeout = timeout_arg(&args, PROBE_TIMEOUT)?;
             let mut commands = Vec::new();
             if args.get("text").is_some() {
                 commands.push(str_arg(&args, "text")?);
@@ -427,31 +539,75 @@ impl Tool for LeanCheck {
                 .ok()
                 .and_then(|v| v.get("version")?.as_u64())
                 .ok_or_else(|| anyhow!("lean_update failed: {update}"))?;
-            let probes = commands.iter().map(|text| async move {
-                let out = ctx
-                    .beam
-                    .call("lean_run_at",
-                        &json!({"path": path, "version": version, "line": line, "character": 0, "text": text}),
-                    )
-                    .await
-                    .with_context(|| format!("lean_check command {text:?}"))?;
-                // Keep only what the model needs: the command, success flag and messages.
-                Ok::<_, anyhow::Error>(match serde_json::from_str::<Value>(&out) {
-                    Ok(v) if v["success"].is_boolean() && v.get("messages").is_some() => {
-                        json!({"command": text, "success": v["success"], "messages": v["messages"]})
-                    }
-                    _ => json!({"command": text, "raw": out}),
-                })
+            let probes = commands.into_iter().map(|text| async move {
+                let args = json!({
+                    "path": path, "version": version, "line": line, "character": 0, "text": text
+                });
+                (text, ctx.beam.probe("lean_run_at", &args, timeout).await)
             });
-            // Drain every probe before returning an infrastructure error. Ordinary
-            // Lean failures remain `success: false` results for the model to inspect.
-            let results: Vec<Value> = futures::future::join_all(probes)
-                .await
-                .into_iter()
-                .collect::<Result<_>>()?;
-            Ok(probe_results(results))
+            finish_probes(ctx, futures::future::join_all(probes).await).await
         })
     }
+}
+
+fn timeout_message() -> Value {
+    json!({
+        "timed_out":true,
+        "raw":"Probe timed out. Lean session reset. Sync again and try a smaller computation or increase timeout_seconds."
+    })
+}
+
+// Beam cancellation is cooperative. Evict this attempt's workspace to
+// stop a calculation that ignored it. Never keep a stale handle alive.
+async fn reset_after_timeout(ctx: &Ctx) -> Result<()> {
+    let args = json!({});
+    let reset = ctx.beam.call("lean_drop_workspace", &args);
+    if !matches!(
+        tokio::time::timeout(Duration::from_secs(20), reset).await,
+        Ok(Ok(_))
+    ) {
+        ctx.stop.cancel();
+        bail!("could not reset Lean after probe timeout. Stopping attempt");
+    }
+    Ok(())
+}
+
+async fn finish_probe(ctx: &Ctx, reply: Probe) -> Result<String> {
+    match reply {
+        Probe::Output(text) => Ok(truncate(text)),
+        Probe::TimedOut => {
+            reset_after_timeout(ctx).await?;
+            Ok(timeout_message().to_string())
+        }
+    }
+}
+
+// Reset at most once, after all sibling probes have returned.
+async fn finish_probes(ctx: &Ctx, replies: Vec<(&str, Result<Probe>)>) -> Result<String> {
+    if replies
+        .iter()
+        .any(|(_, r)| matches!(r, Ok(Probe::TimedOut)))
+    {
+        reset_after_timeout(ctx).await?;
+    }
+    let mut results = Vec::with_capacity(replies.len());
+    for (text, reply) in replies {
+        let row = match reply.with_context(|| format!("lean_check command {text:?}"))? {
+            Probe::TimedOut => {
+                let mut row = timeout_message();
+                row["command"] = text.into();
+                row
+            }
+            Probe::Output(out) => match serde_json::from_str::<Value>(&out) {
+                Ok(v) if v["success"].is_boolean() && v.get("messages").is_some() => {
+                    json!({"command": text, "success": v["success"], "messages": v["messages"]})
+                }
+                _ => json!({"command": text, "raw": out}),
+            },
+        };
+        results.push(row);
+    }
+    Ok(probe_results(results))
 }
 
 // Keep the batch parseable, including a verdict for each probe, when Lean emits
@@ -556,11 +712,31 @@ impl Tool for Finish {
 
 /// A report ends the lead's workflow without submitting a proof.
 pub struct FinishReport(pub crate::workflow::Workflow);
+
+impl FinishReport {
+    fn purpose(&self) -> (&'static str, &'static str) {
+        match self.0 {
+            crate::workflow::Workflow::Autoprove => (
+                "request_replan",
+                "End this attempt and ask for a new mathematical argument or split. \
+                 Explain the obstacle. If you just need more turns, keep editing. \
+                 Your last draft is saved automatically.",
+            ),
+            _ => (
+                "finish_report",
+                "Return the requested written result. Include only the evidence and \
+                 outstanding questions relevant to this assignment.",
+            ),
+        }
+    }
+}
+
 impl Tool for FinishReport {
     fn spec(&self) -> ToolSpec {
+        let (name, description) = self.purpose();
         spec(
-            "finish_report",
-            "Finish with a written report and the saved candidate. Include the finding, checked evidence and any remaining obligation or decision.",
+            name,
+            description,
             json!({"type":"object","properties":{"note":{"type":"string","minLength":1}},"required":["note"],"additionalProperties":false}),
             false,
         )
@@ -583,8 +759,8 @@ impl Tool for FinishReport {
                 }
             }
             *ctx.ending.lock().unwrap() = Some(Ending::Report(note.to_owned()));
-            ctx.trace
-                .event(&ctx.id, "finish_report", json!({"note":note}));
+            let (name, _) = self.purpose();
+            ctx.trace.event(&ctx.id, name, json!({"note":note}));
             Ok("reported".into())
         })
     }

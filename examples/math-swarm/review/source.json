@@ -1,0 +1,27 @@
+{
+  "assumptions": [],
+  "exclusions": [],
+  "goal": "Use Retracts.leftFixed in both orders. Submit.",
+  "measurements": [],
+  "observations": [],
+  "passages": [
+    "    9  If f(g(x)) = x and f is idempotent, then f(x) = x. This implication needs\n   10  neither idempotence of g nor commutativity. Apply f to the equality.\n   11  \n   12  Consequently, for commuting idempotents the fixed points of their composition\n   13  are exactly the common fixed points. Use the previous implication in both\n   14  orders. The converse follows by substitution.\n"
+  ],
+  "profile": {
+    "context": "Ordinary mathematics of endomaps. Quantify over arbitrary types without order, topology or arithmetic.",
+    "library": "core"
+  },
+  "revision": "729dd90ee3302a383917ffa3bd467e04b37116db",
+  "sources": [
+    {
+      "lines": [
+        9,
+        14
+      ],
+      "path": "examples/math-swarm/notes.md"
+    }
+  ],
+  "statement": "The composite fixes exactly the common fixed points.",
+  "statement_context": "",
+  "task": "common"
+}

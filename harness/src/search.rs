@@ -3,11 +3,12 @@
 //! `run_attempt` takes every attempt through the same steps: copy the template,
 //! write the seed, start and attach a sandbox, run the agent, cancel and join
 //! its helpers, stop the sandbox, freeze and save the declared proof files, and
-//! verify it if a lead submitted. The file is frozen only after every writer
+//! verify a submission or an eligible lead's last draft at the turn limit.
+//! The file is frozen only after every writer
 //! has stopped, and saved before the verifier runs. Helpers never publish; the
 //! lead gets their proof sources back. Attempts save their files under
 //! `<pool>/attempts/<id>/`, which no sandbox can see.
-use crate::agent::{self, AgentConfig, Outcome};
+use crate::agent::{self, AgentConfig, Outcome, Termination};
 use crate::beam::{Beam, ExtraServer, ToolSpec};
 use crate::proof_files::{self, MAX_FILE, Sources};
 use crate::responses::{Client, Usage};
@@ -17,13 +18,13 @@ use crate::tools::{
     ApplyPatch, BeamTool, Ctx, ExtraTool, Finish, FinishReport, LeanCheck, ReadFile, ReadGuide,
     Role, Shell, Submit, Tool, WriteFile,
 };
-use crate::trace::{Trace, artifact};
+use crate::trace::{Trace, artifact, json_artifact};
 use crate::workflow::{Guides, Workflow};
 use anyhow::{Context, Result, anyhow, bail};
 use futures::future::BoxFuture;
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::task::JoinSet;
@@ -44,9 +45,19 @@ fn append_attempt_error(error: &mut Option<String>, detail: String) {
     }
 }
 
+/// A swarm lead owns the board identity and the assignment tools. All
+/// descendants draw from the same helper budget, including nested calls.
+pub struct SwarmTask {
+    pub agent: crate::coordination::Agent,
+    pub tools: Vec<Arc<dyn Tool>>,
+    pub helper_budget: AtomicUsize,
+    pub helper_model: Option<String>,
+}
+
 /// Everything the attempts of one run share. Per-attempt state is in tools::Ctx.
 pub struct Harness {
     pub task: Task,
+    pub swarm: Option<SwarmTask>,
     pub client: Client,
     pub sandbox: SandboxSpec,
     pub trace: Arc<Trace>,
@@ -71,11 +82,10 @@ pub struct AttemptResult {
     pub workflow: Workflow,
     pub id: String,
     pub label: String,
-    pub submitted: bool,
     pub turns: usize,
     pub usage: Usage,
     pub verdict: Verdict,
-    pub termination: String,
+    pub termination: Termination,
     pub note: Option<String>,
     pub last_message: Option<String>,
     pub target_text: Option<String>,
@@ -128,7 +138,7 @@ impl AttemptResult {
             Verdict::CleanupFailed { error, .. } => ("cleanup_failed", error.as_str()),
         };
         let mut report = json!({"id": self.id, "label": self.label, "workflow": self.workflow.name(), "status": status, "detail": detail,
-            "submitted": self.submitted, "turns": self.turns, "usage": self.usage,
+            "submitted": self.termination == Termination::Submitted, "turns": self.turns, "usage": self.usage,
             "termination": self.termination, "note": self.note, "last_message": self.last_message,
             "candidate": self.candidate});
         if let Verdict::CleanupFailed { root, error } = &self.verdict {
@@ -174,7 +184,38 @@ impl Children {
     }
 }
 
+/// Export can invoke Lake on a large import graph. Keep the runtime free to
+/// service other workers' streams and cancellation while it runs.
+pub async fn prepare_verifier(task: &Task) -> Result<()> {
+    let task = task.clone();
+    tokio::task::spawn_blocking(move || task.prepare_verifier())
+        .await?
+        .context("prepare trusted reference")
+}
+
 impl Harness {
+    async fn build_workspace(&self, sandbox: &Sandbox, root: &Path, id: &str) -> Result<()> {
+        if !root.join("proof-files.json").is_file() {
+            return Ok(());
+        }
+        // Cold workspaces have no local .oleans for Beam to import.
+        // A seed with a proof error can still be repaired by the model.
+        let modules: Vec<_> = self
+            .task
+            .targets()
+            .map(|p| {
+                let name = p.as_str().strip_suffix(".lean").unwrap_or(p.as_str());
+                format!("+{}", name.replace('/', "."))
+            })
+            .collect();
+        let mut args = vec!["lake", "build"];
+        args.extend(modules.iter().map(String::as_str));
+        let build = sandbox.timed_command(&args, self.shell_timeout).await?;
+        self.trace
+            .event(id, "initial_build", json!({"output": build}));
+        Ok(())
+    }
+
     fn id(&self) -> String {
         // Unique within the run; labels come from the model and can repeat.
         format!(
@@ -185,11 +226,12 @@ impl Harness {
 
     fn tools(
         self: &Arc<Self>,
-        beam: &Beam,
-        role: Role,
+        ctx: &Ctx,
         children: Arc<tokio::sync::Mutex<Children>>,
     ) -> Vec<Arc<dyn Tool>> {
-        let mut tools: Vec<Arc<dyn Tool>> = beam
+        let role = ctx.role;
+        let mut tools: Vec<Arc<dyn Tool>> = ctx
+            .beam
             .tools()
             .iter()
             .map(|t| Arc::new(BeamTool(t.clone())) as Arc<dyn Tool>)
@@ -208,8 +250,21 @@ impl Harness {
                 timeout: self.shell_timeout,
             }));
         }
-        if role == Role::Lead && self.workflow.accepts_proof() {
-            // Only leads can spawn, so helpers never have helpers of their own.
+        if let Some(peer) = &ctx.peer {
+            tools.extend(crate::mail::tools(peer));
+            tools.push(peer.tool());
+        }
+        if let Some(swarm) = &self.swarm
+            && role == Role::Lead
+        {
+            tools.extend(swarm.tools.iter().cloned());
+        }
+        let can_delegate = match &self.swarm {
+            Some(swarm) => swarm.helper_budget.load(Ordering::Relaxed) > 0,
+            None => role == Role::Lead && self.workflow.accepts_proof(),
+        };
+        if can_delegate {
+            // The swarm shares a finite delegation budget across the entire attempt tree.
             tools.push(Arc::new(Subagents {
                 harness: Arc::downgrade(self),
                 children: children.clone(),
@@ -248,6 +303,16 @@ impl Harness {
         Box::pin(async move {
             let artifacts = self.artifacts.join(&id);
             std::fs::create_dir(&artifacts)?;
+            let mut model = self.client.clone();
+            if role == Role::Subagent
+                && let Some(name) = self.swarm.as_ref().and_then(|s| s.helper_model.as_ref())
+            {
+                model.config.model.clone_from(name);
+            }
+            json_artifact(
+                &artifacts.join("routing.json"),
+                &json!({"model":model.config.model,"role":format!("{role:?}")}),
+            )?;
             self.trace.event(
                 &id,
                 "attempt_start",
@@ -301,27 +366,15 @@ impl Harness {
             let (mut outcome, startup_cleanup_failed) = match async {
                 let s = Arc::new(Sandbox::create(&self.sandbox, &id, &root).await?);
                 sandbox = Some(s.clone());
-                if root.join("proof-files.json").is_file() {
-                    // Cold workspaces have no local .oleans for Beam to import.
-                    // A seed with a proof error can still be repaired by the model.
-                    let modules: Vec<_> = self
-                        .task
-                        .targets()
-                        .map(|p| {
-                            format!(
-                                "+{}",
-                                p.as_str()
-                                    .strip_suffix(".lean")
-                                    .unwrap_or(p.as_str())
-                                    .replace('/', ".")
-                            )
-                        })
-                        .collect();
-                    let mut args = vec!["lake", "build"];
-                    args.extend(modules.iter().map(String::as_str));
-                    let build = s.timed_command(&args, self.shell_timeout).await?;
-                    self.trace
-                        .event(&id, "initial_build", json!({"output": build}));
+                let build = self.build_workspace(&s, &root, &id);
+                if self.swarm.is_some() && role == Role::Lead && self.workflow.accepts_proof() {
+                    // The trusted export uses the original contracts. The
+                    // workspace uses verified proofs. Join both even on error.
+                    let (reference, workspace) = tokio::join!(prepare_verifier(&self.task), build);
+                    reference?;
+                    workspace?;
+                } else {
+                    build.await?;
                 }
                 let beam = tokio::time::timeout(
                     Duration::from_secs(30),
@@ -348,6 +401,11 @@ impl Harness {
                 let ctx = Ctx {
                     id: id.clone(),
                     role,
+                    peer: self
+                        .swarm
+                        .as_ref()
+                        .filter(|s| role == Role::Lead && s.agent.has_peers())
+                        .map(|s| s.agent.clone()),
                     root: root.clone(),
                     target: self.task.target().clone(),
                     proof_files: self.task.targets().cloned().collect(),
@@ -358,7 +416,7 @@ impl Harness {
                     artifacts: artifacts.clone(),
                     stop: stop.clone(),
                 };
-                let mut tools = self.tools(&beam, role, children.clone());
+                let mut tools = self.tools(&ctx, children.clone());
                 for config in &self.extra_servers {
                     let args: Vec<&str> = config.args.iter().map(String::as_str).collect();
                     let server = Arc::new(
@@ -398,15 +456,8 @@ impl Harness {
                     }
                 }
                 let instructions = format!("{}\n\n{}", self.instructions, beam.instructions());
-                let outcome = agent::run(
-                    &self.client,
-                    &self.agent,
-                    &instructions,
-                    &prompt,
-                    &tools,
-                    &ctx,
-                )
-                .await;
+                let outcome =
+                    agent::run(&model, &self.agent, &instructions, &prompt, &tools, &ctx).await;
                 note = ctx
                     .ending
                     .lock()
@@ -421,7 +472,7 @@ impl Harness {
                 Err(error) => (
                     Outcome {
                         error: Some(format!("startup: {error:#}")),
-                        termination: "startup_error".into(),
+                        termination: Termination::StartupError,
                         ..Default::default()
                     },
                     error.is::<crate::sandbox::StartupCleanupFailed>(),
@@ -435,7 +486,6 @@ impl Harness {
                 id: id.clone(),
                 workflow: self.workflow,
                 label,
-                submitted: outcome.submitted,
                 turns: outcome.turns,
                 usage: outcome.usage,
                 verdict: Verdict::NotSubmitted,
@@ -512,9 +562,23 @@ impl Harness {
                     None
                 }
             };
-            let shorter_at_limit = result.termination == "turn_limit"
+            let at_limit = role == Role::Lead
+                && matches!(
+                    result.termination,
+                    Termination::TurnLimit | Termination::EmptyTurnLimit | Termination::OutputLimit
+                )
                 && outcome.error.is_none()
-                && !stop.is_cancelled()
+                && !stop.is_cancelled();
+            // A lead can use its last turn for the final edit. Check the
+            // frozen file directly without spending another model turn.
+            let trigger = if result.termination == Termination::Submitted && role == Role::Lead {
+                Some("submit")
+            } else if at_limit
+                && self.swarm.is_some()
+                && matches!(self.workflow, Workflow::Autoprove | Workflow::Disprove)
+            {
+                Some("swarm_turn_limit")
+            } else if at_limit
                 && frozen
                     .as_ref()
                     .zip(starting_lines)
@@ -525,22 +589,30 @@ impl Harness {
                             .map(|bytes| source_lines(bytes))
                             .sum::<usize>()
                             < initial
-                    });
-            let verify_lead = (result.submitted && role == Role::Lead) || shorter_at_limit;
+                    })
+            {
+                Some("shorter_at_turn_limit")
+            } else {
+                None
+            };
             // Persist progress before any verifier process can fail.
             let mut pending = result.report();
-            pending["status"] = json!(if verify_lead { "verifying" } else { "captured" });
+            pending["status"] = json!(if trigger.is_some() {
+                "verifying"
+            } else {
+                "captured"
+            });
             result.save_receipt(&pending)?;
             result.verdict = match (outcome.error, frozen) {
                 // Something broke (model, cleanup, capture). That says nothing
                 // about the proof, so it's Failed rather than Rejected.
                 (Some(error), _) => Verdict::Failed(error),
-                (None, Some(_)) if result.termination == "reported" => Verdict::Reported,
-                (None, Some(frozen)) if verify_lead => {
+                (None, Some(_)) if result.termination == Termination::Reported => Verdict::Reported,
+                (None, Some(frozen)) if trigger.is_some() => {
                     self.trace.event(
                         &id,
                         "verification_start",
-                        json!({"candidate": result.candidate, "trigger": if shorter_at_limit { "shorter_at_turn_limit" } else { "submit" }}),
+                        json!({"candidate": result.candidate, "trigger": trigger}),
                     );
                     match verify_candidate(frozen, &result.artifacts).await {
                         Ok(v) => Verdict::Verified(v),
@@ -548,7 +620,7 @@ impl Harness {
                         Err(error) => Verdict::Failed(format!("verify: {error}")),
                     }
                 }
-                (None, _) if result.submitted => Verdict::Finished,
+                (None, _) if result.termination == Termination::Submitted => Verdict::Finished,
                 _ => Verdict::NotSubmitted,
             };
             result.record_end(&self.trace)?;
@@ -746,6 +818,12 @@ impl Tool for Subagents {
                     // Also collect any others that are already done.
                     completed.push(child_report(joined));
                 }
+                for report in &completed {
+                    if let Some(id) = report["id"].as_str() {
+                        ctx.trace
+                            .event(&ctx.id, "child_collected", json!({"child":id}));
+                    }
+                }
                 return Ok(serde_json::to_string(
                     &json!({"completed": completed, "remaining": children.running.len()}),
                 )?);
@@ -792,6 +870,16 @@ impl Tool for Subagents {
                 }
                 let bytes = ctx.sandbox.read_file(&ctx.root, path, MAX_FILE).await?;
                 seed.insert(path.clone(), String::from_utf8(bytes)?);
+            }
+            if let Some(swarm) = &harness.swarm {
+                // Keep compatibility with the minimum supported Rust 1.91.
+                #[allow(deprecated)]
+                swarm
+                    .helper_budget
+                    .fetch_update(Ordering::AcqRel, Ordering::Relaxed, |n| {
+                        n.checked_sub(tasks.len())
+                    })
+                    .map_err(|_| anyhow!("delegation budget exhausted"))?;
             }
             let mut ids = Vec::new();
             for (label, prompt) in tasks {

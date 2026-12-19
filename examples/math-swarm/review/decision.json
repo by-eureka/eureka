@@ -1,0 +1,13 @@
+{
+  "task": "common",
+  "source_sha256": "3c4d8915c7182afbdf6c22e25b08337ebd1d09c28871f0618b90bcd1ecaa1f98",
+  "source_revision": "729dd90ee3302a383917ffa3bd467e04b37116db",
+  "card": {
+    "statement_sha256": "0db94783de97ff8e7b882ffa7aa0e95bc17d23ce514605883fd3d61af63c6c8e",
+    "reader": "deepseek-flash-blind",
+    "readback": "For any type α and any two endofunctions \\(f, g : α → α\\), suppose:\n\n1. \\(f\\) is idempotent: \\(f(f(x)) = f(x)\\) for every \\(x\\).\n2. \\(g\\) is idempotent: \\(g(g(x)) = g(x)\\) for every \\(x\\).\n3. \\(f\\) and \\(g\\) commute: \\(f(g(x)) = g(f(x))\\) for every \\(x\\).\n\nThen, for every \\(x : α\\), the following are equivalent:\n\n- \\(x\\) is a fixed point of the composite \\(f \\circ g\\), i.e. \\(f(g(x)) = x\\);\n- \\(x\\) is simultaneously a fixed point of both \\(f\\) and \\(g\\), i.e. \\(f(x) = x\\) and \\(g(x) = x\\).\n\nIn words: for commuting idempotent endofunctions, the fixed points of their composite are exactly the common fixed points of the two functions. The statement is fully general over any type \\(α\\).\n"
+  },
+  "reviewer": "deepseek-flash-source",
+  "verdict": "faithful",
+  "rationale": "The readback accurately captures the cited passage: for commuting idempotent endomaps, fixed points of the composite f∘g are exactly the common fixed points of f and g. It correctly states the hypotheses (idempotence of both f and g, plus commutativity), the equivalence, and the generality over arbitrary types. This matches the source’s intended scope and does not overclaim beyond the finite or algebraic setting needed; no implementation-model correspondence is relevant here.\n"
+}

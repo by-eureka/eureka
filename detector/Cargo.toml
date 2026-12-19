@@ -1,0 +1,17 @@
+[package]
+name = "eureka-detector"
+description = "Audit frozen swarm releases and check source reviews"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.91"
+publish = false
+
+[dependencies]
+harness = { path = "../harness" }
+worktrees = { path = "../worktrees" }
+anyhow = "1"
+clap = { version = "4", features = ["derive"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tempfile = "3"
+tokio = { version = "1", features = ["rt-multi-thread", "macros"] }

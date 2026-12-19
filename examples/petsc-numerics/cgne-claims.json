@@ -1,0 +1,65 @@
+{
+  "revision": "6a416413e7b2a40f0a13d928bcbb657bfe50a5b0",
+  "coverage": [
+    {
+      "area": "CGNE search direction and residual update",
+      "disposition": "decomposed",
+      "rationale": "Two exact-arithmetic claims cover the first step and a general step with an additional invariant.",
+      "obligations": [
+        "ksp-cgne"
+      ]
+    }
+  ],
+  "tasks": [
+    {
+      "id": "ksp-cgne",
+      "goal": "Formalize the residual orthogonality of the exact-arithmetic CGNE step. Separate the initial search direction from the recurrence used in later iterations.",
+      "sources": [
+        {
+          "path": "src/ksp/ksp/impls/cg/cgne/cgne.c",
+          "lines": [
+            41,
+            170
+          ]
+        }
+      ],
+      "claims": [
+        {
+          "name": "Swarm.proposal",
+          "statement": "When the initial search direction is z, the updated residual is orthogonal to z.",
+          "sources": [
+            {
+              "path": "src/ksp/ksp/impls/cg/cgne/cgne.c",
+              "lines": [
+                107,
+                139
+              ]
+            }
+          ],
+          "assumptions": [
+            "Exact rational arithmetic, a symmetric dot product with the stated linearity laws and a nonzero denominator."
+          ]
+        },
+        {
+          "name": "Swarm.proposal_step",
+          "statement": "The updated residual is orthogonal to a general search direction p assuming the CG relation between its inner product with r and the numerator.",
+          "sources": [
+            {
+              "path": "src/ksp/ksp/impls/cg/cgne/cgne.c",
+              "lines": [
+                121,
+                139
+              ]
+            }
+          ],
+          "assumptions": [
+            "The same exact-arithmetic laws and nonzero denominator, together with dot r p = dot z r."
+          ]
+        }
+      ],
+      "exclusions": [
+        "Floating-point rounding, derivation of the CG relation across iterations, preconditioning and solver termination."
+      ]
+    }
+  ]
+}
