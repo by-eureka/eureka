@@ -154,6 +154,8 @@ pub(super) enum Objection {
     Gap(String),
     Ambiguity(String),
     Refuted(Refutation),
+    /// The readers could not fit the target and its definitions in one request.
+    TooLong,
 }
 
 /// A replacement translator can edit the rejected proposal. The readers
@@ -185,6 +187,11 @@ impl Feedback {
                  answer a classification problem. Never weaken the question to make a proof work.",
                 proof.sha256
             ),
+            Objection::TooLong => "The statement readers could not review an earlier proposal. \
+                The target and the definitions it uses exceeded the model's context window. \
+                State the same question with fewer and smaller local definitions. Never weaken \
+                the question to make it fit."
+                .into(),
         };
         // Older runs supplied only the review. Resume their exact plan.
         if matches!(self.objection, Objection::Gap(_))
@@ -280,6 +287,41 @@ impl Problem {
 mod tests {
     use super::*;
     use crate::swarm::latex::input::Inputs;
+
+    #[test]
+    fn a_statement_too_long_to_read_asks_for_a_smaller_translation() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let file = dir.path().join("problem.tex");
+        fs::write(&file, "Prove the following.\nOne equals one.\n")?;
+        let inputs = Inputs::capture(&file, None, &dir.path().join("source"))?;
+        let feedback = Feedback {
+            lean: "theorem Swarm.proposal : 1 = 1 := by sorry".into(),
+            notes: None,
+            objection: Objection::TooLong,
+        };
+        let draft = dir.path().join("translation-2/draft/plan.json");
+        let pinned = || -> Result<Plan> {
+            let mut plan = Plan {
+                revision: inputs.revision.clone(),
+                profile: Default::default(),
+                tasks: vec![Task::draft(
+                    "root".into(),
+                    "problem.tex".into(),
+                    "translate".into(),
+                )],
+                coverage: vec![],
+            };
+            let seed = feedback.pin_draft(&draft, &mut plan)?;
+            assert_eq!(seed, Some(feedback.lean.as_str()));
+            Ok(plan)
+        };
+        let statement = pinned()?.tasks.remove(0).statement;
+        assert!(statement.contains("exceeded the model's context window"));
+        assert!(statement.contains("Never weaken the question"));
+        // A restart reaches the same objection and reuses the pinned draft.
+        assert_eq!(pinned()?.tasks[0].statement, statement);
+        Ok(())
+    }
 
     #[test]
     fn a_lock_binds_the_complete_source_and_the_imported_contracts() -> Result<()> {

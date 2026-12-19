@@ -17,6 +17,7 @@ use harness::campaign::{
     Status, checkpoint,
     plan::{Library, Plan},
 };
+use harness::responses::ContextLengthExceeded;
 use harness::storage::pin;
 use input::Inputs;
 use review::{Claim, ReviewHistory};
@@ -98,6 +99,20 @@ struct ReviewFiles {
     translator_findings: Option<PathBuf>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     strategy_findings: Vec<PathBuf>,
+}
+
+#[derive(Debug, thiserror::Error)]
+#[error("the statement is too long for its readers")]
+struct StatementTooLong;
+
+/// A reader never compacts its packet, so a context error during review
+/// means the locked statement and its definitions do not fit.
+fn too_long(error: anyhow::Error) -> anyhow::Error {
+    if error.is::<ContextLengthExceeded>() {
+        error.context(StatementTooLong)
+    } else {
+        error
+    }
 }
 
 #[derive(Serialize)]
@@ -375,18 +390,29 @@ impl Batch {
                 }
                 continue;
             };
-            let outcome = self
+            let objection = match self
                 .solve_locked(repo, &dir, &target, &history, spare, stop.child_token())
-                .await?;
-            if remaining == 0 {
-                return Ok(outcome);
-            }
-            let objection = match outcome {
-                Outcome::Reviewed { verdict, review } if history.can_revise(verdict) => {
-                    history.record(review.decision)?
+                .await
+            {
+                // The readers must see the complete statement. While attempts
+                // remain, ask for a smaller one instead of ending the question.
+                Err(error) if remaining > 0 && error.is::<StatementTooLong>() => {
+                    eprintln!("{}: {error:#}", problem.id);
+                    Objection::TooLong
                 }
-                Outcome::Refuted { refutation, .. } => Objection::Refuted(refutation),
-                _ => return Ok(outcome),
+                outcome => {
+                    let outcome = outcome?;
+                    if remaining == 0 {
+                        return Ok(outcome);
+                    }
+                    match outcome {
+                        Outcome::Reviewed { verdict, review } if history.can_revise(verdict) => {
+                            history.record(review.decision)?
+                        }
+                        Outcome::Refuted { refutation, .. } => Objection::Refuted(refutation),
+                        _ => return Ok(outcome),
+                    }
+                }
             };
             feedback = Some(Feedback {
                 lean,
@@ -421,7 +447,8 @@ impl Batch {
                 spare,
                 stop.child_token(),
             )
-            .await?;
+            .await
+            .map_err(too_long)?;
         let files = ReviewFiles {
             decision: review_dir.join("decision.json"),
             translator_findings: target.notes.as_ref().map(|n| n.path.clone()),
