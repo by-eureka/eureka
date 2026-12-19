@@ -3,7 +3,7 @@
 use super::Claim;
 use anyhow::{Context, Result, ensure};
 use harness::{
-    agent::research::{PeerLimits, WebSearch},
+    agent::research::{PaperSearch, PeerLimits, WebSearch},
     responses::{Auth, Client, ModelConfig, OPENAI_URL, Wire},
 };
 use serde::{Deserialize, Serialize};
@@ -42,6 +42,8 @@ pub(in crate::swarm::latex) struct Settings {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) peer_questions: Option<PeerLimits>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) deepseek_papers: Option<PaperSearch>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) web_search: Option<WebSearch>,
 }
 
@@ -58,6 +60,10 @@ impl Settings {
                 matches!(settings.provider, Provider::OpenAI),
                 "web_search requires provider openai"
             );
+            search.validate()?;
+        }
+        if let Some(search) = &settings.deepseek_papers {
+            ensure!(settings.web_search.is_none(), "choose one search provider");
             search.validate()?;
         }
         if let Some(index) = &mut settings.library_index {

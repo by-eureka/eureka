@@ -48,6 +48,12 @@ fn search_and_session_limits_are_explicit_per_question() -> Result<()> {
         ("model", json!(" ")),
         ("effort", json!("")),
         ("web_search", json!({"max_calls":1})),
+        ("deepseek_papers", json!({"max_calls":0,"before_year":2026})),
+        ("deepseek_papers", json!({"max_calls":1,"before_year":1900})),
+        (
+            "deepseek_papers",
+            json!({"max_calls":1,"before_year":2026,"url":"other"}),
+        ),
     ] {
         let mut bad = args.clone();
         bad[key] = value;

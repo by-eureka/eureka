@@ -12,14 +12,17 @@ use tokio_util::sync::CancellationToken;
 
 mod experiment;
 mod library;
+mod papers;
 mod peer;
 pub use experiment::Experiments;
 pub use library::Library;
+pub use papers::{PaperSearch, PaperSession};
 pub use peer::{Observation, PeerLimits, Peers};
 
 #[derive(Default, Clone)]
 pub struct Research {
     pub library: Option<Library>,
+    pub papers: Option<Arc<PaperSession>>,
     pub web_search: Option<WebSearch>,
     pub experiments: Option<Arc<Experiments>>,
     pub peers: Option<Arc<Peers>>,
@@ -29,6 +32,9 @@ impl Research {
     pub(super) fn offer(&self, tools: &mut Vec<Value>) {
         if let Some(library) = &self.library {
             tools.push(definition(&library.spec()));
+        }
+        if let Some(papers) = &self.papers {
+            papers.offer(tools);
         }
         if let Some(spec) = self.experiments.as_ref().and_then(|lean| lean.spec()) {
             tools.push(definition(&spec));
@@ -46,6 +52,13 @@ impl Research {
     ) -> Result<String> {
         if let ("search_library", Some(library)) = (name, &self.library) {
             return library.search(args).await;
+        }
+        if let ("search_papers" | "fetch_paper", Some(papers)) = (name, &self.papers) {
+            return tokio::select! {
+                biased;
+                _ = stop.cancelled() => bail!("paper lookup cancelled"),
+                reply = papers.call(name, args) => reply,
+            };
         }
         if let ("lean_experiment", Some(lean)) = (name, &self.experiments) {
             return lean.run(args, stop).await;

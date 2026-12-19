@@ -954,7 +954,7 @@ fn backoff(attempt: u32) -> Duration {
 }
 
 /// The API key in `path`, without surrounding whitespace.
-fn read_key(path: &Path) -> Result<String> {
+pub(crate) fn read_key(path: &Path) -> Result<String> {
     let key = std::fs::read_to_string(path)
         .with_context(|| format!("read the API key from {}", path.display()))?;
     anyhow::ensure!(

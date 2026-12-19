@@ -85,7 +85,7 @@ pub fn definition(spec: &ToolSpec) -> Value {
     })
 }
 
-fn spec(name: &str, description: &str, params: Value, read_only: bool) -> ToolSpec {
+pub(crate) fn spec(name: &str, description: &str, params: Value, read_only: bool) -> ToolSpec {
     ToolSpec {
         name: name.into(),
         description: description.into(),
@@ -113,7 +113,7 @@ fn timeout_arg(args: &Value, default: Duration) -> Result<Duration> {
     Ok(Duration::from_secs(seconds))
 }
 
-fn truncate(mut text: String) -> String {
+pub(crate) fn truncate(mut text: String) -> String {
     // Keep the head and tail, cut on char boundaries (Lean output is full of Unicode).
     if text.len() > MAX_OUTPUT {
         // Reserve room for the omission marker, including the byte count.
