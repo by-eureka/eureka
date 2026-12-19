@@ -446,6 +446,7 @@ async fn response_capture_write_failure_keeps_http_errors_and_tools_unprocessed(
             .client
             .once(
                 model.client.request(&json!({})).unwrap(),
+                &json!({}),
                 Some(&capture),
                 "capture",
                 1,
