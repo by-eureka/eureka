@@ -209,6 +209,16 @@ Comparator accepted all six lemmas and the original theorem. The release audit r
 
 I used equality of the two forms on every pair of vectors to transport the proof to [the existing challenge](b2-06/Challenge.lean). Comparator accepted that proof too. Both statements use the same reading of “a single vertex”, so interpreting the source still needs judgment.
 
+### When a new split helps
+
+Flash also solved the same reviewed statement by revising an earlier plan. I restarted planning with longer replies and resumed after fixing the controller. Flash supplied the mathematics.
+
+Let $p$ be the unique vertex of weight below its degree. When every weight is at least two, the plan requires $x \cdot e_p < x \cdot x$ for every $x$ other than zero and $e_p$. A worker spent 140,688 output tokens on this step and asked for a new plan. A counterexample search was inconclusive.
+
+Flash kept three verified lemmas and added five prerequisites. The key one says that $2x-e_p$ has greater squared length than $e_p$ for those same $x$. With that result and the quadratic expansion, the next worker proved the strict inequality in eight lines on its first edit. Comparator accepted all ten targets. The assembly proof was unchanged. The release audit covered 178 declarations.
+
+The last worker used 1,659 output tokens. The revision as a whole took 728,218, including planning, peer questions and proofs. Across all restarts this path used 1,575,536 reported output tokens, plus 294,912 reserved for interrupted requests. These counts exclude the shared translation and review. The two plans had different allowances and controller versions.
+
 ### What a second reader can catch
 
 I supplied a different argument for the tree and four previously proved Flash lemmas. In one split Lean accepted the reduction from seven premises. Four were false. One case allowed a zero summand, two graph lemmas allowed extra edges, and a sum estimate treated an integer recurrence as an arbitrary rational sequence. For example, a triangle can have a spanning tree whose parent map misses an edge. The energy of the missing edge disappears from the sum. Flash workers proved all four negations and the comparator accepted them.
