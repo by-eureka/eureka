@@ -10,7 +10,9 @@ When the question refers to a named object without defining it, you can pass `--
 
 The translator and root prover can read the note in `observations.txt`. The planner, comparison reviewer and article writer also get it. Both independent readers work without it. Repeat the same `--references` option on resume. A change to a matched note needs a fresh run and review. Plans using `--repo` can cite files in the pinned revision through the task's `observations` field.
 
-When the task has references or the extracted Lean declarations include a local constructor, another reader checks the definitions. For a local constructor it compares the question and any references with the compact Lean declarations and imported predicates, independently of both paraphrases. Can a familiar example satisfy every field? Could a proposed hyperfield have a nonzero element with no inverse? With references alone it compares the notes to the independent reading of the theorem. The reader can return an empty list. Inspect `review/definitions.json` for objections. The reviewer checks these against the original expressions and question before deciding.
+For a raw question with local definitions or constructors, budget one additional reader session per new statement. This reader compares the question with the compact Lean declarations and imported predicates, independently of both paraphrases. Can a familiar example satisfy every field? Which operations contribute to a claimed cost?
+
+With references, the same session checks them against the constructors if present. Otherwise it compares the notes to the independent reading of the theorem. The reader can return an empty list. Inspect `review/definitions.json` for objections. The reviewer checks these against the original expressions and question before deciding.
 
 A reference can be wrong and the reader can miss a distinction. In one interpolation problem a reversed inequality changed the rank of the first coordinate of `(0, 2)` from one to zero. A proof of the resulting theorem would still use the wrong nodes.
 

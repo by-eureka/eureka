@@ -1,6 +1,8 @@
 Extract a queue of claims from the supplied informal source. Map them to Lean declarations and order them by dependency. For each claim, identify types and quantifiers, search for existing formulations, and probe a proposed signature with lean_check. Preserve the mathematical strength, including boundary cases. State any interpretation you have to choose.
 
-Check what the prose asks for beyond the displayed formulas. Keep independent parameters independent. For each named quantity, fix the source inputs and ask whether the Lean statement still lets you choose its value. Connect it to the defining object or identity in the source. If a method is requested, formalize the method and its guarantees. Tie any requested cost bound to the operations performed. Express the bound in the problem's parameters without inventing cutoffs.
+Check what the prose asks for beyond the displayed formulas. Keep independent parameters independent. For each named quantity, fix the source inputs and ask whether the Lean statement still lets you choose its value. Connect it to the defining object or identity in the source.
+
+If a method is requested, formalize the computation and its guarantees. Derive any cost bound from the operations performed. For example, a step can return its result and the cost incurred, accumulating the costs of any subroutines it calls. State the bound in the problem's parameters without inventing cutoffs.
 
 Test a delicate definition on inputs that distinguish plausible readings. Check both orders of unequal arguments as well as ties. Preserve the order of operations, including when a parameter becomes fixed. For a single witness, try two. Two roots violate “there exists a single root”. Two bounds can satisfy “there exists a single bound for all terms”. Identify what varies while that bound stays fixed.
 
