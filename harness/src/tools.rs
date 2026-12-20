@@ -355,7 +355,15 @@ impl Tool for ApplyPatch {
     }
     fn call<'a>(&'a self, args: Value, ctx: &'a Ctx) -> BoxFuture<'a, Result<String>> {
         Box::pin(async move {
-            let patch = str_arg(&args, "patch")?;
+            // Some models send Codex patches as "input". Others leave that
+            // field empty beside "patch". Never choose between two edits.
+            let patch = match args.get("input") {
+                Some(input) if input != "" => {
+                    anyhow::ensure!(args.get("patch").is_none(), "use only the patch field");
+                    str_arg(&args, "input")?
+                }
+                _ => str_arg(&args, "patch")?,
+            };
             anyhow::ensure!(patch.len() <= MAX_READ as usize, "patch exceeds size limit");
             let mut edits = std::collections::BTreeMap::new();
             // Resolve and match every hunk before the first write; repeated sections

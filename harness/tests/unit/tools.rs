@@ -268,6 +268,32 @@ fn original_sources(root: &Path) {
     fs::write(root.join("Main.lean"), "original main\n").unwrap();
     fs::write(root.join("Helper.lean"), "original helper\n").unwrap();
 }
+
+#[tokio::test]
+async fn a_patch_in_input_has_the_same_file_boundaries_and_cannot_override_patch() -> Result<()> {
+    let a = Attempt::new().await;
+    original_sources(&a.ctx.root);
+    let edit = patch(&[update("Main.lean", "original main", "first")]);
+    let other = patch(&[update("Helper.lean", "original helper", "second")]);
+    let outside = patch(&[update("Other.lean", "x", "y")]);
+    for bad in [
+        json!({"input":edit["patch"],"patch":other["patch"]}),
+        json!({"input":outside["patch"]}),
+        json!({"input":123}),
+    ] {
+        assert!(a.call(&ApplyPatch, bad).await.is_err());
+    }
+    a.call(&ApplyPatch, json!({"input":edit["patch"]})).await?;
+    a.call(&ApplyPatch, json!({"input":"","patch":other["patch"]}))
+        .await?;
+    assert_eq!(fs::read_to_string(a.ctx.root.join("Main.lean"))?, "first\n");
+    assert_eq!(
+        fs::read_to_string(a.ctx.root.join("Helper.lean"))?,
+        "second\n"
+    );
+    Ok(())
+}
+
 #[tokio::test]
 async fn patches_match_all_sections_before_writing_and_apply_repeated_sections_in_order() {
     let a = Attempt::new().await;
