@@ -296,7 +296,11 @@ impl<'a> Reviewed<'a> {
             papers: settings.deepseek_papers.map(|s| s.session()).transpose()?,
             web_search: settings.web_search.clone(),
             peers: if let Some(limits) = settings.peer_questions {
-                Some(Peers::new(claim.runtime.model_client()?, path.join("peers"), limits).into())
+                Some(
+                    Peers::new(claim.runtime.model_client()?, path.join("peers"), limits)
+                        .with_goal(packet["files"].clone())
+                        .into(),
+                )
             } else {
                 None
             },

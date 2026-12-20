@@ -24,6 +24,7 @@ use serde::Serialize;
 use std::{
     collections::BTreeMap,
     fs,
+    num::NonZeroUsize,
     path::{Path, PathBuf},
     time::Duration,
 };
@@ -89,6 +90,9 @@ pub struct Batch {
     /// Whole-batch time budget, including earlier invocations in this directory.
     #[arg(long, default_value_t = 86400, value_parser = clap::value_parser!(u64).range(1..))]
     seconds: u64,
+    /// Limit concurrent questions so some of --jobs can work on the same proof.
+    #[arg(long, value_name = "N")]
+    active_questions: Option<NonZeroUsize>,
     #[command(flatten)]
     workers: Workers,
 }
@@ -162,6 +166,14 @@ enum Outcome {
 }
 
 impl Batch {
+    fn slots(&self, questions: usize) -> (usize, Semaphore) {
+        let jobs = self.workers.jobs;
+        let active = questions
+            .min(jobs)
+            .min(self.active_questions.map_or(jobs, NonZeroUsize::get));
+        (active, Semaphore::new(jobs - active))
+    }
+
     fn lemma_policy(&self) -> Challenge {
         if self.challenge_stalled {
             Challenge::OnFirstStall
@@ -288,7 +300,7 @@ impl Batch {
             (None, Some(inputs)) => inputs.questions.len(),
             _ => 1,
         };
-        let spare = Semaphore::new(self.workers.jobs.saturating_sub(questions));
+        let (active, spare) = self.slots(questions);
         if let Some(file) = &self.plan {
             let id = self.task.clone().context("missing task")?;
             let (plan, _) = Plan::load(file, repo)?;
@@ -342,11 +354,11 @@ impl Batch {
                         )
                     }
                 })
-                .buffer_unordered(self.workers.jobs);
+                .buffer_unordered(active);
             let mut remaining = questions;
             while let Some((name, outcome)) = running.next().await {
                 remaining -= 1;
-                if remaining < self.workers.jobs {
+                if remaining < active {
                     spare.add_permits(1);
                 }
                 results.insert(name, outcome);
@@ -675,6 +687,30 @@ impl Batch {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn questions_can_share_spare_workers_before_the_backlog_drains() -> Result<()> {
+        let mut batch = Batch::try_parse_from([
+            "latex",
+            "--packages",
+            "lib",
+            "--input",
+            "q",
+            "--run",
+            "out",
+            "--jobs",
+            "6",
+        ])?;
+        let (active, spare) = batch.slots(30);
+        assert_eq!((active, spare.available_permits()), (6, 0));
+        batch.active_questions = NonZeroUsize::new(4);
+        for (questions, expected) in [(30, 4), (4, 4), (3, 3), (1, 1)] {
+            let (active, spare) = batch.slots(questions);
+            assert_eq!(active, expected);
+            assert_eq!(active + spare.available_permits(), 6);
+        }
+        Ok(())
+    }
 
     #[test]
     fn tauceti_extends_the_mathlib_snapshot() -> Result<()> {

@@ -186,6 +186,7 @@ fn resume(root: &Path, plan: &Plan, report: &Report) -> Result<Board> {
             )?;
         }
     }
+    board.retire_interrupted()?;
     Ok(board)
 }
 

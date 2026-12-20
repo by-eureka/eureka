@@ -61,6 +61,7 @@ enum Op {
     #[serde(skip_deserializing)]
     Peers {
         after: Option<String>,
+        active_only: bool,
     },
     Read {
         key: String,
@@ -250,6 +251,20 @@ impl Board {
         }
         Ok(())
     }
+    /// Called by the sole coordinator after it has reconciled saved receipts
+    /// under the run lock. Any remaining owners are from an interrupted run.
+    pub fn retire_interrupted(&self) -> Result<()> {
+        let db = self.connection()?;
+        let mut q = db.prepare("SELECT id,generation FROM agents WHERE generation IS NOT NULL")?;
+        let interrupted = q
+            .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        for (id, generation) in interrupted {
+            self.reconcile(&id, &generation, "interrupted", None)?;
+        }
+        Ok(())
+    }
+
     pub fn graph(path: &Path) -> Result<Value> {
         let mut db = Connection::open_with_flags(
             path.join("coordination.sqlite3"),
@@ -520,14 +535,17 @@ impl Agent {
                     .collect::<rusqlite::Result<Vec<_>>>()?;
                 json!({"events":events,"next_offset":offset+events.len() as i64})
             }
-            Op::Peers { after } => {
+            Op::Peers { after, active_only } => {
                 // Filter before LIMIT so a page of completed work cannot hide the next lead.
                 let mut q = tx.prepare(
-                    "SELECT id FROM recipients WHERE id > ? AND id <> ? ORDER BY id LIMIT 32",
+                    "SELECT id FROM recipients JOIN agents USING (id)
+                     WHERE id > ? AND id <> ? AND (NOT ? OR generation IS NOT NULL)
+                     ORDER BY id LIMIT 32",
                 )?;
-                let ids = q.query_map(params![after.unwrap_or_default(), self.id], |r| {
-                    r.get::<_, String>(0)
-                })?;
+                let ids = q.query_map(
+                    params![after.unwrap_or_default(), self.id, active_only],
+                    |r| r.get::<_, String>(0),
+                )?;
                 json!(ids.collect::<rusqlite::Result<Vec<_>>>()?)
             }
             Op::Discover {
@@ -535,13 +553,13 @@ impl Agent {
                 query,
                 after,
             } => {
-                let mut q = tx.prepare("SELECT a.id,a.capability,a.state,c.assignment,c.targets FROM agents a JOIN catalog c ON c.id=a.id
+                let mut q = tx.prepare("SELECT a.id,a.capability,a.state,c.assignment,c.targets,a.generation IS NOT NULL FROM agents a JOIN catalog c ON c.id=a.id
                     WHERE a.id>?1 AND (?2 IS NULL OR a.capability=?2)
                     AND instr(lower(a.id || ' ' || c.assignment || ' ' || c.targets), lower(?3))>0 ORDER BY a.id LIMIT 32")?;
                 let rows = q.query_map(params![after.unwrap_or_default(),capability,query.unwrap_or_default()], |r| {
                     let targets:String = r.get(4)?;
                     Ok(json!({"id":r.get::<_,String>(0)?,"capability":r.get::<_,String>(1)?,"state":r.get::<_,String>(2)?,
-                        "assignment":r.get::<_,String>(3)?, "targets":serde_json::from_str::<Vec<String>>(&targets).map_err(|e|
+                        "assignment":r.get::<_,String>(3)?, "active":r.get::<_,bool>(5)?, "targets":serde_json::from_str::<Vec<String>>(&targets).map_err(|e|
                             rusqlite::Error::FromSqlConversionFailure(4,rusqlite::types::Type::Text,Box::new(e)))?}))
                 })?.collect::<rusqlite::Result<Vec<_>>>()?;
                 json!(rows)
@@ -689,10 +707,11 @@ impl Agent {
         Ok(())
     }
 
-    pub(crate) fn peers(&self, after: Option<&str>) -> Result<Value> {
+    pub(crate) fn peers(&self, after: Option<&str>, active_only: bool) -> Result<Value> {
         let mut page = self.apply(
             Op::Peers {
                 after: after.map(str::to_owned),
+                active_only,
             },
             None,
             &[],
@@ -794,6 +813,10 @@ mod tests {
         let mail = |name: &str| tools.iter().find(|tool| tool.spec().name == name).unwrap();
         let list = mail("list_peers").call(json!({"after":"a"}), &ctx).await?;
         assert_eq!(list, r#"["b","c"]"#);
+        let active = mail("list_peers")
+            .call(json!({"active_only":true}), &ctx)
+            .await?;
+        assert_eq!(active, r#"["b"]"#);
         let send = mail("send_message");
         let too_long = json!({"to":"b","body":"∀".repeat(700)});
         let error = send.call(too_long, &ctx).await.unwrap_err().to_string();
@@ -886,11 +909,16 @@ mod tests {
         board
             .activate("t05", "failed", &[])?
             .finish("failed", false, None)?;
-        let page = sender.peers(None)?;
+        let page = sender.peers(None, false)?;
         assert_eq!(page.as_array().unwrap().len(), 32);
         assert_eq!(page[0], "t01");
         assert_eq!(page[1], "t05");
-        assert_eq!(sender.peers(page[31].as_str())?, json!(["t36", "t37"]));
+        assert_eq!(
+            sender.peers(page[31].as_str(), false)?,
+            json!(["t36", "t37"])
+        );
+        let late = board.activate("t37", "last", &[])?;
+        assert_eq!(sender.peers(None, true)?, json!(["t01", "t37"]));
 
         let note = || Op::Send {
             to: "t01".into(),
@@ -900,7 +928,8 @@ mod tests {
         lead.finish("verified", true, Some("proof"))?;
         assert_eq!(sender.apply(note(), Some("tip"), &[])?, receipt);
         assert!(sender.send("t01", "too late").is_err());
-        assert_eq!(sender.peers(None)?[0], "t05");
+        assert_eq!(sender.peers(None, false)?[0], "t05");
+        assert_eq!(sender.peers(None, true)?, json!(["t37"]));
         let catalog = sender.apply(
             Op::Discover {
                 capability: None,
@@ -911,6 +940,12 @@ mod tests {
             &[],
         )?;
         assert_eq!(catalog["value"][0]["state"], "verified");
+        assert_eq!(catalog["value"][0]["active"], false);
+        board.retire_interrupted()?;
+        assert!(late.send("t05", "stale owner").is_err());
+        let resumed = board.activate("t00", "retry", &[])?;
+        assert_eq!(resumed.peers(None, true)?, json!([]));
+        assert_eq!(resumed.peers(None, false)?[0], "t05");
         let graph = Board::graph(root.path())?;
         assert_eq!(
             graph["nodes"]
@@ -1057,8 +1092,8 @@ mod tests {
         let readback: Value = serde_json::from_str(&b.inbox(0)?)?;
         assert_eq!(readback["messages"][0], json!({"from":"a","body":"lemma"}));
         assert!(b.inbox(2).is_err());
-        assert_eq!(b.peers(None)?, json!(["a"]));
-        assert_eq!(b.peers(Some("a"))?, json!([]));
+        assert_eq!(b.peers(None, false)?, json!(["a"]));
+        assert_eq!(b.peers(Some("a"), false)?, json!([]));
         let catalog = b.apply(
             Op::Discover {
                 capability: Some("prove".into()),

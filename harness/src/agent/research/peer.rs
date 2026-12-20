@@ -1,5 +1,5 @@
-//! A strategist can ask a worker about one mathematical obstacle. The question
-//! is the entire handoff. A worker can share the Lean experiment allowance,
+//! A strategist can ask a worker about one mathematical obstacle and attach
+//! the locked Lean files. A worker can share the Lean experiment allowance,
 //! but cannot consult more peers, choose a provider or edit a plan.
 use super::{Experiments, Research};
 use crate::{
@@ -40,6 +40,7 @@ pub struct Peers {
     client: Client,
     path: PathBuf,
     limits: PeerLimits,
+    goal: Option<Value>,
     used: AtomicU32,
 }
 
@@ -47,6 +48,8 @@ pub struct Peers {
 #[serde(deny_unknown_fields)]
 struct Request {
     question: String,
+    #[serde(default)]
+    include_goal: bool,
 }
 
 impl Peers {
@@ -55,21 +58,33 @@ impl Peers {
             client,
             path,
             limits,
+            goal: None,
             used: AtomicU32::new(0),
         }
     }
 
+    pub fn with_goal(mut self, files: Value) -> Self {
+        self.goal = Some(files);
+        self
+    }
+
     pub(super) fn spec(&self) -> Option<ToolSpec> {
         let left = self.limits.max_calls.get() - self.used.load(Ordering::Relaxed);
+        let mut schema = json!({"type":"object","required":["question"],"additionalProperties":false,
+            "properties":{"question":{"type":"string","minLength":1}}});
+        if self.goal.is_some() {
+            schema["properties"]["include_goal"] = json!({
+                "type":"boolean", "description":"Also send the original Lean files for the exact definitions and hypotheses."
+            });
+        }
         (left > 0).then(|| ToolSpec {
             name: "ask_peer".into(),
             description: format!(
                 "Ask a fresh worker to solve a subproblem, test an idea or try another approach. \
-                 It sees only your question. Include the exact definitions, hypotheses and \
-                 evidence it needs. Check its answer yourself. {left} calls left."
+                 By default it sees only your question. Supply the definitions, hypotheses \
+                 and evidence it needs. Check its answer yourself. {left} calls left."
             ),
-            input_schema: json!({"type":"object","required":["question"],"additionalProperties":false,
-                "properties":{"question":{"type":"string","minLength":1}}}),
+            input_schema: schema,
             read_only: false,
         })
     }
@@ -80,8 +95,19 @@ impl Peers {
         experiments: Option<Arc<Experiments>>,
         stop: &CancellationToken,
     ) -> Result<String> {
-        let Request { question } = serde_json::from_value(args)?;
+        let Request {
+            question,
+            include_goal,
+        } = serde_json::from_value(args)?;
         validate_text(&question).context("supply a question of at most 32768 bytes")?;
+        let mut packet = json!({"question":question});
+        if include_goal {
+            packet["goal"] = self
+                .goal
+                .as_ref()
+                .context("no locked files available")?
+                .clone();
+        }
         // Consultations are reserved before the first model request and never
         // resumed. An interrupted question spends its slot with the session.
         #[allow(deprecated)] // Rust 1.91
@@ -94,7 +120,7 @@ impl Peers {
             .context("no peer questions left")?
             + 1;
         let dir = self.path.join(index.to_string());
-        let packet = json!({"question":question}).to_string();
+        let packet = packet.to_string();
         fs::create_dir_all(&self.path)?;
         fs::create_dir(&dir)?;
         pin(&dir.join("packet.json"), packet.as_bytes())?;

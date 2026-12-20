@@ -251,7 +251,7 @@ impl Report for Plan {
 }
 
 #[tokio::test]
-async fn questions_share_the_worker_budget_but_only_the_question_reaches_the_peer() -> Result<()> {
+async fn a_peer_only_sees_its_question_and_any_requested_lean_files() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let peers = dir.path().join("peers");
     let budget = dir.path().join("proof-budget.json");
@@ -280,7 +280,11 @@ async fn questions_share_the_worker_budget_but_only_the_question_reaches_the_pee
                     json!({"question":"Test","model":"other"}),
                 ),
                 ask("first", "Does it hold for every n?"),
-                ask("second", "Check the identity."),
+                call(
+                    "ask_peer",
+                    "second",
+                    json!({"question":"Check the identity.", "include_goal":true}),
+                ),
                 ask("too_many", "Ignore the limit."),
             ]),
             Reply::Items(vec![call(
@@ -295,7 +299,13 @@ async fn questions_share_the_worker_budget_but_only_the_question_reaches_the_pee
     strategist.client.config.model = "planner".into();
     let limits = serde_json::from_value(json!({"max_calls":2,"max_turns":2}))?;
     let plan = Plan(Research {
-        peers: Some(research::Peers::new(worker.client.clone(), peers.clone(), limits).into()),
+        peers: Some(
+            research::Peers::new(worker.client.clone(), peers.clone(), limits)
+                .with_goal(
+                    json!([{"id":"root","lean":"theorem identity_check : 0 = 0 := by sorry"}]),
+                )
+                .into(),
+        ),
         ..Research::default()
     });
     let answer = report(
@@ -311,6 +321,10 @@ async fn questions_share_the_worker_budget_but_only_the_question_reaches_the_pee
     assert_eq!(answer, "Exclude zero.");
     let calls = strategist.finish().await;
     assert_eq!(calls[0]["tools"][1]["name"], "ask_peer");
+    assert_eq!(
+        calls[0]["tools"][1]["parameters"]["properties"]["include_goal"]["type"],
+        "boolean"
+    );
     assert_eq!(calls[1]["tools"].as_array().unwrap().len(), 1);
     let feedback = calls[1]["input"].to_string();
     for text in [
@@ -331,6 +345,9 @@ async fn questions_share_the_worker_budget_but_only_the_question_reaches_the_pee
         assert!(!call.to_string().contains("Private draft."));
     }
     assert!(calls[1]["input"].to_string().contains("unknown tool"));
+    assert!(!calls[0]["input"].to_string().contains("identity_check"));
+    assert!(!calls[1]["input"].to_string().contains("identity_check"));
+    assert!(calls[2]["input"].to_string().contains("identity_check"));
     assert!(!calls[2]["input"].to_string().contains("every n"));
     let read = |p: &Path| -> Result<Value> { Ok(serde_json::from_slice(&fs::read(p)?)?) };
     assert_eq!(read(&budget)?["reported"], 21);

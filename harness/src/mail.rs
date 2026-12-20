@@ -52,8 +52,8 @@ impl Tool for MailTool {
         let (name, description, schema) = match self.1 {
             Action::List => (
                 "list_peers",
-                "List up to 32 other unfinished tasks by ID. Set after to the last ID for another page. Use coordinate discover to search all assignments.",
-                json!({"type":"object","properties":{"after":{"type":"string"}},"additionalProperties":false}),
+                "List up to 32 other unfinished tasks. Use active_only for peers currently running. Others may be waiting for your proof. Set after to the last ID for another page. Use coordinate discover to search assignments.",
+                json!({"type":"object","properties":{"after":{"type":"string"},"active_only":{"type":"boolean"}},"additionalProperties":false}),
             ),
             Action::Send => (
                 "send_message",
@@ -87,7 +87,12 @@ impl Tool for MailTool {
                         .get("after")
                         .map(|v| v.as_str().context("expected after"))
                         .transpose()?;
-                    Ok(serde_json::to_string(&agent.peers(after)?)?)
+                    let active = args
+                        .get("active_only")
+                        .map(|v| v.as_bool().context("expected active_only boolean"))
+                        .transpose()?
+                        .unwrap_or(false);
+                    Ok(serde_json::to_string(&agent.peers(after, active)?)?)
                 }
                 Action::Send => {
                     let to = args["to"].as_str().context("expected to")?;

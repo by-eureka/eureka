@@ -379,7 +379,7 @@ impl Job {
             );
         }
         if self.agent.has_peers() {
-            lines.push("Prerequisite files and notes are handed off automatically. Use direct messages only for a useful observation another task would otherwise miss.".into());
+            lines.push("Prerequisite files and notes are handed off automatically. Share discoveries another worker could use. For a question use list_peers with active_only. Keep working without waiting for a reply.".into());
         }
         lines.push("Use flag_finding only for a concrete issue tied to source lines.".into());
         if matches!(self.assignment.kind, Kind::Conditional) {
