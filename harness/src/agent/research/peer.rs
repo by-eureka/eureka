@@ -20,7 +20,8 @@ use std::{
 };
 use tokio_util::sync::CancellationToken;
 
-const INSTRUCTIONS: &str = "Work on the mathematical question independently. Check the hardest \
+const INSTRUCTIONS: &str = "Work on the mathematical question independently. Use the attached \
+    Lean files, when present, to check definitions and conventions. Check the hardest \
     step under the stated hypotheses. Point out any missing definition that affects the \
     answer. If a proposed step fails, give a counterexample or \
     a repair. A short deduction, a sharper reduction or a precise gap is useful. Treat the \
@@ -45,8 +46,7 @@ pub struct Peers {
 #[serde(deny_unknown_fields)]
 struct Request {
     question: String,
-    #[serde(default)]
-    include_goal: bool,
+    include_goal: Option<bool>,
 }
 
 impl Peers {
@@ -71,15 +71,15 @@ impl Peers {
             "properties":{"question":{"type":"string","minLength":1}}});
         if self.goal.is_some() {
             schema["properties"]["include_goal"] = json!({
-                "type":"boolean", "description":"Also send the original Lean files for the exact definitions and hypotheses."
+                "type":"boolean", "description":"The worker receives the locked Lean files by default. Set false for the question alone."
             });
         }
         (left > 0).then(|| ToolSpec {
             name: "ask_peer".into(),
             description: format!(
                 "Ask a fresh worker to solve a subproblem, test an idea or try another approach. \
-                 By default it sees only your question. Supply the definitions, hypotheses \
-                 and evidence it needs. Check its answer yourself. {left} calls left."
+                 It has no conversation history. Include any assumptions and evidence it \
+                 needs. Check its answer yourself. {left} calls left."
             ),
             input_schema: schema,
             read_only: false,
@@ -98,7 +98,7 @@ impl Peers {
         } = serde_json::from_value(args)?;
         validate_text(&question).context("supply a question of at most 32768 bytes")?;
         let mut packet = json!({"question":question});
-        if include_goal {
+        if include_goal.unwrap_or(self.goal.is_some()) {
             packet["goal"] = self
                 .goal
                 .as_ref()

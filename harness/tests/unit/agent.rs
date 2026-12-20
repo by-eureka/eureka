@@ -251,7 +251,7 @@ impl Report for Plan {
 }
 
 #[tokio::test]
-async fn a_peer_only_sees_its_question_and_any_requested_lean_files() -> Result<()> {
+async fn a_peer_gets_the_locked_files_unless_asked_a_blind_question() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let peers = dir.path().join("peers");
     let budget = dir.path().join("proof-budget.json");
@@ -283,7 +283,7 @@ async fn a_peer_only_sees_its_question_and_any_requested_lean_files() -> Result<
                 call(
                     "ask_peer",
                     "second",
-                    json!({"question":"Check the identity.", "include_goal":true}),
+                    json!({"question":"Check the identity.", "include_goal":false}),
                 ),
                 ask("too_many", "Ignore the limit."),
             ]),
@@ -345,9 +345,9 @@ async fn a_peer_only_sees_its_question_and_any_requested_lean_files() -> Result<
         assert!(!call.to_string().contains("Private draft."));
     }
     assert!(calls[1]["input"].to_string().contains("unknown tool"));
-    assert!(!calls[0]["input"].to_string().contains("identity_check"));
-    assert!(!calls[1]["input"].to_string().contains("identity_check"));
-    assert!(calls[2]["input"].to_string().contains("identity_check"));
+    assert!(calls[0]["input"].to_string().contains("identity_check"));
+    assert!(calls[1]["input"].to_string().contains("identity_check"));
+    assert!(!calls[2]["input"].to_string().contains("identity_check"));
     assert!(!calls[2]["input"].to_string().contains("every n"));
     let read = |p: &Path| -> Result<Value> { Ok(serde_json::from_slice(&fs::read(p)?)?) };
     assert_eq!(read(&budget)?["reported"], 21);
