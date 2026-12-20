@@ -118,15 +118,13 @@ fn frontier(plan: &Plan, open: impl Fn(&str) -> bool) -> BTreeMap<&str, BTreeSet
     ready
 }
 
-/// A double-escaped file can survive a repair round if the only feedback
-/// is Lean's "unexpected token". Diagnose it at the tool boundary. Never
-/// unescape the file here, since strings in Lean may contain real escapes.
+/// Catch common import mistakes before sending a whole plan to Lean.
 fn check_import(field: &str, code: &str) -> Result<()> {
     for line in code.lines() {
         let mut words = line.split_whitespace();
         if words.next() == Some("import")
             && let Some(module) = words.next()
-            && module.starts_with("Proofs.Accepted.")
+            && (module == "Proofs.Accepted" || module.starts_with("Proofs.Accepted."))
         {
             anyhow::bail!(
                 "{field} imports {module} directly. Remove all Proofs.Accepted imports. \
@@ -135,6 +133,7 @@ fn check_import(field: &str, code: &str) -> Result<()> {
             );
         }
     }
+    // Diagnose a double-escaped file without rewriting real escapes in strings.
     if let Some((module, _)) = code
         .trim_start()
         .strip_prefix("import ")
@@ -602,6 +601,15 @@ impl Batch {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn accepted_is_a_directory_of_generated_modules() -> Result<()> {
+        for module in ["Proofs.Accepted", "Proofs.Accepted.«a-b»"] {
+            let error = check_import("step", &format!("import {module}\n")).unwrap_err();
+            assert!(error.to_string().contains("prerequisite task IDs"));
+        }
+        check_import("step", "import Proofs.AcceptedResults")
+    }
 
     #[test]
     fn proposals_may_add_dependencies_but_cannot_edit_the_question() -> Result<()> {
