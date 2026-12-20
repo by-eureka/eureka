@@ -141,11 +141,12 @@ async fn a_rejected_article_survives_restart_separately_from_the_proof() -> Resu
     let requests = model.finish().await;
     assert_eq!(requests.len(), 3);
     assert!(requests[0]["input"].to_string().contains(objection));
+    assert!(requests[0]["input"].to_string().contains(reason));
     for reader in &requests[1..] {
         let input = reader["input"].to_string();
         assert!(input.contains(body));
         assert!(!input.contains("Begin Patch") && !input.contains("Every number is zero"));
-        assert!(!input.contains(objection) && !input.contains("by rfl"));
+        assert!(!input.contains(reason) && !input.contains(objection) && !input.contains("by rfl"));
     }
     let result = read(&results)?["a question.tex"].clone();
     assert_eq!(result["writeup"]["status"], "draft");
