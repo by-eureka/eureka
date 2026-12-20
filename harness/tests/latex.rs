@@ -516,6 +516,59 @@ async fn review_precedes_proof_and_the_release_survives_only_an_unchanged_replay
     Ok(())
 }
 
+#[tokio::test]
+#[ignore = "requires development Docker image, detector and HARNESS_PACKAGES"]
+async fn a_planning_limit_leaves_room_to_prove_but_a_late_objection_blocks_release() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let repo = dir.path();
+    setup(repo)?;
+    let work = repo.join("work");
+    let mut replies = reviews("faithful");
+    // Each response in this protocol test reports seven output tokens.
+    for _ in 0..2 {
+        replies.push(sketch(json!([]), "import Proofs.Accepted.«retired»\n"));
+    }
+    replies.push(proof(SOLUTION));
+    replies.push(reviews("inconclusive").pop().unwrap());
+    let model = Model::new(replies, false).await;
+    let url = model.client.config.base_url.clone();
+    let opts = [
+        "--jobs",
+        "1",
+        "--decompose",
+        "2",
+        "--proof-tokens",
+        "21",
+        "--review-proof",
+    ];
+    assert!(!run_with(repo, &work, &url, &opts).await?.status.success());
+    let calls = model.finish().await;
+    assert_eq!(calls.len(), 7);
+    assert!(
+        calls[4]["input"]
+            .to_string()
+            .contains("Root imports are generated")
+    );
+    let packet: Value =
+        serde_json::from_str(calls[6]["input"][0]["content"][0]["text"].as_str().unwrap())?;
+    assert_eq!(packet["proof"]["question"], SOLUTION);
+    assert!(packet.get("source_reading").is_none());
+    let read =
+        |file: &str| -> Result<Value> { Ok(serde_json::from_slice(&fs::read(work.join(file))?)?) };
+    assert_eq!(read("proof-budget.json")?["reported"], 21);
+    assert_eq!(
+        read("proof/report.json")?["tasks"]["question"]["status"],
+        "verified"
+    );
+    assert_eq!(read("review/decision.json")?["verdict"], "faithful");
+    assert_eq!(result(&work)?["verdict"], "inconclusive");
+    assert!(result(&work)?.get("project").is_none());
+    assert!(!run(repo, &work, &url).await?.status.success());
+    assert!(!run_with(repo, &work, &url, &opts).await?.status.success());
+    assert_eq!(result(&work)?["verdict"], "inconclusive");
+    Ok(())
+}
+
 fn clipped() -> Reply {
     Reply::Terminal(
         "response.incomplete",
