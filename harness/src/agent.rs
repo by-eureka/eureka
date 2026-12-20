@@ -90,6 +90,10 @@ pub trait Report: Sync {
     fn kind(&self) -> ReportKind {
         ReportKind::Reading
     }
+    /// Optional read-only access to evidence too large to inline in a packet.
+    fn reference(&self) -> Option<&dyn Reference> {
+        None
+    }
     fn description(&self) -> &str;
     fn schema(&self) -> Value;
     /// A free-form document can arrive as a complete message. Structured
@@ -98,6 +102,11 @@ pub trait Report: Sync {
         None
     }
     fn accept(&self, args: Value) -> Result<String>;
+}
+
+pub trait Reference: Sync {
+    fn spec(&self) -> ToolSpec;
+    fn read(&self, args: Value) -> Result<String>;
 }
 
 pub enum ReportKind {
@@ -146,7 +155,7 @@ pub async fn report(
     let trace = Trace::open(&artifacts.join("trace.jsonl"))?;
     let config = AgentConfig {
         max_turns,
-        max_empty_turns: 0,
+        max_empty_turns: 3,
         capture_requests: false,
         cache_dir: None,
         dont_give_up: true,
@@ -295,14 +304,18 @@ async fn run_loop(
         }
         outcome.turns += 1;
         requests += 1;
-        // Keep finish_report and offer only research calls with budget
-        // remaining and a subsequent turn to use their result.
-        if let Tools::Report(_, Some(research)) = ctx.tools {
+        // Keep finish_report. Only offer lookups with a turn to use the result.
+        if let Tools::Report(form, research) = ctx.tools {
             specs.truncate(1);
-            if remaining == 1 {
+            if remaining == 1 && research.is_some() {
                 items.push(Item::user("Last turn. Use finish_report now with the argument or gap you found. An empty report is fine."));
-            } else {
-                research.offer(&mut specs);
+            } else if remaining > 1 {
+                if let Some(research) = research {
+                    research.offer(&mut specs);
+                }
+                if let Some(reference) = form.reference() {
+                    specs.push(definition(&reference.spec()));
+                }
             }
         }
         let mut body = client.body(instructions, &items, &specs, Some(ctx.id));
@@ -549,11 +562,15 @@ async fn invoke(
                 tool.call(args, ctx).await
             }
             Tools::Report(form, research) => {
-                if name != "finish_report"
-                    && let Some(research) = research
-                    && offered.iter().any(|spec| spec["name"] == name)
-                {
-                    return research.call(name, args, ctx.stop).await;
+                if name != "finish_report" && offered.iter().any(|spec| spec["name"] == name) {
+                    if let Some(reference) = form.reference()
+                        && reference.spec().name == name
+                    {
+                        return reference.read(args);
+                    }
+                    if let Some(research) = research {
+                        return research.call(name, args, ctx.stop).await;
+                    }
                 }
                 anyhow::ensure!(name == "finish_report", "unknown tool `{name}`");
                 let note = form.accept(args)?;
