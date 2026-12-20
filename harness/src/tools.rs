@@ -68,6 +68,25 @@ pub struct Ctx {
     pub stop: tokio_util::sync::CancellationToken,
 }
 
+impl Ctx {
+    fn remember_edit(&self, text: &str) {
+        // A single file is a complete retry seed only for a single-file lead.
+        if self.role == Role::Lead
+            && self.proof_files.len() == 1
+            && let Err(err) =
+                crate::campaign::attempts::save_progress(&self.artifacts, text.as_bytes())
+        {
+            // The workspace edit already succeeded. Retrying it could apply
+            // the patch twice, so report the checkpoint error separately.
+            self.trace.event(
+                &self.id,
+                "checkpoint_error",
+                json!({"error":err.to_string()}),
+            );
+        }
+    }
+}
+
 pub trait Tool: Send + Sync {
     fn spec(&self) -> ToolSpec;
     fn call<'a>(&'a self, args: Value, ctx: &'a Ctx) -> BoxFuture<'a, Result<String>>;
@@ -416,6 +435,9 @@ impl Tool for ApplyPatch {
                     );
                 }
             }
+            if let Some((_, text)) = edits.get(&ctx.target) {
+                ctx.remember_edit(text);
+            }
             Ok(format!(
                 "Updated {}",
                 edits
@@ -450,6 +472,7 @@ impl Tool for WriteFile {
             ctx.sandbox
                 .write_file(&ctx.root, path, content.as_bytes())
                 .await?;
+            ctx.remember_edit(content);
             Ok(format!("wrote {} bytes to {rel}", content.len()))
         })
     }

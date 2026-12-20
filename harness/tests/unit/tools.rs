@@ -344,6 +344,27 @@ async fn patches_match_all_sections_before_writing_and_apply_repeated_sections_i
 }
 
 #[tokio::test]
+async fn only_committed_single_file_lead_edits_leave_a_retry_draft() -> Result<()> {
+    let mut a = Attempt::new().await;
+    original_sources(&a.ctx.root);
+    let saved = a.ctx.artifacts.join("progress.lean");
+    let write = |text: &str| json!({"path":"Main.lean","content":text});
+    a.call(&WriteFile, write("multiple")).await?;
+    a.ctx.proof_files.truncate(1);
+    a.ctx.role = Role::Subagent;
+    a.call(&WriteFile, write("child")).await?;
+    assert!(!saved.exists());
+    a.ctx.role = Role::Lead;
+    a.call(&WriteFile, write("first\n")).await?;
+    assert_eq!(fs::read_to_string(&saved)?, "first\n");
+    let next = patch(&[update("Main.lean", "first", "second")]);
+    a.call(&ApplyPatch, next.clone()).await?;
+    assert!(a.call(&ApplyPatch, next).await.is_err());
+    assert_eq!(fs::read_to_string(&saved)?, "second\n");
+    Ok(())
+}
+
+#[tokio::test]
 async fn a_patch_restores_every_reachable_file_after_a_lost_write_acknowledgement() {
     for restore_fails in [false, true] {
         let a = Attempt::new().await;

@@ -116,8 +116,17 @@ pub fn unchanged_at_limit(run: &Path, task: &Task, record: &Record) -> Result<bo
     }
 }
 
-// Swarm workers have exactly one pool and one lead. A hard interruption may
-// precede pool allocation or candidate capture; fall back to the prior seed.
+const PROGRESS: &str = "progress.lean";
+
+/// The controller keeps one editable snapshot outside the sandbox. This
+/// survives process termination before the worker can freeze its candidate.
+pub(crate) fn save_progress(artifacts: &Path, bytes: &[u8]) -> Result<()> {
+    worktrees::replace_beneath(artifacts, &worktrees::RelPath::new(PROGRESS)?, bytes)?;
+    Ok(())
+}
+
+// Swarm workers have exactly one pool and one lead. Never read live scratch
+// directories on restart. An orphaned container might still be writing there.
 pub fn retry_candidate(root: &Path, record: &Record) -> Result<Option<PathBuf>> {
     if let Some(draft) = record.handoff() {
         draft.read(root)?;
@@ -132,6 +141,10 @@ pub fn retry_candidate(root: &Path, record: &Record) -> Result<Option<PathBuf>> 
         let file = lead.join("candidate.lean");
         if file.try_exists()? {
             return Ok(Some(file.strip_prefix(root)?.to_owned()));
+        }
+        let progress = lead.join(PROGRESS);
+        if !lead.join("result.json").try_exists()? && progress.try_exists()? {
+            return Ok(Some(progress.strip_prefix(root)?.to_owned()));
         }
     }
     Ok(record.seed.clone())
@@ -168,6 +181,32 @@ mod tests {
         assert!(check("failed", "turn_limit")?.is_none());
         assert!(check("not_submitted", "cancelled")?.is_none());
         assert!(check("failed", "error")?.is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn an_interrupted_lead_edit_is_a_retry_seed_only() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let root = dir.path();
+        let lead = Path::new("run/store/pool/attempts/attempt-000001");
+        fs::create_dir_all(root.join(lead))?;
+        let mut record = Record {
+            attempt: Some("run".into()),
+            seed: Some("previous.lean".into()),
+            ..Default::default()
+        };
+        let progress = lead.join("progress.lean");
+        fs::write(root.join(&progress), "draft")?;
+        assert_eq!(retry_candidate(root, &record)?, Some(progress));
+        assert!(last_edit(&root.join("run"))?.is_none());
+        record.refuting = true;
+        assert_eq!(retry_candidate(root, &record)?, record.seed);
+        record.refuting = false;
+        fs::write(root.join(lead).join("result.json"), "{}")?;
+        assert_eq!(retry_candidate(root, &record)?, record.seed);
+        let frozen = lead.join("candidate.lean");
+        fs::write(root.join(&frozen), "frozen")?;
+        assert_eq!(retry_candidate(root, &record)?, Some(frozen));
         Ok(())
     }
 
