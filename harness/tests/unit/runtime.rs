@@ -79,6 +79,28 @@ fn prepared_git_and_local_packages_match_the_manifest() {
 }
 
 #[test]
+fn lake_requires_the_exact_origin_even_when_the_revision_matches() {
+    let root = tempdir().unwrap();
+    let package = root.path().join("Mathlib");
+    let head = checkout(&package);
+    let url = "https://example.invalid/mathlib";
+    manifest(
+        root.path(),
+        json!([{"name":"Mathlib","type":"git","rev":head,"url":url}]),
+    );
+    let check = || validate_packages(root.path(), root.path());
+    assert!(check().is_err());
+    let other = format!("{url}.git");
+    git(&package, &["remote", "add", "origin", &other]);
+    let error = check().unwrap_err().to_string();
+    assert!(error.contains("Mathlib") && error.contains("origin"));
+    assert!(!error.contains(url));
+    assert_eq!(git(&package, &["remote", "get-url", "origin"]), other);
+    git(&package, &["remote", "set-url", "origin", url]);
+    check().unwrap();
+}
+
+#[test]
 fn a_prepared_package_must_have_its_own_checkout() {
     let tmp = tempdir().unwrap();
     let head = checkout(tmp.path());

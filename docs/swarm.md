@@ -122,6 +122,8 @@ scripts/setup-tauceti.sh "$snapshot"
 
 Use `--library tauceti --packages "$snapshot/packages"` for a new LaTeX batch. In the [strategist settings](#choose-a-mathematical-strategist) set `library_index` to the path of `$snapshot/library.db`. Use the expanded absolute path or a path relative to the settings file. The index covers both libraries. Workers can import individual modules such as `TauCeti.Algebra.AddCircle`. The upstream root module exports nothing. Keep the original snapshot and binaries for existing runs.
 
+Use the original Mathlib package directory when resuming a Mathlib plan. The two manifests pin the same Mathlib commit but spell its Git URL differently. Lake tries to update the remote on a mismatch, which fails on a read-only mount. The controller checks both the revision and the remote before launching workers.
+
 ### Choose a mathematical strategist
 
 To have a separate session work out the argument, add `--math-planner FILE` to the proof command. The [First Proof comparison](../examples/firstproof/strategy.md) includes a tested Flash configuration and two questions. Without this option the workers can still plan in Lean with `--decompose`.

@@ -166,6 +166,14 @@ enum Outcome {
 }
 
 impl Batch {
+    fn check_packages(&self, profile: &Profile) -> Result<()> {
+        harness::runtime::validate_package_manifest(
+            profile.manifest().as_bytes(),
+            &self.workers.runtime.packages,
+        )
+        .with_context(|| format!("prepare packages for {:?}", profile.library))
+    }
+
     fn slots(&self, questions: usize) -> (usize, Semaphore) {
         let jobs = self.workers.jobs;
         let active = questions
@@ -232,13 +240,10 @@ impl Batch {
             include_str!("../../../../examples/core/lean-toolchain"),
         )?;
         if self.plan.is_none() {
-            let profile = Profile {
+            self.check_packages(&Profile {
                 library: self.library,
                 ..Profile::default()
-            };
-            fs::write(sdk.path().join("lake-manifest.json"), profile.manifest())?;
-            harness::runtime::validate_packages(sdk.path(), &self.workers.runtime.packages)
-                .with_context(|| format!("prepare packages for {:?}", self.library))?;
+            })?;
         }
         // All workers and the strategist share one read-only index.
         self.workers.runtime.library = self
@@ -304,6 +309,7 @@ impl Batch {
         if let Some(file) = &self.plan {
             let id = self.task.clone().context("missing task")?;
             let (plan, _) = Plan::load(file, repo)?;
+            self.check_packages(&plan.profile)?;
             ensure!(
                 inputs
                     .as_ref()
