@@ -121,6 +121,20 @@ pub struct Claim {
     pub assumptions: Vec<String>,
 }
 
+// Lean.Elab.Import rejects these module components on every OS. The
+// general task ID check already excludes non-ASCII names.
+fn reserved_module_name(id: &str) -> bool {
+    matches!(
+        id.to_ascii_uppercase().as_bytes(),
+        b"CON"
+            | b"PRN"
+            | b"AUX"
+            | b"NUL"
+            | [b'C', b'O', b'M', b'1'..=b'9']
+            | [b'L', b'P', b'T', b'1'..=b'9']
+    )
+}
+
 impl Task {
     pub fn draft(id: String, path: String, goal: String) -> Self {
         Self {
@@ -263,6 +277,11 @@ impl Plan {
                         .bytes()
                         .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_'),
                 "invalid task id {:?}",
+                t.id
+            );
+            ensure!(
+                t.contract.is_none() || !reserved_module_name(&t.id),
+                "Lean reserves the module name {:?}. Rename the task and its imports.",
                 t.id
             );
             ensure!(
@@ -489,6 +508,16 @@ mod tests {
         assert!(validate(json!([second, first])).is_ok());
         assert!(validate(json!([first, first])).is_err());
         assert!(validate(json!([second])).is_err());
+        let mut module = first.clone();
+        module["contract"] = json!({"file":"A.lean","theorems":["aux"]});
+        for id in ["aux", "Con", "NUL", "prn", "com1", "LpT9"] {
+            module["id"] = id.into();
+            assert!(validate(json!([module])).is_err(), "{id}");
+        }
+        for id in ["aux_defs", "com0", "lpt10"] {
+            module["id"] = id.into();
+            assert!(validate(json!([module])).is_ok(), "{id}");
+        }
         for (field, value) in [
             ("id", json!("../x")),
             ("depends_on", json!(["second"])),

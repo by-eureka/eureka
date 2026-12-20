@@ -794,6 +794,7 @@ mod tests {
             root: "root",
             limit: 1,
             lean: Default::default(),
+            rejected: Default::default(),
             prior: Some(Replan {
                 latest: &prior,
                 sketch: None,

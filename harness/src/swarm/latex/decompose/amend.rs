@@ -351,12 +351,13 @@ mod tests {
         let dir = tempfile::tempdir()?;
         let path = dir.path();
         let original = question();
-        let planner = Planner {
+        let mut planner = Planner {
             original: &original,
             root: "goal",
             limit: 2,
             prior: None,
             lean: Default::default(),
+            rejected: Default::default(),
         };
         let context = Feedback::context(&planner, "question")?;
         let first: Sketch = serde_json::from_value(json!({
@@ -375,6 +376,9 @@ mod tests {
             panic!("the original proposal should only be checked once")
         };
         let mut packet = json!({"previous_split":{"unverified_handoffs":{"goal":"new"}}});
+        planner
+            .rejected
+            .insert(first.lean_digest()?, "unknown bsae".into());
         let form = last.attach(&planner, path, &mut packet)?;
         assert_eq!(packet["repair"]["previous"], json!(second));
         assert_eq!(packet["repair"]["diagnostics"], "type mismatch");
@@ -382,6 +386,22 @@ mod tests {
             packet["previous_split"]["unverified_handoffs"]["goal"],
             "new"
         );
+        // Neither a full proposal nor a local edit should silently undo the
+        // previous correction. Changing a prompt doesn't fix a type error.
+        for repeated in [
+            json!(first),
+            json!({"amend":[
+                {"id":"goal","edits":[{"old":"base 2","new":"bsae 2"}]},
+                {"id":"zero","hint":"Use induction."}
+            ]}),
+        ] {
+            assert!(
+                form.accept(repeated)
+                    .unwrap_err()
+                    .to_string()
+                    .contains("unknown bsae")
+            );
+        }
         let fixed: Sketch = serde_json::from_str(&form.accept(json!({
             "amend":[{"id":"goal","edits":[{"old":"base 2","new":"base 1"}]}]
         }))?)?;
@@ -412,6 +432,7 @@ mod tests {
             limit: 2,
             prior: None,
             lean: Default::default(),
+            rejected: Default::default(),
         };
         let previous: Sketch = serde_json::from_value(json!({
             "lemmas":[{"id":"step","theorem":"addOne",
@@ -450,6 +471,7 @@ mod tests {
             limit: 2,
             prior: None,
             lean: Default::default(),
+            rejected: Default::default(),
         };
         let sketch = json!({
             "lemmas":[

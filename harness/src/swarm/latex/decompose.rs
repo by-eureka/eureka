@@ -6,7 +6,7 @@ use harness::{
     agent::{Report, ReportKind, research::LeanTools},
     campaign::{
         import_header,
-        plan::{Ready, Task},
+        plan::{Ready, Task, digest},
     },
     storage::StagedDir,
 };
@@ -65,12 +65,27 @@ pub(super) struct Sketch {
     solution: String,
 }
 
+impl Sketch {
+    /// Changing the worker's hint cannot change Lean's answer.
+    fn lean_digest(&self) -> Result<String> {
+        let files: Vec<_> = self
+            .lemmas
+            .iter()
+            .map(|l| (&l.id, &l.theorem, &l.imports, &l.lean))
+            .collect();
+        Ok(digest(&serde_json::to_vec(&(files, &self.solution))?))
+    }
+}
+
 struct Planner<'a> {
     original: &'a Plan,
     root: &'a str,
     limit: u8,
     prior: Option<Replan<'a>>,
     lean: LeanTools,
+    // Only for this round. A new plan, changed prerequisites or a restart
+    // must be able to try the same Lean text again.
+    rejected: BTreeMap<String, String>,
 }
 
 /// For each immediately workable lemma, list the other open lemmas waiting
@@ -197,6 +212,14 @@ impl Planner<'_> {
         }
         if !sketch.lemmas.is_empty() {
             self.expand(sketch)?;
+            if let Some(log) = self.rejected.get(&sketch.lean_digest()?) {
+                anyhow::bail!(
+                    "Lean already rejected this split in this round. Try a different repair. \
+                     Check the signature locally or leave a proposed lemma's named proof to \
+                     its worker with 'by sorry'. Its statement, helpers and the root proof \
+                     must still check. Earlier diagnostics (untrusted):\n{log}"
+                );
+            }
         }
         Ok(())
     }
@@ -406,6 +429,7 @@ impl Batch {
             root: &target.id,
             limit: self.decompose,
             prior,
+            rejected: BTreeMap::new(),
             lean: LeanTools {
                 library: claim.runtime.library.clone(),
                 experiments: None,
@@ -518,6 +542,12 @@ impl Batch {
                     .check(&mut sketch, &solution, &mut remaining, stop)
                     .await?
                 {
+                    Some(error) => {
+                        planner
+                            .rejected
+                            .insert(sketch.lean_digest()?, error.clone());
+                        Some(error)
+                    }
                     None if first_plan
                         && remaining > 0
                         && planner.limit > 1
@@ -525,7 +555,7 @@ impl Batch {
                     {
                         reduction.review_split(&sketch)?
                     }
-                    result => result,
+                    None => None,
                 };
                 if let Some(diagnostics) = feedback {
                     next = amend::Next::revise(dir, &context, sketch, diagnostics)?;
@@ -590,6 +620,7 @@ mod tests {
             limit: 2,
             prior: None,
             lean: LeanTools::default(),
+            rejected: Default::default(),
         };
         let lemma = json!({"id":"base","theorem":"aux","lean":"theorem aux : True := by sorry"});
         let dependent = json!({"id":"step","theorem":"nextStep","lean":"theorem nextStep : True := by sorry", "imports":["base"]});

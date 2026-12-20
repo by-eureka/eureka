@@ -96,6 +96,7 @@ fn a_strategy_proposal_must_pass_the_same_checks_as_a_workers_plan() -> Result<(
         limit: 1,
         prior: None,
         lean: Default::default(),
+        rejected: Default::default(),
     };
     assert_eq!(planner.question()?, "q.tex");
     let question = "Show that adding zero changes every natural number.";
