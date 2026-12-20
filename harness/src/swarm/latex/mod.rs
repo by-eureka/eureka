@@ -29,7 +29,7 @@ use std::{
     time::Duration,
 };
 use target::{Feedback, Objection, Problem, Refutation, Target};
-use tokio::sync::Semaphore;
+use tokio::sync::{Mutex, MutexGuard, Semaphore};
 use tokio_util::sync::CancellationToken;
 use writeup::{Edition, Writeup};
 
@@ -153,6 +153,30 @@ enum Outcome {
     },
 }
 
+struct Slots {
+    active: usize,
+    spare: Semaphore,
+    recheck: Mutex<()>,
+}
+
+impl Slots {
+    // At restart every saved question can reach the kernel at once, each
+    // loading its own Mathlib environment. Stagger these rechecks only.
+    async fn statement_check(
+        &self,
+        resuming: bool,
+        stop: &CancellationToken,
+    ) -> Result<Option<MutexGuard<'_, ()>>> {
+        if !resuming {
+            return Ok(None);
+        }
+        stop.run_until_cancelled(self.recheck.lock())
+            .await
+            .map(Some)
+            .context("statement recheck cancelled")
+    }
+}
+
 impl Batch {
     fn check_packages(&self, profile: &Profile) -> Result<()> {
         harness::runtime::validate_package_manifest(
@@ -162,12 +186,16 @@ impl Batch {
         .with_context(|| format!("prepare packages for {:?}", profile.library))
     }
 
-    fn slots(&self, questions: usize) -> (usize, Semaphore) {
+    fn slots(&self, questions: usize) -> Slots {
         let jobs = self.workers.jobs;
         let active = questions
             .min(jobs)
             .min(self.active_questions.map_or(jobs, NonZeroUsize::get));
-        (active, Semaphore::new(jobs - active))
+        Slots {
+            active,
+            spare: Semaphore::new(jobs - active),
+            recheck: Mutex::new(()),
+        }
     }
 
     fn lemma_policy(&self) -> Challenge {
@@ -293,7 +321,7 @@ impl Batch {
             (None, Some(inputs)) => inputs.questions.len(),
             _ => 1,
         };
-        let (active, spare) = self.slots(questions);
+        let slots = self.slots(questions);
         if let Some(file) = &self.plan {
             let id = self.task.clone().context("missing task")?;
             let (plan, _) = Plan::load(file, repo)?;
@@ -311,7 +339,7 @@ impl Batch {
                     &self.run,
                     &target,
                     &ReviewHistory::default(),
-                    &spare,
+                    &slots,
                     stop.child_token(),
                 )
                 .await
@@ -333,13 +361,13 @@ impl Batch {
                     name,
                     id: format!("p{:03}", i + 1),
                 });
-            let spare = &spare;
+            let slots = &slots;
             let mut running = stream::iter(cases)
                 .take_while(|_| std::future::ready(!stop.is_cancelled()))
                 .map(|p| {
                     let stop = stop.child_token();
                     async move {
-                        let result = self.solve(repo, &p, spare, stop).await;
+                        let result = self.solve(repo, &p, slots, stop).await;
                         (
                             p.name,
                             result.unwrap_or_else(|e| Outcome::Error {
@@ -348,12 +376,12 @@ impl Batch {
                         )
                     }
                 })
-                .buffer_unordered(active);
+                .buffer_unordered(slots.active);
             let mut remaining = questions;
             while let Some((name, outcome)) = running.next().await {
                 remaining -= 1;
-                if remaining < active {
-                    spare.add_permits(1);
+                if remaining < slots.active {
+                    slots.spare.add_permits(1);
                 }
                 results.insert(name, outcome);
                 if let Err(error) = checkpoint(&report, &results) {
@@ -387,7 +415,7 @@ impl Batch {
         &self,
         repo: &Path,
         problem: &Problem,
-        spare: &Semaphore,
+        slots: &Slots,
         stop: CancellationToken,
     ) -> Result<Outcome> {
         let mut feedback = None;
@@ -409,7 +437,7 @@ impl Batch {
                     &dir,
                     &self.workers,
                     feedback.as_ref(),
-                    spare,
+                    &slots.spare,
                     stop.child_token(),
                 )
                 .await?;
@@ -425,7 +453,7 @@ impl Batch {
                 continue;
             };
             let outcome = self
-                .solve_locked(repo, &dir, &target, &history, spare, stop.child_token())
+                .solve_locked(repo, &dir, &target, &history, slots, stop.child_token())
                 .await?;
             if remaining == 0 {
                 return Ok(outcome);
@@ -452,7 +480,7 @@ impl Batch {
         dir: &Path,
         target: &Target,
         history: &ReviewHistory,
-        spare: &Semaphore,
+        slots: &Slots,
         stop: CancellationToken,
     ) -> Result<Outcome> {
         let claim = Claim {
@@ -467,7 +495,7 @@ impl Batch {
                 &review_dir,
                 self.decision.as_deref(),
                 history,
-                spare,
+                slots,
                 stop.child_token(),
             )
             .await?;
@@ -502,7 +530,7 @@ impl Batch {
             harness::budget::OutputBudget::open(ledger.clone(), self.proof_tokens)?;
         let mut reviewed = Reviewed::new(dir, target, files, self.review_proof.then_some(&claim));
         let result = self
-            .prove(&claim, &mut reviewed, &workers, spare, stop)
+            .prove(&claim, &mut reviewed, &workers, &slots.spare, stop)
             .await;
         match result {
             Err(e) if e.is::<harness::budget::Exhausted>() => Ok(Outcome::ProofLimit {
@@ -687,14 +715,39 @@ mod tests {
             "--jobs",
             "6",
         ])?;
-        let (active, spare) = batch.slots(30);
-        assert_eq!((active, spare.available_permits()), (6, 0));
+        let slots = batch.slots(30);
+        assert_eq!((slots.active, slots.spare.available_permits()), (6, 0));
         batch.active_questions = NonZeroUsize::new(4);
         for (questions, expected) in [(30, 4), (4, 4), (3, 3), (1, 1)] {
-            let (active, spare) = batch.slots(questions);
-            assert_eq!(active, expected);
-            assert_eq!(active + spare.available_permits(), 6);
+            let slots = batch.slots(questions);
+            assert_eq!(slots.active, expected);
+            assert_eq!(slots.active + slots.spare.available_permits(), 6);
         }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn only_saved_statements_queue_and_a_cancelled_recheck_yields_its_place() -> Result<()> {
+        use futures::FutureExt;
+
+        let slots = Slots {
+            active: 3,
+            spare: Semaphore::new(0),
+            recheck: Mutex::new(()),
+        };
+        let stop = CancellationToken::new();
+        let first = slots.statement_check(true, &stop).await?;
+        let cancel = stop.child_token();
+        let second = slots.statement_check(true, &cancel);
+        tokio::pin!(second);
+        assert!(futures::poll!(&mut second).is_pending());
+        let fresh = slots.statement_check(false, &stop);
+        assert!(fresh.now_or_never().unwrap()?.is_none());
+        cancel.cancel();
+        assert!(second.now_or_never().unwrap().is_err());
+        drop(first);
+        let third = slots.statement_check(true, &stop);
+        assert!(third.now_or_never().unwrap()?.is_some());
         Ok(())
     }
 

@@ -2,6 +2,7 @@
 //! Read the two sides independently. A reviewer can then check both readings
 //! against the original passage and the extracted declaration closure.
 use super::super::{WorkerOptions, detector};
+use super::Slots;
 use super::alignment::{Alignment, RecordAlignment};
 use super::target::Objection;
 use anyhow::{Context, Result, bail, ensure};
@@ -387,7 +388,14 @@ impl Claim<'_> {
 
     /// Extract once per invocation. A restart must agree with the original
     /// packets before a single reader or prover can reuse their evidence.
-    async fn prepare(&self, root: &Path) -> Result<Question> {
+    async fn prepare(
+        &self,
+        root: &Path,
+        slots: &Slots,
+        stop: &CancellationToken,
+    ) -> Result<Question> {
+        let packet = root.join("packet");
+        let _turn = slots.statement_check(packet.try_exists()?, stop).await?;
         let fresh = tempfile::tempdir_in(root)?;
         let output = fresh.path().join("packet");
         checked(
@@ -398,7 +406,6 @@ impl Claim<'_> {
                 .arg(&output),
         )
         .await?;
-        let packet = root.join("packet");
         for name in [
             "blind.json",
             "compact.json",
@@ -415,11 +422,11 @@ impl Claim<'_> {
         root: &Path,
         supplied: Option<&Path>,
         history: &ReviewHistory,
-        spare: &Semaphore,
+        slots: &Slots,
         stop: CancellationToken,
     ) -> Result<(PathBuf, Verdict)> {
         fs::create_dir_all(root)?;
-        let question = self.prepare(root).await?;
+        let question = self.prepare(root, slots, &stop).await?;
         // The proof or a later observation can expose an earlier misreading.
         // A restart must not silently fall back to the original approval.
         if let Some(rejection) = question.rejection(root, self.id)? {
@@ -440,8 +447,14 @@ impl Claim<'_> {
         } else {
             // Older runs may already have a separate comparison for this draft.
             // Preserve its rationale so the next translator sees the same feedback.
-            self.compare(root, &question, history.ambiguity.as_deref(), spare, stop)
-                .await?
+            self.compare(
+                root,
+                &question,
+                history.ambiguity.as_deref(),
+                &slots.spare,
+                stop,
+            )
+            .await?
         };
         ensure!(
             prior.is_none_or(|(verdict, _)| decision.verdict == verdict),
