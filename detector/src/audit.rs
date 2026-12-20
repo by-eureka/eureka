@@ -83,9 +83,26 @@ pub(super) struct Declaration {
     /// Planning observation only. The body digest already covers this expression.
     #[serde(default, skip_serializing)]
     alias: Option<String>,
+    /// The probe matched this entire proof to the copy in this module,
+    /// up to references to structurally identical private definitions.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    shared_proof: Option<String>,
     pub(super) type_uses: Vec<String>,
     pub(super) body_uses: Vec<String>,
 }
+
+impl Declaration {
+    fn same_proof(&self, other: &Self) -> bool {
+        if self.body.is_none() || other.body.is_none() {
+            return false;
+        }
+        if self.body == other.body {
+            return self.body_uses == other.body_uses;
+        }
+        self.shared_proof.is_some() && self.shared_proof == other.shared_proof
+    }
+}
+
 fn publish(path: &Path, bytes: &[u8]) -> Result<()> {
     fs::create_dir_all(path.parent().unwrap())?;
     fs::write(path, bytes)?;
@@ -568,19 +585,17 @@ impl Observed {
             if let Some(previous) = index.insert(d.name.as_str(), d) {
                 // Lean generates the same equation theorem in independent
                 // importers. Keep every observation and all its axiom edges.
-                // Only an identical theorem can share a lookup entry.
+                // Private names may differ only with a common proof witness.
                 ensure!(
                     previous.module != d.module
                         && previous.kind == "theorem"
                         && d.kind == "theorem"
                         && previous.universes == d.universes
                         && previous.signature == d.signature
-                        && previous.body.is_some()
-                        && previous.body == d.body
+                        && previous.same_proof(d)
                         && previous.public == d.public
                         && previous.axioms == d.axioms
-                        && previous.type_uses == d.type_uses
-                        && previous.body_uses == d.body_uses,
+                        && previous.type_uses == d.type_uses,
                     "ambiguous declaration {} in release ({} and {})",
                     d.name,
                     previous.module,
@@ -836,6 +851,29 @@ mod tests {
     }
 
     #[test]
+    fn an_import_change_on_either_copy_affects_a_shared_theorem() -> Result<()> {
+        let mut inventory = observe(&[
+            declaration("left", "helper.eq_1"),
+            declaration("right", "helper.eq_1"),
+        ])?;
+        let dir = private_tempdir()?;
+        let data = serde_json::to_vec(&inventory)?;
+        let receipt = json!({
+            "kernel":"kernel trust clean (2 declarations)",
+            "observed_sha256":digest(&data),
+            "claim_source_sha256":{}
+        });
+        fs::write(dir.path().join("observed.json"), data)?;
+        checkpoint(&dir.path().join("audit.json"), &receipt)?;
+        for id in ["left", "right"] {
+            inventory.imports = BTreeMap::from([(module(id), vec!["Extra".into()])]);
+            let impact = impact::compare(dir.path(), &inventory, &receipt)?;
+            assert_eq!(impact["reread_statement"], json!(["helper.eq_1"]));
+        }
+        Ok(())
+    }
+
+    #[test]
     fn changing_a_transitive_definition_invalidates_an_unchanged_theorem() -> Result<()> {
         let mut theorem = declaration("root", "claim");
         theorem["type_uses"] = json!(["wrapper"]);
@@ -852,6 +890,71 @@ mod tests {
         predicate["body"] = json!("a different predicate");
         let candidate = observe(&[theorem, wrapper, predicate])?;
         assert!(candidate.assert_statements(&reference, &names).is_err());
+        Ok(())
+    }
+
+    #[tokio::test]
+    #[ignore = "requires a Docker dev image in HARNESS_IMAGE"]
+    async fn duplicate_proofs_may_use_matching_private_definitions_only() -> Result<()> {
+        let plan = Plan {
+            revision: "a".repeat(40),
+            profile: Default::default(),
+            tasks: vec![],
+            coverage: vec![],
+        };
+        let packages = private_tempdir()?;
+        let image = std::env::var("HARNESS_IMAGE")?;
+        let source = |id: &str, n: &str, proof: &str| {
+            format!(
+                "private def splitArg : Nat := {n}\n\
+                 theorem shared.eq_def : ∃ x : Nat, x = x := ⟨{proof}, rfl⟩\n\
+                 theorem {id} : ∃ x : Nat, x = x := shared.eq_def\n"
+            )
+            .into_bytes()
+        };
+        for (n, proof, ok) in [
+            ("0", "splitArg", true),
+            ("1", "splitArg", false),
+            ("0", "splitArg + 0", false),
+        ] {
+            let package = Package {
+                sources: BTreeMap::from([
+                    ("left".into(), source("left", "0", "splitArg")),
+                    ("right".into(), source("right", n, proof)),
+                ]),
+                targets: ["left", "right"].map(|s| (s.into(), vec![s.into()])).into(),
+            };
+            let dir = private_tempdir()?;
+            let spec = spec(
+                packages.path().to_owned(),
+                &image,
+                dir.path(),
+                Library::Core,
+            );
+            let result = package
+                .check(&plan, &spec, dir.path(), Policy::Strict, &[])
+                .await;
+            if ok {
+                let (observed, _) = result?;
+                let copies: Vec<_> = observed
+                    .declarations
+                    .iter()
+                    .filter(|d| d.name == "shared.eq_def")
+                    .collect();
+                assert_eq!(copies.len(), 2);
+                assert_ne!(copies[0].body, copies[1].body);
+                assert_ne!(copies[0].body_uses, copies[1].body_uses);
+                assert!(copies[0].shared_proof.is_some());
+                assert_eq!(copies[0].shared_proof, copies[1].shared_proof);
+            } else {
+                let err = result.err().context("accepted different proof terms")?;
+                assert!(
+                    err.to_string()
+                        .contains("ambiguous declaration shared.eq_def"),
+                    "{err:#}"
+                );
+            }
+        }
         Ok(())
     }
 }

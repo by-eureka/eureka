@@ -18,6 +18,39 @@ private def observedBody (info : ConstantInfo) (e : Expr) : String :=
   else
     kernelText e
 
+-- Equation proofs can mention a private match splitter generated in each
+-- importer. Rename a reference only after comparing both definitions.
+private def matchPrivateDef (env : Environment) (src dst : ModuleIdx) (e : Expr) : Option Expr := do
+  let .const n us := e | failure
+  let localName ← privateToUserName? n
+  guard (mkPrivateNameCore env.header.moduleNames[src.toNat]! localName == n)
+  let m := mkPrivateNameCore env.header.moduleNames[dst.toNat]! localName
+  guard (env.getModuleIdxFor? n == some src && env.getModuleIdxFor? m == some dst)
+  let some (.defnInfo a) := env.find? n | failure
+  let some (.defnInfo b) := env.find? m | failure
+  guard (a.safety == .safe && b.safety == .safe && a.hints == b.hints)
+  guard (a.levelParams == b.levelParams && a.type.equal b.type && a.value.equal b.value)
+  return .const m us
+
+-- Keep raw proof hashes and dependency edges for every copy. A shared
+-- owner certifies structural equality to one actual proof in the release.
+private def sharedProof? (env : Environment) (copies : Std.HashMap Name (Array ConstantInfo))
+    (modules : List Name) (owner : ModuleIdx) (info : ConstantInfo) : Option String := do
+  let .thmInfo t := info | failure
+  let group ← copies[t.name]?
+  guard (group.any fun other => match other with
+    | .thmInfo u => !t.value.equal u.value
+    | _ => false)
+  let first ← env.getModuleIdxFor? t.name
+  let name := env.header.moduleNames[first.toNat]!
+  guard (modules.contains name)
+  let data := env.header.moduleData[first.toNat]!
+  let .thmInfo ref ← data.constants[(← data.constNames.idxOf? t.name)]? | failure
+  guard (t.levelParams == ref.levelParams && t.type.equal ref.type)
+  let body := if owner == first then t.value else t.value.replace (matchPrivateDef env owner first)
+  guard (body.equal ref.value)
+  return name.toString (escape := false)
+
 private def eurekaInventory (env : Environment) (modules : List Name) : CommandElabM Unit := do
   let copies := autoformAuditSharedCopies env
   let cache ← IO.mkRef ({} : Std.HashMap Name (Array Name))
@@ -43,6 +76,7 @@ private def eurekaInventory (env : Environment) (modules : List Name) : CommandE
       let axioms ← autoformAuditAxiomsOf env copies cache name
       let record := Json.mkObj [
         ("alias", toJson (directRef.map (·.toString (escape := false)))),
+        ("shared_proof", toJson (sharedProof? env copies modules idx info)),
         ("axioms", toJson (observedNames axioms)),
         ("module", toJson owner), ("name", toJson (name.toString (escape := false))),
         ("kind", toJson (observedKind info)),

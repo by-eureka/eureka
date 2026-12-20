@@ -1,5 +1,16 @@
 use super::*;
 
+// A generated theorem may have several owners. Each copy can depend
+// on a different private helper and a different set of imports.
+fn by_owner(observed: &Observed) -> Result<BTreeMap<(&str, &str), &Declaration>> {
+    observed.index()?;
+    Ok(observed
+        .declarations
+        .iter()
+        .map(|d| ((d.name.as_str(), d.module.as_str()), d))
+        .collect())
+}
+
 // Compare direct evidence and propagate the change along actual type and proof dependencies.
 // Both old and new graphs matter when an edge or a declaration has disappeared.
 pub(super) fn compare(previous: &Path, current: &Observed, receipt: &Value) -> Result<Value> {
@@ -20,8 +31,8 @@ pub(super) fn compare(previous: &Path, current: &Observed, receipt: &Value) -> R
         "previous observation digest mismatch"
     );
     let before: Observed = serde_json::from_slice(&bytes)?;
-    let old_idx = before.index()?;
-    let new_idx = current.index()?;
+    let old_idx = by_owner(&before)?;
+    let new_idx = by_owner(current)?;
     let mut reread = BTreeSet::new();
     let mut replay = BTreeSet::new();
     let mut todo = Vec::new();
@@ -66,16 +77,14 @@ pub(super) fn compare(previous: &Path, current: &Observed, receipt: &Value) -> R
             scope.extend(users.iter().copied());
         }
     }
-    for &n in old_idx.keys().chain(new_idx.keys()) {
-        let (Some(a), Some(b)) = (old_idx.get(n), new_idx.get(n)) else {
+    for key in old_idx.keys().chain(new_idx.keys()) {
+        let (n, owner) = *key;
+        let (Some(a), Some(b)) = (old_idx.get(key), new_idx.get(key)) else {
             todo.push((n, true));
             continue;
         };
-        let imports_changed = changed_modules.contains(a.module.as_str())
-            || changed_modules.contains(b.module.as_str());
         if context_changed
-            || imports_changed
-            || a.module != b.module
+            || changed_modules.contains(owner)
             || a.kind != b.kind
             || a.signature != b.signature
             || a.type_uses != b.type_uses
