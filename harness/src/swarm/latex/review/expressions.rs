@@ -52,9 +52,11 @@ impl Reference for Reading<'_> {
             .collect();
         ToolSpec {
             name: "read_expression".into(),
-            description: "Inspect an exact Lean kernel expression. Use the declaration name and \
-                a field from compact (type, definition or a constructor name). Optionally find \
-                a literal substring at or after start_byte. Omit find to read consecutive pages."
+            description: "Inspect a local declaration from compact. Use type or definition for \
+                ordinary declarations. For a structure S, use declaration S and field S.mk \
+                to see the constructor arguments. Imported predicate bodies are in \
+                imported_predicates. Optionally find a literal substring at or after start_byte. \
+                Omit find to read consecutive pages."
                 .into(),
             input_schema: json!({
                 "type":"object", "additionalProperties":false,
@@ -77,14 +79,25 @@ impl Reference for Reading<'_> {
             start_byte,
             find,
         } = serde_json::from_value(args)?;
-        let term = self.packet.context("no packet")?["declarations"]
+        let entry = self.packet.context("no packet")?["declarations"]
             .as_array()
             .context("missing declarations")?
             .iter()
             .find(|d| d["name"] == declaration)
-            .context("use a declaration name from compact")?[&field]["kernel"]
-            .as_str()
-            .context("use an expression field from that declaration")?;
+            .context(
+                "choose a local declaration from compact. For a constructor use its parent \
+                 declaration and give the constructor name as the field",
+            )?;
+        let term = entry[&field]["kernel"].as_str().with_context(|| {
+            let fields = entry
+                .as_object()
+                .into_iter()
+                .flatten()
+                .filter(|(_, value)| value["kernel"].is_string())
+                .map(|(key, _)| key.as_str())
+                .collect::<Vec<_>>();
+            format!("choose a field of {declaration} from {}", fields.join(", "))
+        })?;
         let rest = term
             .get(start_byte..)
             .context("invalid UTF-8 byte offset")?;
@@ -115,7 +128,9 @@ mod tests {
     #[test]
     fn exact_pages_are_confined_to_the_blind_declaration() -> Result<()> {
         let term = format!("{}∀ x, x = x", "a".repeat(8191));
-        let packet = json!({"declarations":[{"name":"E","E.mk":{"kernel":term}}]});
+        let packet = json!({"declarations":[{
+            "name":"E", "type":{"kernel":"Type"}, "E.mk":{"kernel":term}, "universes":[]
+        }]});
         let reading = Reading {
             form: &Readback,
             packet: Some(&packet),
@@ -143,6 +158,10 @@ mod tests {
                 .unwrap()
                 .ends_with("∀ x, x = x")
         );
+        args["field"] = "definition".into();
+        let error = page(args.clone()).unwrap_err().to_string();
+        assert!(error.contains("E.mk") && error.contains("type"));
+        assert!(!error.contains("universes") && !error.contains("∀"));
         args["field"] = "source".into();
         assert!(page(args).is_err());
         assert!(Readback.reference().is_none());
