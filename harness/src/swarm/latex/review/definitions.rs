@@ -16,6 +16,10 @@ const CHECK: &str = "Try to exhibit a mismatch between the question and the defi
     into imported relations in binder order. Try to fill the fields of each relevant structure. \
     Can a law or an added condition exclude the example or make the conclusion vacuous? \
     Conversely, can a Lean object violate a required law? Check the remaining hypotheses. \
+    Unfold quantifiers hidden in definitions and identities. Try falsifying one side \
+    of an equivalence. When Q is false, (∀ x, P x) ↔ Q needs just one failure of P, \
+    while ∀ x, (P x ↔ Q) requires failure at every x. Can a later choice select \
+    an exception to a supposedly uniform claim? \
     For an algorithm, trace how the construction uses its inputs and how a claimed cost \
     counts its operations. Could the cost be set to zero without changing any obligation \
     on the computation? For a reference formula, compare its values with the reading on small \
