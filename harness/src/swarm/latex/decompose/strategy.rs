@@ -339,9 +339,9 @@ impl<'a> Reviewed<'a> {
         )
         .await;
         let answer = match answer {
-            Err(e) if e.is::<agent::ReportTurnLimit>() => {
+            Err(e) if e.is::<agent::ReportTurnLimit>() || e.is::<harness::budget::Exhausted>() => {
                 eprintln!(
-                    "{}: mathematical planning ran out of turns. Continuing without new advice.",
+                    "{}: mathematical planning reached its limit. Continuing without new advice.",
                     self.target.id
                 );
                 return Ok(None);

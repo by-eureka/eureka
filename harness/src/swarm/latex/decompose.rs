@@ -368,8 +368,8 @@ impl Strategy {
 }
 
 impl Batch {
-    /// None means that every proposal failed the Lean check. This is
-    /// different from a planner deliberately choosing direct search.
+    /// None keeps an existing viable plan. It also covers an optional
+    /// planning stage that ran out of tokens before producing a reduction.
     async fn strategy(
         &self,
         claim: &Claim<'_>,
@@ -410,9 +410,12 @@ impl Batch {
             return planner.prepare(claim.repo, &dest, sketch).map(Some);
         }
         if claim.runtime.at_limit() {
-            return Err(harness::budget::Exhausted.into());
+            return Ok(None);
         }
         let mut packet = planner.packet(claim.repo)?;
+        if let Some(account) = &claim.runtime.budget {
+            packet["planning_tokens_remaining"] = account.remaining().into();
+        }
         if let Some(notes) = &target.notes {
             packet["unverified_translator_observations"] = json!(notes.flags);
         }
@@ -457,10 +460,7 @@ impl Batch {
         let mut selected = None;
         while remaining > 0 {
             if !matches!(next, amend::Next::Check(_)) && runtime.at_limit() {
-                if selected.is_some() {
-                    break;
-                }
-                return Err(harness::budget::Exhausted.into());
+                break;
             }
             remaining -= 1;
             ensure!(!stop.is_cancelled(), "planning interrupted");
@@ -470,15 +470,27 @@ impl Batch {
                 .keep();
             let first_plan =
                 prior.is_none() && selected.is_none() && !matches!(next, amend::Next::Repair(_));
-            let mut sketch = next
+            if let Some(account) = &runtime.budget {
+                packet["planning_tokens_remaining"] = account.remaining().into();
+            }
+            let mut sketch = match next
                 .propose(&planner, &claim, &mut packet, &attempt, stop)
-                .await?;
+                .await
+            {
+                Err(e)
+                    if e.is::<harness::budget::Exhausted>()
+                        || e.is::<harness::agent::ReportTurnLimit>() =>
+                {
+                    break;
+                }
+                result => result?,
+            };
             // Declining to split after a handoff keeps the editable draft
             // and every proof already checked in the active run.
             if sketch.lemmas.is_empty()
                 && sketch.solution.trim().is_empty()
                 && selected.is_none()
-                && prior.is_some_and(|p| p.latest.viable() && p.latest.has_handoff())
+                && prior.is_some_and(|p| p.latest.viable() && p.latest.has_draft())
             {
                 return Ok(None);
             }

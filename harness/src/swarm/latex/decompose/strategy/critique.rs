@@ -47,7 +47,9 @@ pub(super) async fn examine(
     )
     .await;
     match result {
-        Err(e) if e.is::<agent::ReportTurnLimit>() => Ok(()),
+        Err(e) if e.is::<agent::ReportTurnLimit>() || e.is::<harness::budget::Exhausted>() => {
+            Ok(())
+        }
         other => other.map(|_| ()),
     }
 }

@@ -26,7 +26,12 @@ struct Balance {
 }
 
 #[derive(Clone, Debug)]
-pub struct OutputBudget(Arc<Shared>);
+pub struct OutputBudget {
+    shared: Arc<Shared>,
+    /// A restricted client leaves this many tokens for later work. All
+    /// reservations and settlements still use the same persistent account.
+    keep: u64,
+}
 
 #[derive(Debug)]
 struct Shared {
@@ -61,25 +66,45 @@ impl OutputBudget {
             return Ok(None);
         };
         checkpoint(&path, &balance)?;
-        Ok(Some(Self(Arc::new(Shared {
-            path,
-            balance: Mutex::new(balance),
-            changed: watch::channel(()).0,
-        }))))
+        Ok(Some(Self {
+            shared: Arc::new(Shared {
+                path,
+                balance: Mutex::new(balance),
+                changed: watch::channel(()).0,
+            }),
+            keep: 0,
+        }))
+    }
+
+    /// A view can only narrow its parent's allowance. This does not create
+    /// a reservation or lock out other clients while the view is idle.
+    pub fn preserving(&self, tokens: u64) -> Self {
+        Self {
+            shared: self.shared.clone(),
+            keep: self.keep.saturating_add(tokens),
+        }
+    }
+
+    fn available(&self, state: &Balance) -> u64 {
+        (state.limit - state.charged).saturating_sub(self.keep)
+    }
+
+    pub fn remaining(&self) -> u64 {
+        self.available(&self.shared.balance.lock().unwrap())
     }
 
     pub fn exhausted(&self) -> bool {
-        let state = self.0.balance.lock().unwrap();
-        state.pending == 0 && state.charged == state.limit
+        let state = self.shared.balance.lock().unwrap();
+        state.pending == 0 && self.available(&state) == 0
     }
 
     pub(crate) async fn reserve(&self, maximum: u64) -> Result<Reservation<'_>> {
         ensure!(maximum > 0, "empty request budget");
-        let mut changed = self.0.changed.subscribe();
+        let mut changed = self.shared.changed.subscribe();
         loop {
             {
-                let mut state = self.0.balance.lock().unwrap();
-                let available = state.limit - state.charged;
+                let mut state = self.shared.balance.lock().unwrap();
+                let available = self.available(&state);
                 // Another worker may return most of its reservation. Wait
                 // for it before issuing a needlessly truncated final turn.
                 if available >= maximum || state.pending == 0 {
@@ -90,10 +115,10 @@ impl OutputBudget {
                     let mut next = *state;
                     next.charged += tokens;
                     next.pending += 1;
-                    checkpoint(&self.0.path, &next)?;
+                    checkpoint(&self.shared.path, &next)?;
                     *state = next;
                     return Ok(Reservation {
-                        shared: &self.0,
+                        shared: &self.shared,
                         tokens,
                     });
                 }
@@ -134,6 +159,30 @@ impl Drop for Reservation<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn optional_work_cannot_spend_the_provers_reserve() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let path = root.path().join("proof-budget.json");
+        let account = OutputBudget::open(path.clone(), Some(100))?.unwrap();
+        let planner = account.preserving(40);
+        let peer = planner.preserving(10);
+        let request = peer.reserve(100).await?;
+        assert_eq!(request.tokens, 50);
+        let next = planner.reserve(100);
+        tokio::pin!(next);
+        assert!(futures::poll!(&mut next).is_pending());
+        request.settle(20)?;
+        let final_plan = next.await?;
+        assert_eq!(final_plan.tokens, 40);
+        drop(final_plan);
+        assert!(peer.exhausted() && planner.exhausted());
+        assert!(planner.reserve(1).await.err().unwrap().is::<Exhausted>());
+        assert_eq!(account.remaining(), 40);
+        account.reserve(30).await?.settle(15)?;
+        assert_eq!(OutputBudget::open(path, None)?.unwrap().remaining(), 25);
+        Ok(())
+    }
 
     #[tokio::test]
     async fn parallel_workers_share_unused_output_and_interrupted_reservations_stay_spent()

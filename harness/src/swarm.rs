@@ -21,6 +21,18 @@ use std::{
 };
 use tokio_util::sync::CancellationToken;
 
+impl WorkerOptions {
+    /// Planning and counterexample searches share the question's account.
+    /// Keep a third of what's left for proof work after each exploration.
+    fn for_exploration(&self) -> Self {
+        let mut options = self.clone();
+        if let Some(budget) = &self.budget {
+            options.budget = Some(budget.preserving(budget.remaining().div_ceil(3)));
+        }
+        options
+    }
+}
+
 pub fn command() -> clap::Command {
     let command = Swarm::command()
         .name("swarm")

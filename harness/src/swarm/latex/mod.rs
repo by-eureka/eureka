@@ -722,6 +722,10 @@ mod tests {
         let mut worker = batch.workers.runtime;
         assert!(!worker.at_limit());
         let path = dir.path().join("budget.json");
+        worker.budget = harness::budget::OutputBudget::open(path.clone(), batch.proof_tokens)?;
+        let optional = worker.for_exploration();
+        assert_eq!(optional.model_client()?.budget.unwrap().remaining(), 20);
+        assert_eq!(worker.model_client()?.budget.unwrap().remaining(), 30);
         fs::write(&path, br#"{"limit":30,"charged":30,"reported":15}"#)?;
         worker.budget = harness::budget::OutputBudget::open(path, batch.proof_tokens)?;
         assert!(worker.at_limit());

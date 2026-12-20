@@ -8,8 +8,8 @@ use crate::swarm::{
 use anyhow::{Context, Result, ensure};
 use harness::campaign::{
     Status,
-    attempts::{exhausted_stub, latest},
-    closure,
+    attempts::{latest, unchanged_at_limit},
+    candidate_bytes, closure,
     plan::{Plan, Task},
 };
 use serde::Serialize;
@@ -125,7 +125,9 @@ impl Reason {
                 return Ok(None);
             }
             if record.handoff().is_none()
-                && !(record.status == Status::Failed && exhausted_stub(&source.run, task, record)?)
+                && !(record.status == Status::Failed
+                    && unchanged_at_limit(&source.run, task, record)?)
+                && findings::disputed(&source.run, record)?.is_none()
             {
                 return Ok(None);
             }
@@ -163,12 +165,12 @@ impl Retired {
         })
     }
 
-    pub(super) fn has_handoff(&self) -> bool {
+    pub(super) fn has_draft(&self) -> bool {
         self.source
             .report
             .tasks
             .values()
-            .any(|r| r.handoff().is_some())
+            .any(|r| r.handoff().is_some() || (!r.status.complete() && r.seed.is_some()))
     }
 
     fn open(
@@ -246,6 +248,9 @@ impl Retired {
             if let Some(note) = &record.challenge_note {
                 packet["unverified_challenges"][id] = json!(note);
             }
+            if let Some(flags) = findings::disputed(&self.source.run, record)? {
+                packet["unverified_counterexamples"][id] = json!(flags);
+            }
             if let Some(evidence) = record.handoff() {
                 let draft = String::from_utf8(evidence.read(&self.source.run)?)?;
                 packet["unverified_handoffs"][id] = json!({"note":evidence.note,"draft":draft});
@@ -280,15 +285,27 @@ impl Retired {
                     .proposed
                     .contains(id)
                     && !self.source.report.tasks[id].status.complete()));
-                let exhausted: Vec<_> = ids
-                    .iter()
-                    .filter(|id| self.source.report.tasks[*id].handoff().is_none())
-                    .collect();
+                let mut exhausted = Vec::new();
+                for id in ids {
+                    let record = &self.source.report.tasks[id];
+                    if record.handoff().is_some() {
+                        continue;
+                    }
+                    if record.status == Status::Failed {
+                        exhausted.push(id);
+                    }
+                    // Even after a challenge, seed points to the positive
+                    // proof. The challenger's negative draft stays private.
+                    if let Some(seed) = &record.seed {
+                        let text = String::from_utf8(candidate_bytes(&self.source.run, seed)?)?;
+                        packet["unverified_drafts"][id] = text.into();
+                    }
+                }
                 if !exhausted.is_empty() {
                     packet["exhausted"] = json!(exhausted);
                 }
-                "A worker requested a new plan or exhausted its turns without an edit. \
-                 Check any handoff independently. This gives no counterexample. \
+                "A worker requested a new plan, made no edit, or a proposed counterexample \
+                 remains unsettled. Check the evidence independently. No negation is proved. \
                  Break down the stalled goals or try a different reduction."
             }
         };
@@ -347,6 +364,11 @@ impl Batch {
         reviewed: &mut Reviewed<'_>,
         stop: &CancellationToken,
     ) -> Result<(Strategy, PathBuf)> {
+        let runtime = claim.runtime.for_exploration();
+        let claim = &Claim {
+            runtime: &runtime,
+            ..*claim
+        };
         let original = reviewed.target;
         let mut strategy = self
             .strategy(claim, dir, reviewed, stop, None)
@@ -507,7 +529,7 @@ mod tests {
         assert!(report.tasks["step"].committed_digest().is_none());
         let previous =
             Retired::open(&repo, &target, &run, &BTreeSet::from(["step".to_owned()]))?.unwrap();
-        assert!(previous.has_handoff());
+        assert!(previous.has_draft());
         assert!(previous.available().is_empty());
         assert!(previous.needs_challenge(Challenge::OnFirstStall));
         assert!(!previous.needs_challenge(Challenge::OnFinding));
@@ -532,7 +554,7 @@ mod tests {
         checkpoint(&path, &report)?;
         let after =
             Retired::open(&repo, &target, &run, &BTreeSet::from(["step".to_owned()]))?.unwrap();
-        assert!(after.has_handoff());
+        assert!(after.has_draft());
         assert!(!after.needs_challenge(Challenge::OnFirstStall));
         assert!(after.available().is_empty());
         // A failed challenge has no effect on what the planner can assume.
@@ -645,6 +667,14 @@ mod tests {
         state.tasks.get_mut("step").unwrap().seed = Some("seed.lean".into());
         fs::write(run.join("seed.lean"), "prior edit")?;
         assert!(!stalled(&state)?);
+        fs::write(&candidate, "prior edit")?;
+        assert!(stalled(&state)?);
+        let unchanged = Retired::open(&repo, &target, &run, &proposed)?.unwrap();
+        assert_eq!(
+            unchanged.feedback()?["unverified_drafts"]["step"],
+            "prior edit"
+        );
+        fs::write(&candidate, &original)?;
         fs::write(run.join("seed.lean"), &original)?;
         assert!(stalled(&state)?);
         let retry = Retired::open(&repo, &target, &run, &proposed)?.unwrap();
@@ -663,6 +693,33 @@ mod tests {
         note["findings"][0]["counterexample"] = true.into();
         checkpoint(&file, &note)?;
         assert!(!stalled(&state)?);
+        // A failed witness search can inform the planner on the next round.
+        // Neither the negative draft nor the proposed witness proves anything.
+        fs::remove_file(file)?;
+        let record = state.tasks.get_mut("step").unwrap();
+        record.status = Status::Inconclusive;
+        record.refuting = true;
+        record.challenge_note = Some("No proof of negation.".into());
+        fs::write(&candidate, "negative proof")?;
+        assert!(!stalled(&state)?);
+        fs::create_dir(run.join("worker/template"))?;
+        checkpoint(&run.join("worker/template/concern.json"), &note["findings"])?;
+        assert!(stalled(&state)?);
+        let dispute = Retired::open(&repo, &target, &run, &proposed)?.unwrap();
+        assert!(dispute.viable() && dispute.has_draft());
+        assert!(!dispute.needs_challenge(Challenge::OnFirstStall));
+        let packet = dispute.feedback()?;
+        assert_eq!(
+            packet["unverified_counterexamples"]["step"],
+            note["findings"]
+        );
+        assert_eq!(packet["unverified_drafts"]["step"], original);
+        assert_eq!(
+            packet["unverified_challenges"]["step"],
+            "No proof of negation."
+        );
+        assert!(packet.get("exhausted").is_none());
+        assert!(!packet.to_string().contains("negative proof"));
         Ok(())
     }
 

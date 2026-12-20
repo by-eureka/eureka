@@ -97,12 +97,9 @@ pub fn last_edit(attempt: &Path) -> Result<Option<Vec<u8>>> {
     Ok(None)
 }
 
-/// A rejected, unchanged stub can justify another decomposition. A draft,
-/// a negative attempt or an infrastructure failure still needs a normal retry.
-pub fn exhausted_stub(run: &Path, task: &Task, record: &Record) -> Result<bool> {
-    let Some(original) = task.contract_source() else {
-        return Ok(false);
-    };
+/// An edited proof deserves a retry. When a retry itself ends at a clean
+/// limit, compare against the draft it received, not the first contract.
+pub fn unchanged_at_limit(run: &Path, task: &Task, record: &Record) -> Result<bool> {
     let Some((dir, result)) = lead(run, record)? else {
         return Ok(false);
     };
@@ -110,12 +107,12 @@ pub fn exhausted_stub(run: &Path, task: &Task, record: &Record) -> Result<bool> 
         return Ok(false);
     }
     let candidate = dir.strip_prefix(run)?.join("candidate.lean");
-    if candidate_bytes(run, &candidate)? != original.as_bytes() {
-        return Ok(false);
-    }
+    let bytes = candidate_bytes(run, &candidate)?;
     match &record.seed {
-        Some(seed) => Ok(candidate_bytes(run, seed)? == original.as_bytes()),
-        None => Ok(true),
+        Some(seed) => Ok(candidate_bytes(run, seed)? == bytes),
+        None => Ok(task
+            .contract_source()
+            .is_some_and(|s| s.as_bytes() == bytes)),
     }
 }
 

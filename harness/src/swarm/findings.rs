@@ -3,7 +3,7 @@ use anyhow::{Result, ensure};
 use futures::future::BoxFuture;
 use harness::{
     beam::ToolSpec,
-    campaign::{Record, plan::Task},
+    campaign::{Record, Status, candidate_bytes, plan::Task},
     tools::{Ctx, Ending, Tool},
 };
 use serde::{Deserialize, Serialize};
@@ -32,6 +32,27 @@ pub(super) struct Flag {
 pub(super) struct Notes {
     pub path: PathBuf,
     pub flags: Vec<Flag>,
+}
+
+/// Recover the exact witness a challenger was asked to test. An independent
+/// search on a stalled proof has no such witness and can resume normally.
+pub(super) fn disputed(run: &Path, record: &Record) -> Result<Option<Vec<Flag>>> {
+    if record.status != Status::Inconclusive || !record.refuting {
+        return Ok(None);
+    }
+    let Some(attempt) = &record.attempt else {
+        return Ok(None);
+    };
+    let file = attempt.join("template/concern.json");
+    if !run.join(&file).try_exists()? {
+        return Ok(None);
+    }
+    let flags: Vec<Flag> = serde_json::from_slice(&candidate_bytes(run, &file)?)?;
+    ensure!(
+        !flags.is_empty() && flags.iter().all(|f| f.counterexample),
+        "invalid challenge observations"
+    );
+    Ok(Some(flags))
 }
 
 impl Notes {

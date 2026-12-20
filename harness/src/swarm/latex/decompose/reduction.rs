@@ -175,7 +175,11 @@ impl Reduction<'_> {
         let worker = repair.attempt.clone();
         let candidate = match repair.draft(stop.child_token()).await {
             Ok(evidence) => evidence.read(self.attempt)?,
-            Err(failure) => attempts::last_edit(&worker)?.ok_or(failure)?,
+            Err(failure) => match attempts::last_edit(&worker)? {
+                Some(edit) => edit,
+                None if self.claim.runtime.at_limit() => return Ok(Some(error.rejected)),
+                None => return Err(failure),
+            },
         };
         let text = String::from_utf8(candidate)?;
         if text == solution {

@@ -8,7 +8,7 @@ use anyhow::{Context, Result, ensure};
 use harness::{
     campaign::{
         Record, Report, Status,
-        attempts::{exhausted_stub, failed_to_start, retry_candidate},
+        attempts::{failed_to_start, retry_candidate, unchanged_at_limit},
         checkpoint,
         plan::{Plan, Ready, Task},
         snapshot,
@@ -319,7 +319,10 @@ impl Run<'_> {
         let refuting = matches!(kind, Kind::Disprove(_));
         let seed_as_text = refuting
             || seed.is_some() && !previous.refuting && failed_to_start(&args.run, previous)?;
-        let runtime = args.workers.for_task(task, previous.attempt.is_some());
+        let mut runtime = args.workers.for_task(task, previous.attempt.is_some());
+        if refuting {
+            runtime = runtime.for_exploration();
+        }
         let (relative, agent) = self.activate(task, &attempt)?;
         let id = task.id.clone();
         let record = Record {
@@ -397,7 +400,7 @@ impl Run<'_> {
                 return Ok(Kind::Disprove(Some(flags)));
             }
             if policy.on_stall(previous)
-                && (previous.handoff().is_some() || exhausted_stub(run, task, previous)?)
+                && (previous.handoff().is_some() || unchanged_at_limit(run, task, previous)?)
             {
                 return Ok(Kind::Disprove(None));
             }

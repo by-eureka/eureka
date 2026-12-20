@@ -205,7 +205,7 @@ pub async fn report(
     trace.check()?;
     match outcome.termination {
         Termination::OutputLimit => Err(crate::budget::Exhausted.into()),
-        Termination::TurnLimit => Err(ReportTurnLimit.into()),
+        Termination::TurnLimit | Termination::EmptyTurnLimit => Err(ReportTurnLimit.into()),
         _ => result,
     }
 }
