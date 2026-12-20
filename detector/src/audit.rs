@@ -27,6 +27,8 @@ mod impact;
 const CHECKER: &str = concat!(
     include_str!("../probes/vendor/Audit.lean"),
     "\n",
+    include_str!("../probes/Expression.lean"),
+    "\n",
     include_str!("../probes/Statement.lean"),
     "\n",
     include_str!("../probes/Observe.lean")

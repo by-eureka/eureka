@@ -56,6 +56,7 @@ impl Reference for Reading<'_> {
                 ordinary declarations. For a structure S, use declaration S and field S.mk \
                 to see the constructor arguments. Imported predicate bodies are in \
                 imported_predicates. Optionally find a literal substring at or after start_byte. \
+                In a numbered expression DAG, find '#42 ' to inspect node 42. \
                 Omit find to read consecutive pages."
                 .into(),
             input_schema: json!({

@@ -12,32 +12,11 @@ private def observedKind : ConstantInfo → String
   | .recInfo _ => "recursor"
   | .quotInfo _ => "quotient"
 
--- The kernel checks the actual proof. For change tracking, serialize its
--- expression DAG once per theorem. Printing a tree expands every shared
--- subterm at every occurrence and can exhaust the observation limit.
-private structure ProofTable where
-  ids : ExprStructMap Nat := {}
-  nodes : Array Json := #[]
-
-private partial def proofNode (e : Expr) : StateM ProofTable Nat := do
-  if let some i := (← get).ids[ExprStructEq.mk e]? then return i
-  let node ← match e with
-    | .app f a => pure <| toJson ("app", ← proofNode f, ← proofNode a)
-    | .lam n t b bi => pure <| toJson ("lam", n, reprStr bi, ← proofNode t, ← proofNode b)
-    | .forallE n t b bi => pure <| toJson ("forall", n, reprStr bi, ← proofNode t, ← proofNode b)
-    | .letE n t v b nd => pure <| toJson ("let", n, nd, ← proofNode t, ← proofNode v, ← proofNode b)
-    | .proj n i a => pure <| toJson ("proj", n, i, ← proofNode a)
-    | .mdata _ a => pure <| toJson ("mdata", ← proofNode a)
-    | atom => pure <| toJson (reprStr atom)
-  let i := (← get).nodes.size
-  modify fun s => { ids := s.ids.insert e i, nodes := s.nodes.push node }
-  return i
-
 private def observedBody (info : ConstantInfo) (e : Expr) : String :=
   if info.isTheorem then
-    (Json.arr ((proofNode e).run {}).2.nodes).compress
+    (Json.arr (expressionNodes e)).compress
   else
-    toString e
+    kernelText e
 
 private def eurekaInventory (env : Environment) (modules : List Name) : CommandElabM Unit := do
   let copies := autoformAuditSharedCopies env
@@ -69,7 +48,7 @@ private def eurekaInventory (env : Environment) (modules : List Name) : CommandE
         ("kind", toJson (observedKind info)),
         ("public", toJson (!isPrivateName name && !name.isInternalDetail)),
         ("universes", toJson (info.levelParams.map Name.toString)),
-        ("type", toJson (toString info.type)), ("body", toJson (val.map (observedBody info))),
+        ("type", toJson (kernelText info.type)), ("body", toJson (val.map (observedBody info))),
         ("type_uses", toJson (observedNames semantic)), ("body_uses", toJson (observedNames bodyUses))]
       records := records.push record
   let table ← IO.ofExcept (autoformAuditReadTargets (← IO.FS.readFile "targets.json"))

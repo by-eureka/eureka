@@ -2,10 +2,10 @@
 open Lean Meta Elab Command
 
 private def printExpr (e : Expr) : MetaM String := do
-  try pure (← ppExpr e).pretty catch _ => pure (toString e)
+  try pure (← ppExpr e).pretty catch _ => pure (kernelText e)
 
 private def fullExpr (e : Expr) : MetaM Json := do
-  return Json.mkObj [("pretty", toJson (← printExpr e)), ("kernel", toJson (toString e))]
+  return Json.mkObj [("pretty", toJson (← printExpr e)), ("kernel", toJson (kernelText e))]
 
 private def describe (env : Environment) (n : Name) (ci : ConstantInfo)
     (render : Expr → MetaM Json) : MetaM (Json × Array Name) := do

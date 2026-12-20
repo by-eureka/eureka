@@ -2,7 +2,11 @@
 use anyhow::{Context, Result, ensure};
 use harness::{campaign::plan::digest, responses};
 use serde_json::{Value, json};
-use std::{env, fs, path::Path, process::Output};
+use std::{
+    env, fs,
+    path::{Path, PathBuf},
+    process::Output,
+};
 use tokio::process::Command;
 
 #[allow(dead_code)]
@@ -52,16 +56,9 @@ fn setup(root: &Path) -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
-#[ignore = "requires development Docker image, detector and HARNESS_PACKAGES"]
-async fn a_reader_can_check_an_imported_relations_argument_order() -> Result<()> {
-    let dir = tempfile::tempdir()?;
-    let root = dir.path();
+async fn prepare(root: &Path, contract: &str) -> Result<PathBuf> {
     setup(root)?;
-    fs::write(
-        root.join("target.lean"),
-        "theorem answer (xs : List Nat) : List.IsPrefix [] xs := by sorry\n",
-    )?;
+    fs::write(root.join("target.lean"), contract)?;
     let packet = root.join("packet");
     let out = Command::new(env!("CARGO_BIN_EXE_harness"))
         .args(["swarm", "prepare", "--repo"])
@@ -81,6 +78,18 @@ async fn a_reader_can_check_an_imported_relations_argument_order() -> Result<()>
         "{}",
         String::from_utf8_lossy(&out.stderr)
     );
+    Ok(packet)
+}
+
+#[tokio::test]
+#[ignore = "requires development Docker image, detector and HARNESS_PACKAGES"]
+async fn a_reader_can_check_an_imported_relations_argument_order() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let packet = prepare(
+        dir.path(),
+        "theorem answer (xs : List Nat) : List.IsPrefix [] xs := by sorry\n",
+    )
+    .await?;
     let facts: Vec<Value> = serde_json::from_slice(&fs::read(packet.join("predicates.json"))?)?;
     let prefix = facts
         .iter()
@@ -98,6 +107,30 @@ async fn a_reader_can_check_an_imported_relations_argument_order() -> Result<()>
         assert!(statement.get("predicates").is_none());
         assert_eq!(statement["declarations"].as_array().unwrap().len(), 1);
     }
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires development Docker image, detector and HARNESS_PACKAGES"]
+async fn large_shared_instances_fit_the_blind_packet_without_losing_the_leaf() -> Result<()> {
+    // Each level uses the previous instance twice. Expanding the two branches
+    // independently would print millions of copies of the same leaf.
+    let dir = tempfile::tempdir()?;
+    let packet = prepare(
+        dir.path(),
+        "class Tree (n : Nat) where value : Nat\n\
+         instance leaf : Tree 0 := ⟨0⟩\n\
+         instance branch {n : Nat} [l : Tree n] [r : Tree n] : Tree (Nat.succ n) := ⟨l.value + r.value⟩\n\
+         set_option synthInstance.maxSize 10000000 in\n\
+         theorem answer : Tree.value 22 = 0 := by sorry\n",
+    )
+    .await?;
+    let blind: Value = serde_json::from_slice(&fs::read(packet.join("blind.json"))?)?;
+    let term = blind["declarations"][0]["type"]["kernel"]
+        .as_str()
+        .context("missing target expression")?;
+    assert!(term.len() < 64 * 1024);
+    assert!(term.contains("branch") && term.contains("leaf"));
     Ok(())
 }
 
