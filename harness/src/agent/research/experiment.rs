@@ -20,6 +20,8 @@ use std::{
 };
 use tokio_util::sync::CancellationToken;
 
+const COMMAND_LIMIT: Duration = Duration::from_secs(240);
+
 pub struct Experiments {
     profile: Profile,
     image: String,
@@ -60,13 +62,14 @@ impl Experiments {
         }
         Some(ToolSpec {
             name: "lean_experiment".into(),
-            description:
+            description: format!(
                 "Run a self-contained Lean file in a fresh project with the question's library. \
                  Include imports. Try #eval on small cases, #check for exact hypotheses, or \
                  example for a reduction. No other project files are loaded. Output is untrusted \
-                 and cannot certify a proof. Each call has 60 seconds. The result gives the \
-                 remaining allowance."
-                    .into(),
+                 and cannot certify a proof. Each call has {} seconds. Exit 137 means the run \
+                 was killed and any output is partial. Try a smaller calculation.",
+                COMMAND_LIMIT.as_secs()
+            ),
             input_schema: json!({"type":"object","required":["code"],"additionalProperties":false,
                 "properties":{"code":{"type":"string","minLength":1}}}),
             read_only: true,
@@ -117,10 +120,11 @@ impl Experiments {
                 return Err(e);
             }
         };
+        // Flush each diagnostic before a later #eval can hit the time or memory limit.
         let result = tokio::select! {
             _ = stop.cancelled() => Ok("cancelled".to_owned()),
             log = sandbox.timed_command(
-                &["lake", "env", "lean", "Experiment.lean"], Duration::from_secs(60)
+                &["lake", "env", "stdbuf", "-oL", "-eL", "lean", "Experiment.lean"], COMMAND_LIMIT
             ) => log,
         };
         if let Err(e) = sandbox.close().await {
