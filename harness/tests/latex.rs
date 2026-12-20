@@ -738,6 +738,44 @@ fn sketch(lemmas: Value, solution: &str) -> Reply {
 
 #[tokio::test]
 #[ignore = "requires development Docker image, detector and HARNESS_PACKAGES"]
+async fn a_compiling_seed_carries_its_comparator_rejection_into_the_retry() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let repo = dir.path();
+    setup(repo)?;
+    let work = repo.join("work");
+    let wrong = "theorem answer : (1 : Nat) + 2 = 3 := by rfl\n";
+    let mut replies = reviews("faithful");
+    replies.push(proof(wrong));
+    let model = Model::new(replies, false).await;
+    let out = run(repo, &work, &model.client.config.base_url).await?;
+    assert!(!out.status.success());
+    assert_eq!(result(&work)?["status"], "unproved");
+    let calls = model.finish().await;
+    assert!(
+        !calls.last().unwrap()["input"]
+            .to_string()
+            .contains("verifier.txt")
+    );
+
+    let read = call(
+        "read_file",
+        "log",
+        json!({"path":"verifier.txt","start_byte":0}),
+    );
+    let model = Model::new(vec![Reply::Items(vec![read]), proof(SOLUTION)], false).await;
+    let out = run(repo, &work, &model.client.config.base_url).await?;
+    assert!(out.status.success());
+    let calls = model.finish().await;
+    assert_eq!(calls.len(), 2);
+    assert!(calls[0]["input"].to_string().contains("verifier.txt"));
+    let diagnostic = calls[1]["input"].to_string();
+    assert!(diagnostic.contains("do not match") && diagnostic.contains("answer"));
+    assert_eq!(result(&work)?["sha256"], digest(SOLUTION.as_bytes()));
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires development Docker image, detector and HARNESS_PACKAGES"]
 async fn a_proof_error_can_be_repaired_in_beam_before_starting_the_lemmas() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let repo = dir.path();

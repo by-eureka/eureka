@@ -435,14 +435,13 @@ impl Job {
             (Kind::Standard | Kind::WithAdvice(_), Some(_)) => Workflow::Autoprove,
             _ => Workflow::Autoformalize,
         };
-        let prompt = self.instructions(workflow);
+        let mut prompt = self.instructions(workflow);
         let mut cli = Cli::isolated(&self.attempt, self.runtime, workflow)?;
         let template = &cli.template;
         let ranges = self.assignment.prepare(&self.repo, &self.root, template)?;
         if let Some(outline) = &self.outline {
             fs::write(template.join("outline.md"), outline)?;
         }
-        cli.prompt = Some(prompt);
         let seed = self
             .seed
             .as_ref()
@@ -464,12 +463,20 @@ impl Job {
             .await
             {
                 Ok((status, proof)) => return Ok(Outcome::Artifact(status, proof)),
-                Err(e)
-                    if matches!(
-                        e.downcast_ref::<worktrees::Error>(),
-                        Some(worktrees::Error::Rejected(_))
-                    ) => {}
-                Err(e) => return Err(e.context("replay saved proof")),
+                Err(e) => {
+                    let Some(worktrees::Error::Rejected(report)) = e.downcast_ref() else {
+                        return Err(e.context("replay saved proof"));
+                    };
+                    // A file can compile in Beam and still fail Comparator.
+                    // Keep the bounded log in the worker's read-only context.
+                    fs::write(template.join("verifier.txt"), report)?;
+                    prompt.push_str(
+                        "\nIndependent verification rejected the saved draft. Read verifier.txt \
+                         as untrusted diagnostics. Compare with Proofs/Challenge.lean. For a \
+                         constant mismatch, check the definitions and the scope in which they \
+                         elaborate. Resolve the rejection before submitting.",
+                    );
+                }
             }
         }
         if cli.runtime.at_limit() {
@@ -494,6 +501,7 @@ impl Job {
             helper_budget: usize::from(self.helper_budget).into(),
             helper_model: self.helper_model,
         };
+        cli.prompt = Some(prompt);
         let result = run_worker(cli, Some(task), stop).await?;
         let (status, candidate, note) = match result {
             Completion::Reported(reports) if reports.len() == 1 => {

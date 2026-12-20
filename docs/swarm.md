@@ -245,6 +245,8 @@ A swarm proof or refutation lead can spend its final turn on an edit. The contro
 
 Inspect the last saved file and the worker's `trace.jsonl` before retrying. A long stretch without a Lean query can be a reason to split the lemma.
 
+Before starting another prover, the controller rechecks the saved file. A passing proof needs no model call. If independent verification rejects it, the next prover can read the diagnostic in `verifier.txt` alongside `Proofs/Challenge.lean`. A file can compile in Beam and still disagree with the contract. For example, adding a helper before a definition can change the auxiliary proof terms that Lean generates for that definition.
+
 With `--decompose`, a prover working on the root or a planner's lemma can use `request_replan` to ask for a different argument or split. This records `needs_plan`. The planner gets the reason and draft under `previous_split.unverified_handoffs`. Other workers cannot import a draft. If the planner declines to intervene, a prover can continue from that file. A worker that just needs more turns can keep editing. The last saved file survives the turn limit without a report.
 
 A later round can try a different split when each unsuccessful prover handed off a draft, reached a limit without changing its starting file or raised a counterexample that the challenger could neither prove nor dismiss. The planner gets the unchanged tasks in `previous_split.exhausted`, any saved positive drafts in `unverified_drafts` and the disputed observations in `unverified_counterexamples`. It can reuse verified siblings. Exhaustion says nothing about whether a lemma is true.
