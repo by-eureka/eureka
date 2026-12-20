@@ -121,7 +121,9 @@ async fn a_rejected_article_survives_restart_separately_from_the_proof() -> Resu
     // are binding, including the one after a favourable first review.
     let model = Model::new(
         vec![
-            Reply::Items(vec![message(body)]),
+            Reply::Items(vec![message(&format!(
+                "*** Begin Patch\n*** Update File: article.tex\n@@\n-{overstatement}\n+{body}\n*** End Patch"
+            ))]),
             report(json!({"verdict":"ready"})),
             report(json!({"verdict":"ready"})),
         ],
@@ -142,6 +144,7 @@ async fn a_rejected_article_survives_restart_separately_from_the_proof() -> Resu
     for reader in &requests[1..] {
         let input = reader["input"].to_string();
         assert!(input.contains(body));
+        assert!(!input.contains("Begin Patch") && !input.contains("Every number is zero"));
         assert!(!input.contains(objection) && !input.contains("by rfl"));
     }
     let result = read(&results)?["a question.tex"].clone();

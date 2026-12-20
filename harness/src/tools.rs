@@ -363,6 +363,25 @@ fn editable<'a>(ctx: &'a Ctx, name: &str) -> Result<&'a RelPath> {
 }
 
 pub struct ApplyPatch;
+impl ApplyPatch {
+    /// Apply one update to a document in memory. The name is a label and
+    /// never resolves to a path on the host or in a worker.
+    pub fn document(name: &str, original: &str, patch: &str) -> Result<String> {
+        anyhow::ensure!(patch.len() <= MAX_READ as usize, "patch exceeds size limit");
+        let updates = crate::codex_patch::parse(patch)?;
+        let [update] = updates.as_slice() else {
+            bail!("use one Update File section for {name}");
+        };
+        anyhow::ensure!(update.path == name, "edit only {name}");
+        let changed = update.apply(original)?;
+        anyhow::ensure!(
+            changed.len() <= MAX_READ as usize,
+            "{name} exceeds size limit"
+        );
+        Ok(changed)
+    }
+}
+
 impl Tool for ApplyPatch {
     fn spec(&self) -> ToolSpec {
         spec(
