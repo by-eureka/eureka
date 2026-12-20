@@ -309,6 +309,11 @@ async fn a_replacement_translation_inherits_the_draft_and_objections_privately()
             matches!(i, 5 | 6)
         );
         assert_eq!(text.contains("Lean gives 3."), matches!(i, 5 | 6));
+        assert_eq!(
+            text.contains("A rejection stands until"),
+            matches!(i, 5 | 6)
+        );
+        assert!(!text.contains("Repair only outstanding obligations"));
         assert!(!text.contains("The previous draft used three."));
     }
     let duplicate = work.join("p001/translation-2");

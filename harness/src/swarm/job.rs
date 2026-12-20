@@ -373,10 +373,14 @@ impl Job {
         if matches!(self.seed, Some(Seed::Reference(_))) {
             lines.push("Read previous-draft.txt. The old draft did not initialize. Repair it from the clean starting file.".into());
         } else if self.seed.is_some() {
-            lines.push(
-                "Read and sync the saved Solution.lean. Repair only outstanding obligations."
-                    .into(),
-            );
+            let action = if task.contract.is_none() {
+                "Check the statement against the question even if it compiles. A rejection \
+                 stands until the target or a definition it uses changes. Comments and the \
+                 report cannot repair a mathematical gap."
+            } else {
+                "Repair only outstanding obligations."
+            };
+            lines.push(format!("Read and sync the saved Solution.lean. {action}"));
         }
         if self.agent.has_peers() {
             lines.push("Prerequisite files and notes are handed off automatically. Share discoveries another worker could use. For a question use list_peers with active_only. Keep working without waiting for a reply.".into());
@@ -389,7 +393,10 @@ impl Job {
                 lines.push(
                     "Name the central theorem Swarm.proposal. Define named objects or use \
                      their characterizing properties. If a definition is missing, identify \
-                     it in the report. A free variable alone cannot stand in for it."
+                     it in the report. A free variable alone cannot stand in for it. \
+                     For an explicit construction, propose a rule from the given data and \
+                     state that it works. Choosing a witness by the desired conclusion \
+                     would be circular."
                         .into(),
                 );
             }
