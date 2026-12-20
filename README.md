@@ -45,7 +45,7 @@ echo 'If $p$ and $q$ are primes, must $p^2+q^2$ be even?' > runs/questions/prime
   --packages "$PACKAGES" --image "$BEAM_IMAGE" --model deepseek-flash --effort low --logprobs=false
 ~~~
 
-Read `runs/primes/results.json`. A `verified` entry links the statement review, checked Lean project and independent audit. Inspect the review to see **which question** the proof answers. Lean checks the proof against the locked statement. The translation still needs mathematical judgment.
+Read `runs/primes/results.json`. A `verified` entry links the statement review, checked Lean project and independent audit. Lean checks the proof against the locked statement. To have a fresh reader compare the entire proof with the question before release, add [`--review-proof`](docs/swarm.md#check-the-answer-against-the-question). Inspect both decisions. The translation still needs mathematical judgment.
 
 [Review a statement before spending time on proofs](docs/swarm.md#start-from-latex) · [Replay complete First Proof examples without a model](examples/firstproof/README.md)
 
