@@ -89,10 +89,12 @@ impl Reduction<'_> {
         if open.is_empty() {
             return Ok(None);
         }
+        let (plan, _) = planner.expand(sketch)?;
+        let ready = super::frontier(&plan, |id| open.iter().any(|name| *name == id));
         let request = json!({
             "question":packet["question"], "root":planner.root, "files":packet["files"],
             "profile":packet["profile"], "outline":packet["unverified_mathematical_outline"],
-            "checked":sketch, "open":open,
+            "checked":sketch, "open":open, "ready": ready,
         })
         .to_string();
         let dir = self.attempt.join("inspection");
@@ -148,7 +150,13 @@ impl Reduction<'_> {
         let Some(error) = self.audit("candidate.lean", solution).await? else {
             return Ok(None);
         };
-        if !error.candidate || *remaining == 0 || self.claim.runtime.at_limit() {
+        // A missing module prevents Beam from opening the candidate. Give
+        // the diagnostic to the planner that controls the import graph.
+        if !error.candidate
+            || error.rejected.contains("bad import 'Proofs.Accepted.")
+            || *remaining == 0
+            || self.claim.runtime.at_limit()
+        {
             return Ok(Some(error.rejected));
         }
         *remaining -= 1;

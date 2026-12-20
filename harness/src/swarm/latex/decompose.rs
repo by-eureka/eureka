@@ -4,13 +4,16 @@ use super::{Batch, Plan, Target, pin, review::Claim};
 use anyhow::{Context, Result, ensure};
 use harness::{
     agent::{Report, ReportKind},
-    campaign::{import_header, plan::Task},
+    campaign::{
+        import_header,
+        plan::{Ready, Task},
+    },
     storage::StagedDir,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     fs,
     path::{Path, PathBuf},
 };
@@ -28,7 +31,8 @@ const INSTRUCTIONS: &str = "Prove the original Lean theorem from smaller lemmas.
     or build? Give the independent mathematical results inside that step to separate \
     workers, even when the final proof uses them only through one lemma. Keep routine \
     case splits and bookkeeping in the proof. Avoid restating the goal or adding trivial \
-    placeholders. Put shared definitions alongside a lemma that uses them. \
+    placeholders. If many workers need a definition, put it with a short, useful fact \
+    you can prove now. Import that file independently of any hard estimate using it. \
     Each worker sees the project profile, its own hint and the lemmas it imports by task ID. \
     Give it the key idea when you have one. Read each proposed theorem in isolation. \
     Are all hypotheses that its proof needs explicit? Test doubtful claims on small cases. \
@@ -67,10 +71,53 @@ struct Planner<'a> {
     prior: Option<Replan<'a>>,
 }
 
+/// For each immediately workable lemma, list the other open lemmas waiting
+/// on it. A finished reduction can still sit between two open premises.
+/// Propagate their dependencies through it, counting a diamond only once.
+fn frontier(plan: &Plan, open: impl Fn(&str) -> bool) -> BTreeMap<&str, BTreeSet<&str>> {
+    let mut ready = BTreeMap::<&str, BTreeSet<&str>>::new();
+    let mut waiting = BTreeMap::<&str, BTreeSet<&str>>::new();
+    let mut queue = Ready::new(plan, |_| false);
+    while let Some(task) = queue.pop() {
+        let id = task.id.as_str();
+        let mut blockers: BTreeSet<_> = task
+            .depends_on
+            .iter()
+            .flat_map(|parent| waiting[parent.as_str()].iter().copied())
+            .collect();
+        if open(id) {
+            if blockers.is_empty() {
+                ready.entry(id).or_default();
+                blockers.insert(id);
+            } else {
+                for &parent in &blockers {
+                    ready.entry(parent).or_default().insert(id);
+                }
+            }
+        }
+        waiting.insert(id, blockers);
+        queue.complete(id);
+    }
+    ready
+}
+
 /// A double-escaped file can survive a repair round if the only feedback
 /// is Lean's "unexpected token". Diagnose it at the tool boundary. Never
 /// unescape the file here, since strings in Lean may contain real escapes.
 fn check_import(field: &str, code: &str) -> Result<()> {
+    for line in code.lines() {
+        let mut words = line.split_whitespace();
+        if words.next() == Some("import")
+            && let Some(module) = words.next()
+            && module.starts_with("Proofs.Accepted.")
+        {
+            anyhow::bail!(
+                "{field} imports {module} directly. Remove all Proofs.Accepted imports. \
+                 List prerequisite task IDs in imports. To bring back verified tasks, \
+                 list their IDs in reuse. Root imports are generated automatically."
+            );
+        }
+    }
     if let Some((module, _)) = code
         .trim_start()
         .strip_prefix("import ")
@@ -546,6 +593,8 @@ mod tests {
             json!({"lemmas":[dependent],"solution":solution}),
             json!({"lemmas":[],"solution":r"import Mathlib\ntheorem root : True := trivial"}),
             json!({"lemmas":[],"solution":r"import Proofs.Accepted.«prior-result»\nimport Mathlib"}),
+            json!({"lemmas":[lemma],"solution":"import Proofs.Accepted.«old»\nimport Mathlib\n..."}),
+            json!({"lemmas":[{"id":"step","theorem":"a","lean":"import Mathlib\n  import   Proofs.Accepted.left\n..."}],"solution":solution}),
             json!({"lemmas":[{"id":"bad","theorem":"aux","lean":r"import A.B\n\ntheorem aux : True := by sorry"}],"solution":solution}),
         ] {
             assert!(planner.accept(invalid).is_err());
@@ -579,6 +628,36 @@ mod tests {
             assert!(matches!(strategy, Strategy::Direct(_) | Strategy::Search));
             assert_eq!(fs::read_dir(dir.path())?.count(), 0);
         }
+        Ok(())
+    }
+
+    #[test]
+    fn a_checked_join_does_not_hide_the_open_prerequisite() -> Result<()> {
+        let mut plan = Plan {
+            revision: "a".repeat(40),
+            tasks: vec![],
+            coverage: vec![],
+            profile: Default::default(),
+        };
+        for (id, parents) in [
+            ("join", vec!["left", "right", "other"]),
+            ("left", vec!["base"]),
+            ("right", vec!["base"]),
+            ("base", vec!["defs"]),
+            ("other", vec!["defs"]),
+            ("defs", vec![]),
+        ] {
+            let mut task = Task::draft(id.into(), "q.tex".into(), "Prove it".into());
+            task.depends_on = parents.into_iter().map(str::to_owned).collect();
+            plan.tasks.push(task);
+        }
+        plan.validate()?;
+        let ready = frontier(&plan, |id| !matches!(id, "defs" | "left" | "right"));
+        assert_eq!(json!(ready), json!({"base":["join"],"other":["join"]}));
+        assert_eq!(
+            json!(frontier(&plan, |id| id != "defs")),
+            json!({"base":["join","left","right"],"other":["join"]})
+        );
         Ok(())
     }
 }

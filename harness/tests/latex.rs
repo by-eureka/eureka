@@ -867,7 +867,7 @@ async fn only_a_checked_reduction_can_send_work_to_peers() -> Result<()> {
     let sibling = json!([
         {"id":"left","theorem":"addOne","lean":left},
         {"id":"right","theorem":"succOne","lean":
-            "import Proofs.Accepted.«left»\ntheorem succOne : Nat.succ 1 = 2 := by sorry\n"},
+            "import /- also checked by the detector -/ Proofs.Accepted.«left»\ntheorem succOne : Nat.succ 1 = 2 := by sorry\n"},
     ]);
     for (name, premises, bad) in [
         ("sibling", &sibling, solution.as_str()),

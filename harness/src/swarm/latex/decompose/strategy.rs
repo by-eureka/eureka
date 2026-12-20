@@ -25,7 +25,10 @@ pub(in crate::swarm::latex) use settings::Settings;
 
 const INSTRUCTIONS: &str = "Find a mathematical argument for the whole reviewed Lean theorem. \
     Choose representations, constructions and intermediate results that make the difficult \
-    steps tractable for independent Lean workers. Give them the mathematical ideas. Leave \
+    steps tractable for independent Lean workers. Work through the hardest implication \
+    far enough to identify its separate arguments. Give each worker the mathematical \
+    idea and the hypotheses it needs. If a ready map is present, it shows which other \
+    tasks are waiting on each listed step. Keep useful parts of the previous split. Leave \
     implementation choices to them. Check small cases, especially for stronger conjectures. \
     Use the evidence from earlier attempts. Distinguish a refuted premise from a stalled proof, \
     a missing Lean technique from a gap in the argument. Reuse verified results when useful. \

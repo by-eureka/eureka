@@ -276,6 +276,10 @@ impl Retired {
                 Use the counterexample to change the argument."
             }
             Reason::Stalled(ids) => {
+                packet["ready"] = json!(super::frontier(&self.source.plan, |id| self
+                    .proposed
+                    .contains(id)
+                    && !self.source.report.tasks[id].status.complete()));
                 let exhausted: Vec<_> = ids
                     .iter()
                     .filter(|id| self.source.report.tasks[*id].handoff().is_none())
@@ -508,6 +512,7 @@ mod tests {
         assert!(previous.needs_challenge(Challenge::OnFirstStall));
         assert!(!previous.needs_challenge(Challenge::OnFinding));
         let feedback = previous.feedback()?;
+        assert_eq!(feedback["ready"], json!({"step":[]}));
         assert_eq!(
             feedback["unverified_handoffs"]["step"],
             json!({"note":note,"draft":text})
