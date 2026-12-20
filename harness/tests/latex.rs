@@ -518,6 +518,52 @@ async fn review_precedes_proof_and_the_release_survives_only_an_unchanged_replay
 
 #[tokio::test]
 #[ignore = "requires development Docker image, detector and HARNESS_PACKAGES"]
+async fn a_source_warning_reaches_a_reader_before_the_outline_critic() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let repo = dir.path();
+    setup(repo)?;
+    let work = repo.join("work");
+    let settings = repo.join("strategy.json");
+    fs::write(
+        &settings,
+        serde_json::to_vec(&json!({
+            "provider":"worker","model":"strategist","effort":"low",
+            "max_turns":2,"max_output_tokens":1024,"outline_review_turns":1
+        }))?,
+    )?;
+    let mut replies = reviews("faithful");
+    replies.push(Reply::Items(vec![call(
+        "finish_report",
+        "warning",
+        json!({"outline":"Check addition.","correspondence":{
+            "source":"natural numbers","lean":"Nat","difference":"Check the domain."
+        }}),
+    )]));
+    replies.push(reviews("inconclusive").pop().unwrap());
+    let model = Model::new(replies, false).await;
+    let url = model.client.config.base_url.clone();
+    let opts = [
+        "--math-planner",
+        settings.to_str().unwrap(),
+        "--decompose",
+        "2",
+        "--review-proof",
+    ];
+    assert!(!run_with(repo, &work, &url, &opts).await?.status.success());
+    let calls = model.finish().await;
+    assert_eq!(calls.len(), 5);
+    let packet: Value =
+        serde_json::from_str(calls[4]["input"][0]["content"][0]["text"].as_str().unwrap())?;
+    assert_eq!(packet["possible_discrepancies"][0]["lean"], "Nat");
+    assert!(packet.get("proof").is_none() && packet.get("idea").is_none());
+    assert_eq!(result(&work)?["verdict"], "inconclusive");
+    assert!(!work.join("mathematics/critique").exists());
+    assert!(!work.join("proof").exists());
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires development Docker image, detector and HARNESS_PACKAGES"]
 async fn a_planning_limit_leaves_room_to_prove_but_a_late_objection_blocks_release() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let repo = dir.path();

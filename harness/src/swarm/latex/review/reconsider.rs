@@ -7,6 +7,15 @@ use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use tokio_util::sync::CancellationToken;
 
+/// Stop planning or publication on this lock. The translation loop can
+/// still use the saved decision to request a corrected statement.
+#[derive(Debug, thiserror::Error)]
+#[error("the statement needs review, see {decision}")]
+pub(in crate::swarm::latex) struct Dispute {
+    pub decision: PathBuf,
+    pub verdict: Verdict,
+}
+
 const REVIEW: &str = "Decide independently whether the formal result answers the entire numbered \
     question. Read the cited definitions and substitute the actual arguments. Check any reported \
     discrepancy yourself. If a proof is provided, follow the decisive step back to the source. \
@@ -42,7 +51,7 @@ impl Claim<'_> {
         findings: &[PathBuf],
         proof: Option<(&Audit, &Path)>,
         stop: CancellationToken,
-    ) -> Result<(PathBuf, Verdict)> {
+    ) -> Result<PathBuf> {
         let root = dir.join("review");
         let q = Question::load(&root.join("packet"))?;
         let mut decision: Decision = read(&root.join("decision.json"))?;
@@ -97,7 +106,12 @@ impl Claim<'_> {
         pin(&file, &bytes)?;
         if decision.verdict != Verdict::Faithful {
             pin(&root.join("objection.json"), &bytes)?;
+            return Err(Dispute {
+                decision: file,
+                verdict: decision.verdict,
+            }
+            .into());
         }
-        Ok((file, decision.verdict))
+        Ok(file)
     }
 }

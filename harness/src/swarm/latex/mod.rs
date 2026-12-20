@@ -107,18 +107,6 @@ struct ReviewFiles {
     strategy_findings: Vec<PathBuf>,
 }
 
-impl ReviewFiles {
-    fn disputed(&self, decision: PathBuf, verdict: Verdict) -> Outcome {
-        Outcome::Reviewed {
-            verdict,
-            review: Self {
-                decision,
-                ..self.clone()
-            },
-        }
-    }
-}
-
 #[derive(Serialize)]
 #[serde(tag = "status", rename_all = "snake_case")]
 enum Outcome {
@@ -512,7 +500,7 @@ impl Batch {
         let mut workers = self.workers.clone();
         workers.runtime.budget =
             harness::budget::OutputBudget::open(ledger.clone(), self.proof_tokens)?;
-        let mut reviewed = Reviewed::new(dir, target, files);
+        let mut reviewed = Reviewed::new(dir, target, files, self.review_proof.then_some(&claim));
         let result = self
             .prove(&claim, &mut reviewed, &workers, spare, stop)
             .await;
@@ -521,6 +509,14 @@ impl Batch {
                 review: reviewed.files,
                 ledger,
             }),
+            Err(e) => {
+                let dispute = e.downcast::<review::Dispute>()?;
+                reviewed.files.decision = dispute.decision;
+                Ok(Outcome::Reviewed {
+                    verdict: dispute.verdict,
+                    review: reviewed.files,
+                })
+            }
             other => other,
         }
     }
@@ -543,19 +539,6 @@ impl Batch {
         let (mut strategy, mut run) = self.proof_route(&proof_claim, dir, reviewed, &stop).await?;
         loop {
             ensure!(!stop.is_cancelled(), "proof interrupted");
-            if self.review_proof && !reviewed.files.strategy_findings.is_empty() {
-                let (decision, verdict) = claim
-                    .reconsider(
-                        dir,
-                        &reviewed.files.strategy_findings,
-                        None,
-                        stop.child_token(),
-                    )
-                    .await?;
-                if verdict != Verdict::Faithful {
-                    return Ok(reviewed.files.disputed(decision, verdict));
-                }
-            }
             let selected = strategy.target(target);
             let (draft, proposed) = match &strategy {
                 Strategy::Search => (None, None),
@@ -636,7 +619,7 @@ impl Batch {
                     .await?;
                 let project = output.join("project");
                 let proof_review = if self.review_proof {
-                    let (decision, verdict) = claim
+                    let decision = claim
                         .reconsider(
                             dir,
                             &reviewed.files.strategy_findings,
@@ -644,9 +627,6 @@ impl Batch {
                             stop.child_token(),
                         )
                         .await?;
-                    if verdict != Verdict::Faithful {
-                        return Ok(reviewed.files.disputed(decision, verdict));
-                    }
                     Some(decision)
                 } else {
                     None

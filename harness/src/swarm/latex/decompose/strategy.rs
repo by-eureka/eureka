@@ -210,6 +210,9 @@ pub(in crate::swarm::latex) struct Reviewed<'a> {
     pub dir: &'a Path,
     pub target: &'a Target,
     pub files: ReviewFiles,
+    /// Correspondence checks use the original claim and the reader's
+    /// allowance, even if the strategist spent its last token.
+    reviewer: Option<&'a Claim<'a>>,
     used: usize,
     outline: Option<String>,
 }
@@ -219,11 +222,13 @@ impl<'a> Reviewed<'a> {
         dir: &'a Path,
         target: &'a Target,
         files: ReviewFiles,
+        reviewer: Option<&'a Claim<'a>>,
     ) -> Self {
         Self {
             target,
             dir,
             files,
+            reviewer,
             used: 0,
             outline: None,
         }
@@ -237,10 +242,12 @@ impl<'a> Reviewed<'a> {
         self.outline.take()
     }
 
-    fn record(&mut self, path: &Path, reply: &Advice) -> Result<()> {
-        if !reply.outline.is_empty() {
-            self.outline = Some(critique::annotate(path, &reply.outline)?);
-        }
+    async fn check_source(
+        &mut self,
+        path: &Path,
+        reply: &Advice,
+        stop: &CancellationToken,
+    ) -> Result<()> {
         if matches!(reply.correspondence, Some(Correspondence::Conflict { .. })) {
             self.files.strategy_findings.push(path.join("result.json"));
             eprintln!(
@@ -248,11 +255,32 @@ impl<'a> Reviewed<'a> {
                 self.target.id,
                 path.display()
             );
+            if let Some(reviewer) = self.reviewer {
+                reviewer
+                    .reconsider(
+                        self.dir,
+                        &self.files.strategy_findings,
+                        None,
+                        stop.child_token(),
+                    )
+                    .await?;
+            }
         }
         Ok(())
     }
 
-    pub(super) fn visit(&mut self, dir: &Path) -> Result<Option<Advice>> {
+    fn remember(&mut self, path: &Path, reply: &Advice) -> Result<()> {
+        if !reply.outline.is_empty() {
+            self.outline = Some(critique::annotate(path, &reply.outline)?);
+        }
+        Ok(())
+    }
+
+    pub(super) async fn visit(
+        &mut self,
+        dir: &Path,
+        stop: &CancellationToken,
+    ) -> Result<Option<Advice>> {
         if dir == self.dir {
             self.used = 0;
             self.outline = None;
@@ -265,7 +293,8 @@ impl<'a> Reviewed<'a> {
         self.used += 1;
         let reply = Session::restore(&path, &self.target.hash)?;
         if let Some(reply) = &reply {
-            self.record(&path, reply)?;
+            self.check_source(&path, reply, stop).await?;
+            self.remember(&path, reply)?;
         } else {
             eprintln!(
                 "{}: no completed advice in {}. Continuing with the workers.",
@@ -353,6 +382,7 @@ impl<'a> Reviewed<'a> {
             other => other?,
         };
         let reply: Advice = serde_json::from_str(&answer)?;
+        self.check_source(&path, &reply, stop).await?;
         // A saved consultation never spends a second review. A Lean
         // proposal goes straight to the reduction checker.
         if let Some(turns) = settings.outline_review_turns
@@ -370,7 +400,7 @@ impl<'a> Reviewed<'a> {
             )
             .await?;
         }
-        self.record(&path, &reply)?;
+        self.remember(&path, &reply)?;
         Ok(Some(reply))
     }
 }

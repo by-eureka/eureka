@@ -170,8 +170,8 @@ fn a_strategy_proposal_must_pass_the_same_checks_as_a_workers_plan() -> Result<(
     Ok(())
 }
 
-#[test]
-fn resume_counts_interrupted_consultations_and_preserves_separate_objections() -> Result<()> {
+#[tokio::test]
+async fn resume_counts_interrupted_consultations_and_preserves_separate_objections() -> Result<()> {
     let dir = tempdir()?;
     let root = dir.path();
     let settings: Settings = serde_json::from_value(config())?;
@@ -186,22 +186,23 @@ fn resume_counts_interrupted_consultations_and_preserves_separate_objections() -
         translator_findings: None,
         strategy_findings: vec![],
     };
-    let mut reviewed = Reviewed::new(root, &target, files);
+    let mut reviewed = Reviewed::new(root, &target, files, None);
+    let stop = CancellationToken::new();
     let path = root.join("mathematics");
-    assert!(reviewed.visit(root)?.is_none());
+    assert!(reviewed.visit(root, &stop).await?.is_none());
     Session::reserve(&path, &target.hash, &settings, "context")?;
     assert!(Session::reserve(&path, &target.hash, &settings, "context").is_err());
     assert!(Session::restore(&path, "another").is_err());
-    assert!(reviewed.visit(root)?.is_none());
+    assert!(reviewed.visit(root, &stop).await?.is_none());
     assert_eq!(reviewed.used, 1);
     assert!(!settings.requested("q.tex", reviewed.used));
     let result = path.join("result.json");
     fs::write(&result, r#"{"status":"failed"}"#)?;
-    assert!(reviewed.visit(root)?.is_none());
+    assert!(reviewed.visit(root, &stop).await?.is_none());
     let old = json!({"outline":"Induct on n","correspondence":"None detected."});
     let receipt = json!({"status":"reported","note":old.to_string()});
     fs::write(&result, serde_json::to_vec(&receipt)?)?;
-    reviewed.visit(root)?;
+    reviewed.visit(root, &stop).await?;
     assert_eq!(reviewed.advice(), Some("Induct on n"));
     assert!(reviewed.files.strategy_findings.is_empty());
     let note = json!({"outline":"Induct on n","correspondence":{
@@ -210,7 +211,7 @@ fn resume_counts_interrupted_consultations_and_preserves_separate_objections() -
     let receipt = json!({"status":"reported","note":note.to_string()});
     fs::write(&result, serde_json::to_vec(&receipt)?)?;
     for _ in 0..2 {
-        reviewed.visit(root)?;
+        reviewed.visit(root, &stop).await?;
         assert_eq!(reviewed.used, 1);
         assert_eq!(reviewed.advice(), Some("Induct on n"));
         assert_eq!(
@@ -226,7 +227,7 @@ fn resume_counts_interrupted_consultations_and_preserves_separate_objections() -
                 "revised",
             )?;
         }
-        reviewed.visit(&next)?;
+        reviewed.visit(&next, &stop).await?;
         assert_eq!(reviewed.used, 2);
         assert_eq!(reviewed.retire_outline().as_deref(), Some("Induct on n"));
         assert!(reviewed.advice().is_none());
@@ -236,7 +237,7 @@ fn resume_counts_interrupted_consultations_and_preserves_separate_objections() -
         );
     }
     fs::write(path.join("packet.json"), "different")?;
-    assert!(reviewed.visit(root).is_err());
+    assert!(reviewed.visit(root, &stop).await.is_err());
     Ok(())
 }
 

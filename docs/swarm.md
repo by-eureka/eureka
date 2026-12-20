@@ -85,7 +85,7 @@ A proof can reveal a translation error. For example, suppose the proof of a univ
 "$HARNESS" swarm latex "${batch[@]}" --review-proof --decompose 8 --attempts 3
 ~~~
 
-With `--review-proof`, a fresh reader checks any source discrepancy quoted by the strategist before proof workers start. After the release audit another session gets the original question, the declarations and the exact audited proof modules. It checks which hypotheses the proof used and whether it answers every part. A successful entry in `results.json` links both the original `decision` and the later `proof_review`. Inspect the evidence in `review/reconsider/` alongside each judgment. The model can still misread the question.
+With `--review-proof`, a fresh reader checks any source discrepancy quoted by the strategist before anyone critiques the outline or plans the Lean reduction. After the release audit another session gets the original question, the declarations and the exact audited proof modules. It checks which hypotheses the proof used and whether it answers every part. A successful entry in `results.json` links both the original `decision` and the later `proof_review`. Inspect the evidence in `review/reconsider/` alongside each judgment. The model can still misread the question.
 
 An adverse decision blocks release and article writing. The original decision and any audit stay on disk. Look for `review/objection.json`. A raw question can go back to translation under the usual retry rules. On resume the same rejection applies to the same source and elaborated statement. Keep `--review-proof` on subsequent proof runs in this directory. These extra reviews use model calls outside the proof allowance.
 

@@ -386,7 +386,7 @@ impl Batch {
         } else {
             None
         };
-        let mut advice = reviewed.visit(dir)?;
+        let mut advice = reviewed.visit(dir, stop).await?;
         let dest = dir.join("decomposition");
         let saved = dest.join("sketch.json");
         let resuming = saved.try_exists()?;
