@@ -89,15 +89,46 @@ async fn a_rejected_article_survives_restart_separately_from_the_proof() -> Resu
     );
 
     let body = "By reflexivity of equality, $0=0$.";
+    let overstatement = format!(r"\section{{Every number is zero}} {body}");
+    let objection = "The heading is false for one.";
     let model = Model::new(
         vec![
-            Reply::Items(vec![message(body)]),
+            Reply::Items(vec![message(&overstatement)]),
             report(json!({"verdict":"ready"})),
+            report(json!({"verdict":"revise", "reason":objection})),
         ],
         false,
     )
     .await;
     let out = run(&model.client.config.base_url, "second", "2")
+        .output()
+        .await?;
+    assert!(!out.status.success());
+    let requests = model.finish().await;
+    assert_eq!(requests.len(), 3);
+    let reason = "The right side must be zero.";
+    assert!(requests[0]["input"].to_string().contains(reason));
+    for reader in &requests[1..] {
+        let input = reader["input"].to_string();
+        assert!(input.contains("Every number is zero"));
+        assert!(!input.contains(reason) && !input.contains("by rfl"));
+    }
+    let second = read(&results)?["a question.tex"].clone();
+    assert_eq!(second["sha256"], first["a question.tex"]["sha256"]);
+    assert_eq!(second["writeup"]["status"], "abstained");
+
+    // Only the new article needs fresh reviews. Both earlier rejections
+    // are binding, including the one after a favourable first review.
+    let model = Model::new(
+        vec![
+            Reply::Items(vec![message(body)]),
+            report(json!({"verdict":"ready"})),
+            report(json!({"verdict":"ready"})),
+        ],
+        false,
+    )
+    .await;
+    let out = run(&model.client.config.base_url, "third", "3")
         .output()
         .await?;
     ensure!(
@@ -106,17 +137,26 @@ async fn a_rejected_article_survives_restart_separately_from_the_proof() -> Resu
         String::from_utf8_lossy(&out.stderr)
     );
     let requests = model.finish().await;
-    assert_eq!(requests.len(), 2);
-    let reason = "The right side must be zero.";
-    assert!(requests[0]["input"].to_string().contains(reason));
-    assert!(!requests[1]["input"].to_string().contains(reason));
+    assert_eq!(requests.len(), 3);
+    assert!(requests[0]["input"].to_string().contains(objection));
+    for reader in &requests[1..] {
+        let input = reader["input"].to_string();
+        assert!(input.contains(body));
+        assert!(!input.contains(objection) && !input.contains("by rfl"));
+    }
     let result = read(&results)?["a question.tex"].clone();
     assert_eq!(result["writeup"]["status"], "draft");
+    let writeup = &result["writeup"];
+    assert_ne!(writeup["review"], writeup["claims_review"]);
+    for key in ["review", "claims_review"] {
+        let report = read(Path::new(writeup[key].as_str().unwrap()))?;
+        assert_eq!(report["verdict"], "ready");
+    }
     assert_eq!(result["sha256"], first["a question.tex"]["sha256"]);
-    let tex = fs::read_to_string(root.join("second/tex/a question.tex"))?;
-    let pdf = fs::read(root.join("second/pdf/a question.pdf"))?;
+    let tex = fs::read_to_string(root.join("third/tex/a question.tex"))?;
+    let pdf = fs::read(root.join("third/pdf/a question.pdf"))?;
     assert!(tex.contains(body) && pdf.starts_with(b"%PDF"));
-    let manifest = read(&root.join("second/manifest.json"))?["a question.tex"].clone();
+    let manifest = read(&root.join("third/manifest.json"))?["a question.tex"].clone();
     assert_eq!(manifest["status"], "draft");
     assert_eq!(manifest["tex_sha256"], digest(tex.as_bytes()));
     assert_eq!(manifest["pdf_sha256"], digest(&pdf));
@@ -126,14 +166,14 @@ async fn a_rejected_article_survives_restart_separately_from_the_proof() -> Resu
         digest(&fs::read(result["audit"].as_str().unwrap())?)
     );
 
-    // The author and referee are gone. Replay rechecks Lean and recompiles.
+    // The author and both referees are gone. Replay rechecks Lean and recompiles.
     let offline = "http://127.0.0.1:1";
-    assert!(run(offline, "third", "2").status().await?.success());
+    assert!(run(offline, "fourth", "3").status().await?.success());
     assert_eq!(
-        fs::read_to_string(root.join("third/tex/a question.tex"))?,
+        fs::read_to_string(root.join("fourth/tex/a question.tex"))?,
         tex
     );
-    assert!(!run(offline, "first", "2").status().await?.success());
+    assert!(!run(offline, "first", "3").status().await?.success());
     assert_eq!(
         fs::read_to_string(blank)?,
         include_str!("../../examples/firstproof/blank.tex")

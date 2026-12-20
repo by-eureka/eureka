@@ -1,5 +1,6 @@
 //! Compile untrusted mathematical exposition offline. Only the supplied
 //! document, the system runtime and a read-only TeX bundle enter the jail.
+use super::Correction;
 use anyhow::{Context, Result, ensure};
 use std::{
     env, fs,
@@ -16,12 +17,6 @@ pub struct Document {
     pub pdf: Vec<u8>,
     pub pages: u32,
 }
-
-/// Only diagnostics about the submitted text go back to an author.
-/// An offline cache miss, for instance, needs a local fix and a replay.
-#[derive(Debug, thiserror::Error)]
-#[error("{0}")]
-pub(super) struct Correction(String);
 
 fn compile_error(output: &str, log: &Path) -> anyhow::Error {
     if output.contains("font not found")
