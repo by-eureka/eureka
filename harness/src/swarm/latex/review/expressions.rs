@@ -43,6 +43,13 @@ struct Query {
 
 impl Reference for Reading<'_> {
     fn spec(&self) -> ToolSpec {
+        let names: Vec<_> = self
+            .packet
+            .and_then(|p| p["declarations"].as_array())
+            .into_iter()
+            .flatten()
+            .map(|d| &d["name"])
+            .collect();
         ToolSpec {
             name: "read_expression".into(),
             description: "Inspect an exact Lean kernel expression. Use the declaration name and \
@@ -52,7 +59,7 @@ impl Reference for Reading<'_> {
             input_schema: json!({
                 "type":"object", "additionalProperties":false,
                 "properties":{
-                    "declaration":{"type":"string"},
+                    "declaration":{"type":"string","enum":names},
                     "field":{"type":"string"},
                     "start_byte":{"type":"integer","minimum":0},
                     "find":{"type":"string","minLength":1,"maxLength":512}
@@ -114,6 +121,10 @@ mod tests {
             packet: Some(&packet),
         };
         let lookup = reading.reference().unwrap();
+        assert_eq!(
+            lookup.spec().input_schema["properties"]["declaration"]["enum"],
+            json!(["E"])
+        );
         let mut args = json!({"declaration":"E","field":"E.mk"});
         let page = |args| -> Result<Value> { Ok(serde_json::from_str(&lookup.read(args)?)?) };
         let first = page(args.clone())?;

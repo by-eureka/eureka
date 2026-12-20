@@ -26,6 +26,7 @@ use tokio_util::sync::CancellationToken;
 
 mod definitions;
 mod expressions;
+mod reconsider;
 
 const READ_LEAN: &str = "Translate the target into a textbook theorem for a mathematician who \
     does not read Lean. Explain local definitions where they are used, so the reader can tell \
@@ -154,6 +155,16 @@ struct Question {
 }
 
 impl Question {
+    fn validate(&self, id: &str, decision: &Decision, require_approval: bool) -> Result<()> {
+        decision.validate(
+            id,
+            Some(&self.recorder.target),
+            &self.blind,
+            &self.source_sha256,
+            require_approval,
+        )
+    }
+
     /// Both readers see the same declarations. Only the representation used
     /// for delivery depends on size. Receipts always cover the full packet.
     fn present(&self, data: &mut Value, key: &str) {
@@ -398,9 +409,14 @@ impl Claim<'_> {
         history: &ReviewHistory,
         spare: &Semaphore,
         stop: CancellationToken,
-    ) -> Result<Decision> {
+    ) -> Result<(PathBuf, Verdict)> {
         fs::create_dir_all(root)?;
         let question = self.prepare(root).await?;
+        // The proof or a later observation can expose an earlier misreading.
+        // A restart must not silently fall back to the original approval.
+        if let Some(rejection) = question.rejection(root, self.id)? {
+            return Ok(rejection);
+        }
         let prior = history.previous(&question)?;
         let decision: Decision = if let Some(path) = supplied {
             read(path)?
@@ -423,19 +439,11 @@ impl Claim<'_> {
             prior.is_none_or(|(verdict, _)| decision.verdict == verdict),
             "conflicting reviews of the same rejected statement"
         );
-        decision.validate(
-            self.id,
-            Some(&question.recorder.target),
-            &question.blind,
-            &question.source_sha256,
-            false,
-        )?;
+        question.validate(self.id, &decision, false)?;
         // A new judgment must never overwrite a previous disagreement.
-        super::pin(
-            &root.join("decision.json"),
-            &serde_json::to_vec_pretty(&decision)?,
-        )?;
-        Ok(decision)
+        let file = root.join("decision.json");
+        super::pin(&file, &serde_json::to_vec_pretty(&decision)?)?;
+        Ok((file, decision.verdict))
     }
 
     async fn read_lean(&self, root: &Path, q: &Question, stop: CancellationToken) -> Result<Card> {
@@ -550,23 +558,8 @@ impl Claim<'_> {
                     data["possible_discrepancies"] = json!(concerns);
                 }
             }
-            let note = self
-                .report(
-                    root,
-                    "reviewer",
-                    COMPARE,
-                    data.to_string(),
-                    &q.reading(&q.recorder),
-                    stop,
-                )
+            self.assess(root, q, "reviewer", COMPARE, data.to_string(), stop)
                 .await?;
-            checkpoint(
-                &comparison,
-                &Comparison {
-                    reviewer: format!("{}:reviewer", self.runtime.model),
-                    alignment: serde_json::from_str(&note)?,
-                },
-            )?;
         }
         let Comparison {
             reviewer,
@@ -584,6 +577,35 @@ impl Claim<'_> {
             verdict: alignment.verdict(),
             rationale: alignment.rationale(),
         })
+    }
+
+    async fn assess(
+        &self,
+        root: &Path,
+        q: &Question,
+        role: &str,
+        instructions: &'static str,
+        input: String,
+        stop: CancellationToken,
+    ) -> Result<()> {
+        let note = self
+            .report(
+                root,
+                role,
+                instructions,
+                input,
+                &q.reading(&q.recorder),
+                stop,
+            )
+            .await?;
+        let result = Comparison {
+            reviewer: format!("{}:{role}", self.runtime.model),
+            alignment: serde_json::from_str(&note)?,
+        };
+        super::pin(
+            &root.join("comparison.json"),
+            &serde_json::to_vec_pretty(&result)?,
+        )
     }
 
     pub(super) async fn report(
@@ -697,6 +719,50 @@ mod tests {
         checkpoint(&root.join("blind.json"), &compact)?;
         let small = Question::load(root)?;
         assert!(small.reading(&Readback).reference().is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn a_later_gap_survives_resume_and_an_equivalent_translation() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let root = dir.path();
+        let revision = "a".repeat(40);
+        let source = json!({"revision":revision,"passages":["Question"],"measurements":[]});
+        let packet = json!({"targets":["T"],"declarations":[{"name":"T","type":"P"}]});
+        checkpoint(&root.join("source.json"), &source)?;
+        checkpoint(&root.join("predicates.json"), &json!([]))?;
+        checkpoint(&root.join("compact.json"), &packet)?;
+        checkpoint(&root.join("blind.json"), &packet)?;
+        let mut q = Question::load(root)?;
+        let mut decision = Decision {
+            task: "q".into(),
+            declaration: None,
+            source_sha256: q.source_sha256.clone(),
+            source_revision: revision,
+            source_reading: None,
+            card: Card {
+                statement_sha256: fingerprint(&packet)?,
+                reader: "blind".into(),
+                readback: "P".into(),
+            },
+            reviewer: "reviewer".into(),
+            verdict: Verdict::Faithful,
+            rationale: "same claim".into(),
+        };
+        checkpoint(&root.join("decision.json"), &decision)?;
+        assert!(q.rejection(root, "q")?.is_none());
+        decision.verdict = Verdict::Gap;
+        decision.rationale = "The proof uses an extra hypothesis".into();
+        checkpoint(&root.join("objection.json"), &decision)?;
+        let (path, verdict) = q.rejection(root, "q")?.unwrap();
+        assert_eq!(verdict, Verdict::Gap);
+        let mut history = ReviewHistory::default();
+        assert!(matches!(history.record(path)?, Objection::Gap(_)));
+        assert_eq!(history.previous(&q)?.unwrap().0, Verdict::Gap);
+        assert!(q.rejection(root, "different").is_err());
+        q.blind["declarations"][0]["type"] = "Q".into();
+        assert!(history.previous(&q)?.is_none());
+        assert!(q.rejection(root, "q").is_err());
         Ok(())
     }
 

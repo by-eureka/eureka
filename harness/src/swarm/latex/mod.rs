@@ -62,6 +62,9 @@ pub struct Batch {
     /// Stop after comparing the proposed statement with the question.
     #[arg(long)]
     review_only: bool,
+    /// Recheck source discrepancies and the audited proof before accepting an answer.
+    #[arg(long, conflicts_with = "review_only")]
+    review_proof: bool,
     /// Publish anonymous LaTeX and PDFs to a new directory, with blanks for abstentions.
     #[arg(long, conflicts_with = "review_only", value_name = "DIR")]
     writeups: Option<PathBuf>,
@@ -100,6 +103,18 @@ struct ReviewFiles {
     strategy_findings: Vec<PathBuf>,
 }
 
+impl ReviewFiles {
+    fn disputed(&self, decision: PathBuf, verdict: Verdict) -> Outcome {
+        Outcome::Reviewed {
+            verdict,
+            review: Self {
+                decision,
+                ..self.clone()
+            },
+        }
+    }
+}
+
 #[derive(Serialize)]
 #[serde(tag = "status", rename_all = "snake_case")]
 enum Outcome {
@@ -132,6 +147,8 @@ enum Outcome {
     Verified {
         #[serde(flatten)]
         review: ReviewFiles,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        proof_review: Option<PathBuf>,
         audit: PathBuf,
         project: PathBuf,
         candidate: PathBuf,
@@ -179,6 +196,16 @@ impl Batch {
             &self.run.join("results.json"),
             &BTreeMap::<String, Outcome>::new(),
         )?;
+
+        let required = self.run.join("require-proof-review");
+        if self.review_proof {
+            pin(&required, b"1\n")?;
+        } else {
+            ensure!(
+                self.review_only || !required.try_exists()?,
+                "resume with --review-proof"
+            );
+        }
 
         let start = self.run.join("started.json");
         if !start.try_exists()? {
@@ -429,7 +456,7 @@ impl Batch {
             runtime: &self.workers.runtime,
         };
         let review_dir = dir.join("review");
-        let review = claim
+        let (decision, verdict) = claim
             .review(
                 &review_dir,
                 self.decision.as_deref(),
@@ -439,7 +466,7 @@ impl Batch {
             )
             .await?;
         let files = ReviewFiles {
-            decision: review_dir.join("decision.json"),
+            decision,
             translator_findings: target.notes.as_ref().map(|n| n.path.clone()),
             strategy_findings: Vec::new(),
         };
@@ -451,9 +478,9 @@ impl Batch {
                 refutation,
             });
         }
-        if review.verdict != Verdict::Faithful || self.review_only {
+        if verdict != Verdict::Faithful || self.review_only {
             return Ok(Outcome::Reviewed {
-                verdict: review.verdict,
+                verdict,
                 review: files,
             });
         }
@@ -498,6 +525,19 @@ impl Batch {
         let (mut strategy, mut run) = self.proof_route(&proof_claim, dir, reviewed, &stop).await?;
         loop {
             ensure!(!stop.is_cancelled(), "proof interrupted");
+            if self.review_proof && !reviewed.files.strategy_findings.is_empty() {
+                let (decision, verdict) = claim
+                    .reconsider(
+                        dir,
+                        &reviewed.files.strategy_findings,
+                        None,
+                        stop.child_token(),
+                    )
+                    .await?;
+                if verdict != Verdict::Faithful {
+                    return Ok(reviewed.files.disputed(decision, verdict));
+                }
+            }
             let selected = strategy.target(target);
             let (draft, proposed) = match &strategy {
                 Strategy::Search => (None, None),
@@ -577,6 +617,22 @@ impl Batch {
                     )
                     .await?;
                 let project = output.join("project");
+                let proof_review = if self.review_proof {
+                    let (decision, verdict) = claim
+                        .reconsider(
+                            dir,
+                            &reviewed.files.strategy_findings,
+                            Some((&audit, &project)),
+                            stop.child_token(),
+                        )
+                        .await?;
+                    if verdict != Verdict::Faithful {
+                        return Ok(reviewed.files.disputed(decision, verdict));
+                    }
+                    Some(decision)
+                } else {
+                    None
+                };
                 let writeup = if self.writeups.is_some() {
                     Some(
                         Writeup::prepare(&claim, &audit, dir, &project, self.attempts, stop)
@@ -590,6 +646,7 @@ impl Batch {
                 };
                 return Ok(Outcome::Verified {
                     review: reviewed.files.clone(),
+                    proof_review,
                     audit: output.join("audit.json"),
                     project,
                     writeup,
