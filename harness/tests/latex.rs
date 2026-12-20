@@ -564,6 +564,67 @@ async fn a_source_warning_reaches_a_reader_before_the_outline_critic() -> Result
 
 #[tokio::test]
 #[ignore = "requires development Docker image, detector and HARNESS_PACKAGES"]
+async fn the_lean_planner_can_use_only_the_remaining_experiments() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let repo = dir.path();
+    setup(repo)?;
+    let work = repo.join("work");
+    let settings = repo.join("strategy.json");
+    fs::write(
+        &settings,
+        serde_json::to_vec(&json!({
+            "provider":"worker","model":"strategist","effort":"low",
+            "max_turns":3,"max_output_tokens":1024,"lean_experiments":2,
+            "peer_questions":{"max_calls":1,"max_turns":2}
+        }))?,
+    )?;
+    let probe = |name: &str| {
+        Reply::Items(vec![call(
+            "lean_experiment",
+            name,
+            json!({"code":format!("#check Nat.{name}")}),
+        )])
+    };
+    let mut replies = reviews("faithful");
+    replies.extend([
+        probe("add"),
+        Reply::Items(vec![call(
+            "finish_report",
+            "outline",
+            json!({"outline":""}),
+        )]),
+        probe("succ"),
+        sketch(json!([]), SOLUTION),
+    ]);
+    let model = Model::new(replies, false).await;
+    let opts = [
+        "--math-planner",
+        settings.to_str().unwrap(),
+        "--decompose",
+        "2",
+    ];
+    let out = run_with(repo, &work, &model.client.config.base_url, &opts).await?;
+    assert!(out.status.success());
+    let calls = model.finish().await;
+    assert_eq!(calls.len(), 7);
+    assert!(calls[3]["tools"].to_string().contains("ask_peer"));
+    assert!(
+        calls[4]["input"]
+            .to_string()
+            .contains("experiments remaining: 1")
+    );
+    let tools = calls[5]["tools"].as_array().unwrap();
+    assert_eq!(tools.len(), 2);
+    assert_eq!(tools[1]["name"], "lean_experiment");
+    let feedback = calls[6]["input"].to_string();
+    assert!(feedback.contains("experiments remaining: 0") && feedback.contains("Nat.succ"));
+    assert_eq!(calls[6]["tools"].as_array().unwrap().len(), 1);
+    assert_eq!(result(&work)?["status"], "verified");
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires development Docker image, detector and HARNESS_PACKAGES"]
 async fn a_planning_limit_leaves_room_to_prove_but_a_late_objection_blocks_release() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let repo = dir.path();

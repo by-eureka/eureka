@@ -95,12 +95,14 @@ fn a_strategy_proposal_must_pass_the_same_checks_as_a_workers_plan() -> Result<(
         original: &plan,
         limit: 1,
         prior: None,
+        lean: Default::default(),
     };
     assert_eq!(planner.question()?, "q.tex");
+    let question = "Show that adding zero changes every natural number.";
     let form = Mathematics {
         tools: Research::default(),
         planner: &planner,
-        question: "Show that adding zero changes every natural number.",
+        question,
     };
     assert!(matches!(form.kind(), ReportKind::Mathematics(_)));
     assert_eq!(form.schema()["required"], json!(["outline"]));
@@ -163,7 +165,7 @@ fn a_strategy_proposal_must_pass_the_same_checks_as_a_workers_plan() -> Result<(
     let form = Mathematics {
         tools: Research::default(),
         planner: &only_advice,
-        question: form.question,
+        question,
     };
     assert!(form.schema()["properties"].get("proposal").is_none());
     assert!(form.accept(packet).is_err());
@@ -243,12 +245,12 @@ async fn resume_counts_interrupted_consultations_and_preserves_separate_objectio
 
 #[test]
 fn an_outline_review_can_only_append_an_observation_to_the_same_argument() -> Result<()> {
-    let form = Observation::Review(None);
+    let form = Observation::Review(LeanTools::default());
     let instructions = form.kind();
     let ReportKind::OutlineReview(tools) = instructions else {
         panic!()
     };
-    assert!(tools.library.is_none() && tools.web_search.is_none());
+    assert!(tools.library.is_none() && tools.experiments.is_none());
     assert!(form.accept(json!({"lemmas":[]})).is_err());
     assert_eq!(form.accept(json!({"note":""}))?, "");
     assert!(form.accept(json!({"note":"x".repeat(32769)})).is_err());

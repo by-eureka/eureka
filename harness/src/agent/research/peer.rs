@@ -1,7 +1,7 @@
 //! A strategist can ask a worker about one mathematical obstacle and attach
 //! the locked Lean files. A worker can share the Lean experiment allowance,
 //! but cannot consult more peers, choose a provider or edit a plan.
-use super::{Experiments, Research};
+use super::LeanTools;
 use crate::{
     agent::{self, Report, ReportKind},
     beam::ToolSpec,
@@ -16,10 +16,7 @@ use std::{
     fs,
     num::{NonZeroU32, NonZeroUsize},
     path::PathBuf,
-    sync::{
-        Arc,
-        atomic::{AtomicU32, Ordering},
-    },
+    sync::atomic::{AtomicU32, Ordering},
 };
 use tokio_util::sync::CancellationToken;
 
@@ -92,7 +89,7 @@ impl Peers {
     pub(super) async fn ask(
         &self,
         args: Value,
-        experiments: Option<Arc<Experiments>>,
+        lean: LeanTools,
         stop: &CancellationToken,
     ) -> Result<String> {
         let Request {
@@ -129,7 +126,7 @@ impl Peers {
             self.limits.max_turns.get(),
             INSTRUCTIONS,
             &packet,
-            &Observation::Reply(experiments),
+            &Observation::Reply(lean),
             &dir,
             stop,
         ))
@@ -145,19 +142,15 @@ impl Peers {
 }
 
 pub enum Observation {
-    Review(Option<Arc<Experiments>>),
-    Reply(Option<Arc<Experiments>>),
+    Review(LeanTools),
+    Reply(LeanTools),
 }
 
 impl Report for Observation {
     fn kind(&self) -> ReportKind {
-        let tools = |experiments: &Option<Arc<Experiments>>| Research {
-            experiments: experiments.clone(),
-            ..Research::default()
-        };
         match self {
-            Self::Review(lean) => ReportKind::OutlineReview(tools(lean)),
-            Self::Reply(lean) => ReportKind::PeerReply(tools(lean)),
+            Self::Review(lean) => ReportKind::OutlineReview(lean.clone()),
+            Self::Reply(lean) => ReportKind::PeerReply(lean.clone()),
         }
     }
 

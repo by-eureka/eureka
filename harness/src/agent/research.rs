@@ -19,24 +19,40 @@ pub use library::Library;
 pub use papers::{PaperSearch, PaperSession};
 pub use peer::{Observation, PeerLimits, Peers};
 
+/// Local capabilities shared within a planning session. Passing this to a
+/// peer or a Lean planner never grants another delegation or network access.
+#[derive(Default, Clone)]
+pub struct LeanTools {
+    pub library: Option<Library>,
+    pub experiments: Option<Arc<Experiments>>,
+}
+
 #[derive(Default, Clone)]
 pub struct Research {
-    pub library: Option<Library>,
+    pub lean: LeanTools,
     pub papers: Option<Arc<PaperSession>>,
     pub web_search: Option<WebSearch>,
-    pub experiments: Option<Arc<Experiments>>,
     pub peers: Option<Arc<Peers>>,
+}
+
+impl From<LeanTools> for Research {
+    fn from(lean: LeanTools) -> Self {
+        Self {
+            lean,
+            ..Self::default()
+        }
+    }
 }
 
 impl Research {
     pub(super) fn offer(&self, tools: &mut Vec<Value>) {
-        if let Some(library) = &self.library {
+        if let Some(library) = &self.lean.library {
             tools.push(definition(&library.spec()));
         }
         if let Some(papers) = &self.papers {
             papers.offer(tools);
         }
-        if let Some(spec) = self.experiments.as_ref().and_then(|lean| lean.spec()) {
+        if let Some(spec) = self.lean.experiments.as_ref().and_then(|lean| lean.spec()) {
             tools.push(definition(&spec));
         }
         if let Some(spec) = self.peers.as_ref().and_then(|peers| peers.spec()) {
@@ -50,7 +66,7 @@ impl Research {
         args: Value,
         stop: &CancellationToken,
     ) -> Result<String> {
-        if let ("search_library", Some(library)) = (name, &self.library) {
+        if let ("search_library", Some(library)) = (name, &self.lean.library) {
             return library.search(args).await;
         }
         if let ("search_papers" | "fetch_paper", Some(papers)) = (name, &self.papers) {
@@ -60,11 +76,11 @@ impl Research {
                 reply = papers.call(name, args) => reply,
             };
         }
-        if let ("lean_experiment", Some(lean)) = (name, &self.experiments) {
+        if let ("lean_experiment", Some(lean)) = (name, &self.lean.experiments) {
             return lean.run(args, stop).await;
         }
         if let ("ask_peer", Some(peers)) = (name, &self.peers) {
-            return peers.ask(args, self.experiments.clone(), stop).await;
+            return peers.ask(args, self.lean.clone(), stop).await;
         }
         bail!("unknown tool `{name}`")
     }

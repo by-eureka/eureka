@@ -1,10 +1,10 @@
 //! An outline can contain a false intermediate claim that never appears in
 //! the reduction. Give a worker a fresh look before choosing Lean statements.
 //! Its note travels with the outline and has no authority over a task.
-use super::{Claim, Experiments, Observation, Receipt, Session, agent, pin, validate_text};
+use super::{Claim, LeanTools, Observation, Receipt, Session, agent, pin, validate_text};
 use anyhow::{Result, ensure};
 use serde_json::{Value, json};
-use std::{fs, io::BufReader, num::NonZeroUsize, path::Path, sync::Arc};
+use std::{fs, io::BufReader, num::NonZeroUsize, path::Path};
 use tokio_util::sync::CancellationToken;
 
 const INSTRUCTIONS: &str = "Try to break the most doubtful step of the proposed argument \
@@ -22,7 +22,7 @@ pub(super) async fn examine(
     packet: &Value,
     outline: &str,
     turns: NonZeroUsize,
-    experiments: Option<Arc<Experiments>>,
+    lean: LeanTools,
     stop: &CancellationToken,
 ) -> Result<()> {
     let dir = path.join("critique");
@@ -41,7 +41,7 @@ pub(super) async fn examine(
         turns.get(),
         INSTRUCTIONS,
         &prompt,
-        &Observation::Review(experiments),
+        &Observation::Review(lean),
         &dir,
         stop,
     )

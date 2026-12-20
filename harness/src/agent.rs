@@ -21,7 +21,7 @@ use std::time::Instant;
 use tokio_util::sync::CancellationToken;
 
 pub mod research;
-use research::Research;
+use research::{LeanTools, Research};
 
 #[derive(Clone, Debug)]
 pub struct AgentConfig {
@@ -112,9 +112,9 @@ pub trait Reference: Sync {
 pub enum ReportKind {
     Reading,
     Mathematics(Research),
-    OutlineReview(Research),
-    PeerReply(Research),
-    ProofPlan,
+    OutlineReview(LeanTools),
+    PeerReply(LeanTools),
+    ProofPlan(LeanTools),
     Writeup,
 }
 
@@ -165,9 +165,9 @@ pub async fn report(
     let (role, workflow, research) = match form.kind() {
         ReportKind::Reading => ("Reader", "review", None),
         ReportKind::Mathematics(tools) => ("Mathematician", "outline", Some(tools)),
-        ReportKind::OutlineReview(tools) => ("Reviewer", "check_outline", Some(tools)),
-        ReportKind::PeerReply(tools) => ("Peer", "answer_question", Some(tools)),
-        ReportKind::ProofPlan => ("Planner", "decompose", None),
+        ReportKind::OutlineReview(tools) => ("Reviewer", "check_outline", Some(tools.into())),
+        ReportKind::PeerReply(tools) => ("Peer", "answer_question", Some(tools.into())),
+        ReportKind::ProofPlan(tools) => ("Planner", "decompose", Some(tools.into())),
         ReportKind::Writeup => ("Author", "writeup", None),
     };
     let session = Session {
@@ -308,7 +308,7 @@ async fn run_loop(
         if let Tools::Report(form, research) = ctx.tools {
             specs.truncate(1);
             if remaining == 1 && research.is_some() {
-                items.push(Item::user("Last turn. Use finish_report now with the argument or gap you found. An empty report is fine."));
+                items.push(Item::user("Last turn. Use finish_report now."));
             } else if remaining > 1 {
                 if let Some(research) = research {
                     research.offer(&mut specs);

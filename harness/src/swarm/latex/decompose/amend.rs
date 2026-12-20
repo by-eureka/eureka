@@ -13,6 +13,7 @@ use tokio_util::sync::CancellationToken;
 
 const INSTRUCTIONS: &str = "Revise the Lean plan in repair.previous. \
     Read repair.diagnostics. Check missing task IDs and fix independent errors in the same pass. \
+    If a name or type is uncertain, use the local Lean tools when available. \
     The harness generates Proofs.Accepted imports. Omit them from the Lean files. \
     For local errors, call finish_report with just amend. Keep the rest of the plan intact. \
     Give each changed file's ID, its edits and any changed imports. Leave open proofs to the workers. \
@@ -279,7 +280,7 @@ impl<'a> Repair<'a> {
 
 impl Report for Repair<'_> {
     fn kind(&self) -> ReportKind {
-        ReportKind::ProofPlan
+        self.planner.kind()
     }
 
     fn description(&self) -> &str {
@@ -306,7 +307,7 @@ impl Report for Repair<'_> {
 
 impl Report for Review<'_> {
     fn kind(&self) -> ReportKind {
-        ReportKind::ProofPlan
+        self.0.kind()
     }
 
     fn description(&self) -> &str {
@@ -355,6 +356,7 @@ mod tests {
             root: "goal",
             limit: 2,
             prior: None,
+            lean: Default::default(),
         };
         let context = Feedback::context(&planner, "question")?;
         let first: Sketch = serde_json::from_value(json!({
@@ -409,6 +411,7 @@ mod tests {
             root: "goal",
             limit: 2,
             prior: None,
+            lean: Default::default(),
         };
         let previous: Sketch = serde_json::from_value(json!({
             "lemmas":[{"id":"step","theorem":"addOne",
@@ -446,6 +449,7 @@ mod tests {
             root: "goal",
             limit: 2,
             prior: None,
+            lean: Default::default(),
         };
         let sketch = json!({
             "lemmas":[
@@ -456,7 +460,7 @@ mod tests {
         });
         let previous = serde_json::from_value(sketch.clone())?;
         let form = Repair::new(&planner, &previous, Path::new("."))?;
-        assert!(matches!(form.kind(), ReportKind::ProofPlan));
+        assert!(matches!(form.kind(), ReportKind::ProofPlan(_)));
         assert!(form.description().contains("amend"));
         assert!(form.schema()["properties"]["amend"].is_object());
         let edit = json!({"amend":[

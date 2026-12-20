@@ -7,7 +7,7 @@ use anyhow::{Context, Result, ensure};
 use harness::{
     agent::{
         self, Report, ReportKind,
-        research::{Experiments, Observation, Peers, Research},
+        research::{Experiments, LeanTools, Observation, Peers, Research},
     },
     campaign::{plan::digest, review::validate_text},
     storage::{StagedDir, pin},
@@ -310,7 +310,7 @@ impl<'a> Reviewed<'a> {
         settings: &Settings,
         claim: &Claim<'_>,
         dir: &Path,
-        planner: &Planner<'_>,
+        planner: &mut Planner<'_>,
         packet: &Value,
         stop: &CancellationToken,
     ) -> Result<Option<Advice>> {
@@ -320,8 +320,21 @@ impl<'a> Reviewed<'a> {
         }
         ensure!(!stop.is_cancelled(), "mathematical planning interrupted");
         let client = settings.client(claim)?;
+        // Create the allowance only for a fresh consultation. Peers, critique
+        // and subsequent Lean plan repairs all draw on this same counter.
+        planner.lean.experiments = settings.lean_experiments.map(|limit| {
+            Experiments::new(
+                planner.original.profile.clone(),
+                claim.runtime.image.clone(),
+                claim.runtime.packages.clone(),
+                claim.runtime.memory_mib,
+                claim.runtime.cpus,
+                limit,
+            )
+            .into()
+        });
         let tools = Research {
-            library: claim.runtime.library.clone(),
+            lean: planner.lean.clone(),
             papers: settings.deepseek_papers.map(|s| s.session()).transpose()?,
             web_search: settings.web_search.clone(),
             peers: if let Some(limits) = settings.peer_questions {
@@ -333,20 +346,9 @@ impl<'a> Reviewed<'a> {
             } else {
                 None
             },
-            experiments: settings.lean_experiments.map(|limit| {
-                Experiments::new(
-                    planner.original.profile.clone(),
-                    claim.runtime.image.clone(),
-                    claim.runtime.packages.clone(),
-                    claim.runtime.memory_mib,
-                    claim.runtime.cpus,
-                    limit,
-                )
-                .into()
-            }),
         };
         let mut prompt = packet.clone();
-        if let Some(library) = &tools.library {
+        if let Some(library) = &tools.lean.library {
             prompt["available_libraries"] = json!(library.versions());
         }
         let prompt = prompt.to_string();
@@ -356,7 +358,6 @@ impl<'a> Reviewed<'a> {
             "{}: planning the argument with {}",
             self.target.id, settings.model
         );
-        let experiments = tools.experiments.clone();
         let answer = agent::report(
             &client,
             settings.max_turns.get(),
@@ -395,7 +396,7 @@ impl<'a> Reviewed<'a> {
                 packet,
                 &reply.outline,
                 turns,
-                experiments,
+                planner.lean.clone(),
                 stop,
             )
             .await?;

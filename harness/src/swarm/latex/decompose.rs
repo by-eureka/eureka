@@ -3,7 +3,7 @@
 use super::{Batch, Plan, Target, pin, review::Claim};
 use anyhow::{Context, Result, ensure};
 use harness::{
-    agent::{Report, ReportKind},
+    agent::{Report, ReportKind, research::LeanTools},
     campaign::{
         import_header,
         plan::{Ready, Task},
@@ -36,6 +36,7 @@ const INSTRUCTIONS: &str = "Prove the original Lean theorem from smaller lemmas.
     Each worker sees the project profile, its own hint and the lemmas it imports by task ID. \
     Give it the key idea when you have one. Read each proposed theorem in isolation. \
     Are all hypotheses that its proof needs explicit? Test doubtful claims on small cases. \
+    When available, check unfamiliar names and signatures with the local Lean tools. \
     Name one theorem per lemma file. You may prove it using its imports. Leave it open if a \
     worker should prove it. Prove any other helpers in full. \
     The kernel checks the reduction before work starts. Use only propext, Classical.choice \
@@ -69,6 +70,7 @@ struct Planner<'a> {
     root: &'a str,
     limit: u8,
     prior: Option<Replan<'a>>,
+    lean: LeanTools,
 }
 
 /// For each immediately workable lemma, list the other open lemmas waiting
@@ -313,7 +315,7 @@ impl Planner<'_> {
 
 impl Report for Planner<'_> {
     fn kind(&self) -> ReportKind {
-        ReportKind::ProofPlan
+        ReportKind::ProofPlan(self.lean.clone())
     }
 
     fn description(&self) -> &str {
@@ -399,11 +401,15 @@ impl Batch {
         let target = reviewed.target;
         let (plan, hash) = Plan::load(&target.plan, claim.repo)?;
         ensure!(hash == target.hash, "question changed before planning");
-        let planner = Planner {
+        let mut planner = Planner {
             original: &plan,
             root: &target.id,
             limit: self.decompose,
             prior,
+            lean: LeanTools {
+                library: claim.runtime.library.clone(),
+                experiments: None,
+            },
         };
         if resuming {
             let sketch: Sketch = serde_json::from_slice(&fs::read(saved)?)?;
@@ -426,7 +432,7 @@ impl Batch {
             && let Some(settings) = self.math_planner.as_ref()
         {
             advice = reviewed
-                .consult(settings, claim, dir, &planner, &packet, stop)
+                .consult(settings, claim, dir, &mut planner, &packet, stop)
                 .await?;
         }
         if self.decompose == 0 {
@@ -583,6 +589,7 @@ mod tests {
             root: "root",
             limit: 2,
             prior: None,
+            lean: LeanTools::default(),
         };
         let lemma = json!({"id":"base","theorem":"aux","lean":"theorem aux : True := by sorry"});
         let dependent = json!({"id":"step","theorem":"nextStep","lean":"theorem nextStep : True := by sorry", "imports":["base"]});

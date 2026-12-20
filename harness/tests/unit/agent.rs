@@ -455,10 +455,8 @@ async fn unsupported_hosted_search_stops_before_the_first_planner_turn() -> Resu
     Ok(())
 }
 
-#[tokio::test]
-async fn a_mathematical_planner_has_bounded_read_only_search_and_keeps_citations() -> Result<()> {
-    let dir = tempfile::tempdir()?;
-    let path = dir.path().join("index.sqlite");
+fn sample_library(dir: &std::path::Path) -> Result<research::Library> {
+    let path = dir.join("index.sqlite");
     assert!(research::Library::open(path.clone()).is_err());
     assert!(!path.exists());
     rusqlite::Connection::open(&path)?.execute_batch(
@@ -468,7 +466,13 @@ async fn a_mathematical_planner_has_bounded_read_only_search_and_keeps_citations
          INSERT INTO library VALUES ('nat','sum','theorem nat_sum','Mathlib/Nat.lean:10'),
                                     ('nat','sum','theorem other','TauCeti/Sum.lean:11');",
     )?;
-    let library = research::Library::open(path)?;
+    research::Library::open(path)
+}
+
+#[tokio::test]
+async fn a_mathematical_planner_has_bounded_read_only_search_and_keeps_citations() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let library = sample_library(dir.path())?;
     assert_eq!(library.versions()["Mathlib"], "v1");
     let answer = library
         .search(json!({"query":"nat partial","library":"TauCeti"}))
@@ -490,7 +494,10 @@ async fn a_mathematical_planner_has_bounded_read_only_search_and_keeps_citations
         serde_json::from_value(json!({"max_calls":2,"allowed_domains":["example.org"]}))?;
     web.validate()?;
     let plan = Plan(Research {
-        library: Some(library),
+        lean: research::LeanTools {
+            library: Some(library),
+            experiments: None,
+        },
         web_search: Some(web),
         ..Research::default()
     });
@@ -583,7 +590,10 @@ async fn an_outline_reviewer_can_leave_the_argument_alone() -> Result<()> {
         1.0,
         1.try_into()?,
     );
-    let reviewer = research::Observation::Review(Some(experiments.into()));
+    let reviewer = research::Observation::Review(research::LeanTools {
+        library: None,
+        experiments: Some(experiments.into()),
+    });
     let model = Model::new(
         vec![
             Reply::Items(vec![
@@ -621,11 +631,11 @@ async fn an_outline_reviewer_can_leave_the_argument_alone() -> Result<()> {
 }
 
 #[tokio::test]
-async fn a_planner_can_decline_a_split_without_a_workspace_or_submission() -> Result<()> {
-    struct Planner;
+async fn a_lean_planner_can_check_a_signature_without_any_external_tools() -> Result<()> {
+    struct Planner(research::LeanTools);
     impl Report for Planner {
         fn kind(&self) -> ReportKind {
-            ReportKind::ProofPlan
+            ReportKind::ProofPlan(self.0.clone())
         }
         fn description(&self) -> &str {
             "Propose useful lemmas."
@@ -639,27 +649,42 @@ async fn a_planner_can_decline_a_split_without_a_workspace_or_submission() -> Re
     }
     let dir = tempfile::tempdir()?;
     let decline = json!({"lemmas":[]});
+    let planner = Planner(research::LeanTools {
+        library: Some(sample_library(dir.path())?),
+        experiments: None,
+    });
     let model = Model::new(
-        vec![Reply::Items(vec![call(
-            "finish_report",
-            "plan",
-            decline.clone(),
-        )])],
+        vec![
+            Reply::Items(vec![
+                call(
+                    "search_library",
+                    "lookup",
+                    json!({"query":"nat sum","library":"TauCeti"}),
+                ),
+                call("ask_peer", "unavailable", json!({"question":"test"})),
+            ]),
+            Reply::Items(vec![call("finish_report", "plan", decline.clone())]),
+        ],
         false,
     )
     .await;
     let note = report(
         &model.client,
-        1,
+        2,
         "Plan",
         "theorem",
-        &Planner,
+        &planner,
         dir.path(),
         &CancellationToken::new(),
     )
     .await?;
     let requests = model.finish().await;
-    assert_eq!(requests[0]["tools"].as_array().unwrap().len(), 1);
+    let tools = requests[0]["tools"].as_array().unwrap();
+    assert_eq!(tools.len(), 2);
+    assert_eq!(tools[1]["name"], "search_library");
+    let reply = requests[1]["input"].to_string();
+    assert!(reply.contains("TauCeti/Sum.lean") && reply.contains("unknown tool"));
+    assert_eq!(requests[1]["tools"].as_array().unwrap().len(), 1);
     assert_eq!(note, decline.to_string());
     let route: Value = serde_json::from_slice(&fs::read(dir.path().join("routing.json"))?)?;
     assert_eq!(route["role"], "Planner");
