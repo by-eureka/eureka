@@ -237,13 +237,23 @@ impl Retired {
             .map(|task| self.premise(task))
             .collect::<Result<Vec<_>>>()?;
         let mut packet = json!({"lemmas":lemmas});
-        for (id, record) in &self.source.report.tasks {
+        for task in &self.source.plan.tasks {
+            let id = &task.id;
+            let record = &self.source.report.tasks[id];
             if matches!(
                 record.status,
                 Status::Failed | Status::Inconclusive | Status::Refuted | Status::NeedsPlan
-            ) && let Some(attempt) = latest(&self.source.run, record)?
-            {
-                packet["last_attempts"][id] = json!(attempt);
+            ) {
+                if let Some(attempt) = latest(&self.source.run, record)? {
+                    packet["last_attempts"][id] = json!(attempt);
+                }
+                // The handoff describes progress on the proof. A separate
+                // finding can explain why that proof would miss the question.
+                if let Some(notes) =
+                    findings::previous(&self.source.run, record, task, &self.source.plan.revision)?
+                {
+                    packet["unverified_observations"][id] = json!(notes.flags);
+                }
             }
             if let Some(note) = &record.challenge_note {
                 packet["unverified_challenges"][id] = json!(note);
@@ -690,6 +700,10 @@ mod tests {
         });
         checkpoint(&file, &note)?;
         assert!(stalled(&state)?);
+        let observed = Retired::open(&repo, &target, &run, &proposed)?.unwrap();
+        let packet = observed.feedback()?;
+        assert_eq!(packet["unverified_observations"]["step"], note["findings"]);
+        assert!(packet.get("unverified_counterexamples").is_none());
         note["findings"][0]["counterexample"] = true.into();
         checkpoint(&file, &note)?;
         assert!(!stalled(&state)?);
