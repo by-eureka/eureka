@@ -160,6 +160,8 @@ Only the strategist gets the paper tools. The controller sends a short search qu
 
 Use `--proof-tokens N` to share a worker output allowance across proof planning, provers, helpers, counterexample searches, repairs and compaction for one question. This includes strategy with the worker provider, replies to the strategist and reviews of mathematical outlines. Translation, review, article writing and a separately configured OpenAI strategist have their own costs. The ledger records both reported tokens and charges. A request reserves its maximum before dispatch and returns the unused part once usage arrives. An interrupted stream can leave the whole reservation charged. Omit the flag to keep a previous limit on resume, or pass a larger total to continue. Usage carries over.
 
+Use the final model endpoint in `--base-url`. The client stops on HTTP redirects. A failure to establish a connection releases the reservation and appears as a connection failure in `request_retry`. A connection lost after dispatch keeps the reservation, even if the client never received response headers.
+
 When a proof limit applies, each planning pass and counterexample search leaves a third of the remaining balance available for proof work. This limits what the exploratory session can spend. Concurrent workers can use that balance immediately. If an optional revision runs out of tokens, the last viable checked split remains available.
 
 ### Ask for a proof plan

@@ -37,7 +37,7 @@ BASE_URL=https://gateway.example/v1 MODEL=served-model NO_BEARER_AUTH=true \
   scripts/run.sh examples/simple runs/gateway --header-env X-Tapis-Token=TAPIS_TOKEN
 ```
 
-If LiteLLM also requires a bearer key, omit `NO_BEARER_AUTH` and supply the LiteLLM key through `API_KEY_FILE`. Each `--header-env HEADER=ENV_VAR` reads its value on the controller. Use the gateway's final URL because requests with custom headers do not follow redirects. Pass the same header flags when calling `scripts/restart.sh`. The `TAPIS_TOKEN_FILE` configured for provisioning proof pods is independent of model authentication.
+If LiteLLM also requires a bearer key, omit `NO_BEARER_AUTH` and supply the LiteLLM key through `API_KEY_FILE`. Each `--header-env HEADER=ENV_VAR` reads its value on the controller. Use the gateway's final URL. Model requests stop on redirects to keep the prompt and credentials on the configured endpoint. Pass the same header flags when calling `scripts/restart.sh`. The `TAPIS_TOKEN_FILE` configured for provisioning proof pods is independent of model authentication.
 
 ## Nix environment for CRAFT
 

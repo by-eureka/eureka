@@ -310,7 +310,7 @@ impl Completion {
         };
         match self.resolve(status).ok()? {
             Attempt::Done(completion) => Some(completion),
-            Attempt::Retry(_) => None,
+            Attempt::Retry(_) | Attempt::NotSent(_) => None,
         }
     }
 
@@ -483,14 +483,17 @@ enum StreamEvent {
 enum Attempt {
     Done(Completion),
     Retry(String),
+    /// Connecting failed before the provider could receive this request.
+    NotSent(String),
 }
 
-/// Missing usage and interrupted streams keep their full reservation. Only
-/// explicit usage or a rejected input can release tokens for the next turn.
+/// Once dispatched, a missing usage report or a broken stream keeps the
+/// reservation. A failed connection cannot have generated any tokens.
 fn reported_tokens(result: &Result<Attempt>) -> Option<u64> {
     match result {
         Ok(Attempt::Done(c)) => c.response.as_ref()?["usage"]["output_tokens"].as_u64(),
         Ok(Attempt::Retry(_)) => None,
+        Ok(Attempt::NotSent(_)) => Some(0),
         Err(error) => error.downcast_ref::<ContextLengthExceeded>()?.generated,
     }
 }
@@ -544,13 +547,11 @@ impl Client {
                 || !extra_headers.contains_key(reqwest::header::AUTHORIZATION),
             "pass --no-bearer-auth to supply an explicit Authorization header"
         );
-        // reqwest strips standard credentials on cross-origin redirects, but custom
-        // gateway headers can have arbitrary names. Send them only to the configured URL.
-        let mut builder = reqwest::Client::builder();
-        if !extra_headers.is_empty() {
-            builder = builder.redirect(reqwest::redirect::Policy::none());
-        }
-        let http = builder
+        // A failed connection after a redirect would look like an unsent
+        // request even though the first server received the prompt. Keep
+        // the prompt and all gateway headers on the configured endpoint.
+        let http = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
             .connect_timeout(Duration::from_secs(30))
             // Also bound silent waits for headers and HTTP error bodies. Each
             // successful read resets this timer; it is not a total deadline.
@@ -722,7 +723,7 @@ impl Client {
             trace.event(id, "request_end", serde_json::json!({"try": attempt + 1, "error": response.as_ref().err().map(|e| format!("{e:#}"))}));
             match response? {
                 Attempt::Done(c) => return Ok(c),
-                Attempt::Retry(reason) => {
+                Attempt::Retry(reason) | Attempt::NotSent(reason) => {
                     trace.event(
                         id,
                         "request_retry",
@@ -747,6 +748,7 @@ impl Client {
     ) -> Result<Attempt> {
         let response = match self.http.execute(request).await {
             Ok(r) => r,
+            Err(e) if e.is_connect() => return Ok(Attempt::NotSent(format!("connect: {e}"))),
             Err(e) => return Ok(Attempt::Retry(format!("transport: {e}"))),
         };
         let status = response.status();

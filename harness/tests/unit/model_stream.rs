@@ -495,6 +495,70 @@ data: [DONE]
 }
 
 #[tokio::test]
+async fn a_refused_connection_leaves_the_proof_budget_for_a_retry() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let ledger = dir.path().join("ledger.json");
+    let trace = Trace::open(&dir.path().join("trace.jsonl"))?;
+    // Keep the port bound but do not listen. No other process can accept the request.
+    let socket = tokio::net::TcpSocket::new_v4()?;
+    socket.bind("127.0.0.1:0".parse()?)?;
+    let mut client = Client::new(ModelConfig {
+        base_url: format!("http://{}/v1", socket.local_addr()?),
+        max_attempts: 2,
+        ..crate::model_fixture::config(Wire::Chat)
+    })?;
+    client.budget = OutputBudget::open(ledger.clone(), Some(10))?;
+    let body = client.body("rules", &[], &[], None);
+    let error = client.complete(&body, &trace, "t", None).await.unwrap_err();
+    assert_eq!(OutputBudget::open(ledger, None)?.unwrap().remaining(), 10);
+    assert!(error.to_string().contains("after 2 attempts"), "{error:#}");
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_drop_after_dispatch_keeps_the_reservation_even_without_headers() -> Result<()> {
+    let mut model = Model::on_wire(Wire::Chat, vec![Reply::DisconnectBeforeHeaders], false).await;
+    let dir = tempfile::tempdir()?;
+    let trace = Trace::open(&dir.path().join("trace.jsonl"))?;
+    model.client.budget = OutputBudget::open(dir.path().join("budget.json"), Some(10))?;
+    let body = model.client.body("rules", &[], &[], None);
+    assert!(
+        model
+            .client
+            .complete(&body, &trace, "t", None)
+            .await
+            .is_err()
+    );
+    assert!(model.client.budget.as_ref().unwrap().exhausted());
+    assert_eq!(model.finish().await.len(), 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn redirect_to_an_unreachable_server_is_still_a_dispatched_request() -> Result<()> {
+    let socket = tokio::net::TcpSocket::new_v4()?;
+    socket.bind("127.0.0.1:0".parse()?)?;
+    let redirect = Reply::Redirect {
+        location: format!("http://{}/redirected", socket.local_addr()?),
+        expected_header: "content-type: application/json",
+    };
+    let mut model = Model::new(vec![redirect], false).await;
+    let dir = tempfile::tempdir()?;
+    let trace = Trace::open(&dir.path().join("trace.jsonl"))?;
+    model.client.budget = OutputBudget::open(dir.path().join("budget.json"), Some(10))?;
+    let body = model.client.body("rules", &[], &[], None);
+    let error = model
+        .client
+        .complete(&body, &trace, "t", None)
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("HTTP 307"), "{error:#}");
+    assert!(model.client.budget.as_ref().unwrap().exhausted());
+    assert_eq!(model.finish().await.len(), 1);
+    Ok(())
+}
+
+#[tokio::test]
 async fn a_withdrawn_key_stops_before_dispatch_and_releases_the_reservation() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let trace = Trace::open(&dir.path().join("trace.jsonl"))?;
