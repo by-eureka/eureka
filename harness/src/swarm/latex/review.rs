@@ -28,7 +28,7 @@ use tokio_util::sync::CancellationToken;
 mod definitions;
 mod expressions;
 mod reconsider;
-pub(super) use reconsider::Dispute;
+pub(super) use reconsider::{Dispute, Trigger};
 
 const READ_LEAN: &str = "Translate the target into a textbook theorem for a mathematician who \
     does not read Lean. Explain local definitions where they are used, so the reader can tell \

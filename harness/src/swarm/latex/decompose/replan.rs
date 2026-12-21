@@ -2,6 +2,7 @@
 use super::{Batch, Claim, Lemma, Reviewed, Sketch, Strategy, Target};
 use crate::swarm::{
     findings,
+    latex::review::Trigger,
     revision::{Prior, revise},
     scheduler::Challenge,
 };
@@ -138,6 +139,29 @@ impl Reason {
 }
 
 impl Retired {
+    /// A lemma can be wrong even when the original translation is exact.
+    /// Only ask the reader about findings attached to the root itself.
+    fn root_observations(&self, root: &str) -> Result<Option<Vec<findings::Flag>>> {
+        if !self.proposed.is_empty() {
+            return Ok(None);
+        }
+        let prior = &self.source;
+        let record = &prior.report.tasks[root];
+        if record.status != Status::NeedsPlan {
+            return findings::disputed(&prior.run, record);
+        }
+        let task = prior
+            .plan
+            .tasks
+            .iter()
+            .find(|t| t.id == root)
+            .context("missing root")?;
+        Ok(
+            findings::previous(&prior.run, record, task, &prior.plan.revision)?
+                .map(|notes| notes.flags),
+        )
+    }
+
     /// Plan repair may continue across new attempts on the same obligations.
     /// A changed contract, new proof or refutation needs a fresh proposal.
     pub(super) fn obligations(&self) -> impl Serialize {
@@ -432,6 +456,9 @@ impl Batch {
                 if self.decompose == 0 || fallback.try_exists()? {
                     return Ok((Strategy::Search, fallback));
                 }
+                if let Some(flags) = previous.root_observations(&original.id)? {
+                    reviewed.reconsider(Trigger::Worker(flags), stop).await?;
+                }
                 fs::create_dir_all(&next)?;
             }
 
@@ -722,6 +749,7 @@ mod tests {
         let dispute = Retired::open(&repo, &target, &run, &proposed)?.unwrap();
         assert!(dispute.viable() && dispute.has_draft());
         assert!(!dispute.needs_challenge(Challenge::OnFirstStall));
+        assert!(dispute.root_observations("root")?.is_none());
         let packet = dispute.feedback()?;
         assert_eq!(
             packet["unverified_counterexamples"]["step"],

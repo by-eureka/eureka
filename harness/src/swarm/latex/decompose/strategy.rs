@@ -2,7 +2,7 @@
 //! The model can decline, advise the workers or propose a Lean reduction.
 //! Only the ordinary reduction checker can authorize new work.
 use super::{Claim, Planner, Sketch, Target};
-use crate::swarm::latex::ReviewFiles;
+use crate::swarm::latex::{ReviewFiles, review::Trigger};
 use anyhow::{Context, Result, ensure};
 use harness::{
     agent::{
@@ -14,7 +14,10 @@ use harness::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::{fs, path::Path};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+};
 use tokio_util::sync::CancellationToken;
 
 mod critique;
@@ -242,6 +245,25 @@ impl<'a> Reviewed<'a> {
         self.outline.take()
     }
 
+    pub(in crate::swarm::latex) async fn reconsider(
+        &self,
+        trigger: Trigger<'_>,
+        stop: &CancellationToken,
+    ) -> Result<Option<PathBuf>> {
+        let Some(reviewer) = self.reviewer else {
+            return Ok(None);
+        };
+        reviewer
+            .reconsider(
+                self.dir,
+                &self.files.strategy_findings,
+                trigger,
+                stop.child_token(),
+            )
+            .await
+            .map(Some)
+    }
+
     async fn check_source(
         &mut self,
         path: &Path,
@@ -255,16 +277,7 @@ impl<'a> Reviewed<'a> {
                 self.target.id,
                 path.display()
             );
-            if let Some(reviewer) = self.reviewer {
-                reviewer
-                    .reconsider(
-                        self.dir,
-                        &self.files.strategy_findings,
-                        None,
-                        stop.child_token(),
-                    )
-                    .await?;
-            }
+            self.reconsider(Trigger::Strategy, stop).await?;
         }
         Ok(())
     }

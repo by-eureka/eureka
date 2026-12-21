@@ -556,6 +556,55 @@ async fn review_precedes_proof_and_the_release_survives_only_an_unchanged_replay
 
 #[tokio::test]
 #[ignore = "requires development Docker image, detector and HARNESS_PACKAGES"]
+async fn check_a_stalled_provers_source_observation_before_replanning() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let repo = dir.path();
+    setup(repo)?;
+    let work = repo.join("work");
+    let opts = ["--decompose", "2", "--review-proof"];
+    let mut replies = reviews("faithful");
+    replies.push(sketch(json!([]), ""));
+    let flag = json!({
+        "path":"p.tex", "line":1, "claim":"Check the domain.",
+        "evidence":"This theorem uses Nat.", "assumptions":"Ordinary addition."
+    });
+    replies.push(Reply::Items(vec![
+        call("flag_finding", "issue", flag.clone()),
+        call(
+            "request_replan",
+            "stuck",
+            json!({"note":"Private draft advice."}),
+        ),
+    ]));
+    let model = Model::new(replies, false).await;
+    let url = &model.client.config.base_url;
+    assert!(!run_with(repo, &work, url, &opts).await?.status.success());
+    assert_eq!(model.finish().await.len(), 5);
+    assert_eq!(result(&work)?["status"], "unproved");
+
+    let model = Model::new(vec![reviews("inconclusive").pop().unwrap()], false).await;
+    let url = model.client.config.base_url.clone();
+    assert!(!run_with(repo, &work, &url, &opts).await?.status.success());
+    let calls = model.finish().await;
+    assert_eq!(calls.len(), 1);
+    let text = calls[0]["input"][0]["content"][0]["text"].as_str().unwrap();
+    let packet: Value = serde_json::from_str(text)?;
+    assert_eq!(packet["unverified_worker_observations"], json!([flag]));
+    assert!(!text.contains("Private draft advice."));
+    assert!(packet.get("proof").is_none());
+    assert_eq!(result(&work)?["verdict"], "inconclusive");
+    assert!(!work.join("refuted.json").exists());
+    assert_eq!(
+        fs::read_to_string(work.join("locked/question.lean"))?,
+        TARGET
+    );
+    assert!(!run_with(repo, &work, &url, &opts).await?.status.success());
+    assert_eq!(result(&work)?["verdict"], "inconclusive");
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires development Docker image, detector and HARNESS_PACKAGES"]
 async fn a_source_warning_reaches_a_reader_before_the_outline_critic() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let repo = dir.path();

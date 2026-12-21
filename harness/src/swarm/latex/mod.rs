@@ -646,19 +646,9 @@ impl Batch {
                     )
                     .await?;
                 let project = output.join("project");
-                let proof_review = if self.review_proof {
-                    let decision = claim
-                        .reconsider(
-                            dir,
-                            &reviewed.files.strategy_findings,
-                            Some((&audit, &project)),
-                            stop.child_token(),
-                        )
-                        .await?;
-                    Some(decision)
-                } else {
-                    None
-                };
+                let proof_review = reviewed
+                    .reconsider(review::Trigger::Proof(&audit, &project), &stop)
+                    .await?;
                 let writeup = if self.writeups.is_some() {
                     Some(
                         Writeup::prepare(&claim, &audit, dir, &project, self.attempts, stop)

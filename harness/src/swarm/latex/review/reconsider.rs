@@ -1,6 +1,7 @@
 //! A proof can expose a modeling error the readers missed. Keep the first
 //! decision intact and bind each fresh assessment to the evidence it saw.
 use super::{Audit, Claim, Comparison, Decision, Question, Verdict, fingerprint, read};
+use crate::swarm::findings::Flag;
 use anyhow::{Context, Result, ensure};
 use harness::storage::pin;
 use serde_json::{Value, json};
@@ -14,6 +15,12 @@ use tokio_util::sync::CancellationToken;
 pub(in crate::swarm::latex) struct Dispute {
     pub decision: PathBuf,
     pub verdict: Verdict,
+}
+
+pub(in crate::swarm::latex) enum Trigger<'a> {
+    Strategy,
+    Worker(Vec<Flag>),
+    Proof(&'a Audit, &'a Path),
 }
 
 const REVIEW: &str = "Decide independently whether the formal result answers the entire numbered \
@@ -49,20 +56,27 @@ impl Claim<'_> {
         &self,
         dir: &Path,
         findings: &[PathBuf],
-        proof: Option<(&Audit, &Path)>,
+        trigger: Trigger<'_>,
         stop: CancellationToken,
     ) -> Result<PathBuf> {
         let root = dir.join("review");
         let q = Question::load(&root.join("packet"))?;
         let mut decision: Decision = read(&root.join("decision.json"))?;
         q.validate(self.id, &decision, true)?;
-        let mut packet = match proof {
-            Some((audit, project)) => {
+        let mut packet = match trigger {
+            Trigger::Proof(audit, project) => {
                 audit.packet(self.id, &root.join("packet/source.json"), project)?
             }
-            None => {
+            Trigger::Strategy | Trigger::Worker(_) => {
                 let mut packet = json!({"question":q.source.passages[0]});
                 q.source.include_background(&mut packet);
+                if let Trigger::Worker(flags) = trigger {
+                    packet["unverified_worker_observations"] = json!(flags);
+                    packet["task"] = "Would a proof of this statement answer the question? \
+                        A worker's doubts about the truth of a proposed answer do not by \
+                        themselves show a mismatch. Check the modeling against the source."
+                        .into();
+                }
                 packet
             }
         };
