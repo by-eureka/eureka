@@ -263,22 +263,22 @@ impl Harness {
                 tools.extend(swarm.tools.iter().cloned());
             }
         }
-        let can_delegate = match &self.swarm {
-            Some(swarm) => swarm.helper_budget.load(Ordering::Relaxed) > 0,
-            None => role == Role::Lead && self.workflow.accepts_proof(),
+        let available = match &self.swarm {
+            Some(swarm) => swarm.helper_budget.load(Ordering::Relaxed),
+            None if role == Role::Lead && self.workflow.accepts_proof() => MAX_CHILDREN,
+            None => 0,
         };
-        if can_delegate {
-            // The swarm shares a finite delegation budget across the entire attempt tree.
-            tools.push(Arc::new(Subagents {
-                harness: Arc::downgrade(self),
-                children: children.clone(),
-                wait: false,
-            }));
-            tools.push(Arc::new(Subagents {
-                harness: Arc::downgrade(self),
-                children,
-                wait: true,
-            }));
+        if available > 0 {
+            for action in [
+                ChildAction::Spawn(available.min(MAX_CHILDREN)),
+                ChildAction::Wait,
+            ] {
+                tools.push(Arc::new(Subagents {
+                    harness: Arc::downgrade(self),
+                    children: children.clone(),
+                    action,
+                }));
+            }
         }
         if role == Role::Subagent {
             tools.push(Arc::new(Finish));
@@ -794,23 +794,59 @@ async fn verify_and_record(
     Ok(result)
 }
 
+const MAX_CHILDREN: usize = 8;
+
+enum ChildAction {
+    /// Upper bound when this worker starts. Siblings can spend the same budget.
+    Spawn(usize),
+    Wait,
+}
+
 struct Subagents {
     // Weak, because Harness indirectly owns this tool.
     harness: std::sync::Weak<Harness>,
     children: Arc<tokio::sync::Mutex<Children>>,
-    wait: bool,
+    action: ChildAction,
 }
 impl Tool for Subagents {
     fn spec(&self) -> ToolSpec {
-        if self.wait {
-            return ToolSpec { name: "wait_subagents".into(), description: "Wait up to 30 seconds for a child to finish; return newly completed results (including notes and proof file contents), plus the remaining count. You may continue your own work and call again. Each result is delivered once and also saved as an artifact.".into(), input_schema: json!({"type": "object", "properties": {}, "additionalProperties": false}), read_only: false };
+        let ChildAction::Spawn(limit) = self.action else {
+            return ToolSpec {
+                name: "wait_subagents".into(),
+                description: "Wait up to 30 seconds for a helper. Return newly completed notes \
+                    and proof files once, plus the number still running. You can work and call \
+                    again. Results are also saved as artifacts."
+                    .into(),
+                input_schema: json!({"type": "object", "properties": {}, "additionalProperties": false}),
+                read_only: false,
+            };
+        };
+        ToolSpec {
+            name: "spawn_subagents".into(),
+            description: format!(
+                "Start helpers in private copies of the current proof files. \
+                The seed must elaborate. Sorries are allowed. Returns IDs immediately. \
+                Keep at most {limit} uncollected. Swarm helpers share the remaining budget. \
+                Collect results with wait_subagents before submitting or stopping. \
+                Ending your attempt cancels unfinished work."
+            ),
+            input_schema: json!({
+                "type": "object", "required": ["tasks"], "additionalProperties": false,
+                "properties": {"tasks": {
+                    "type": "array", "minItems": 1, "maxItems": limit,
+                    "items": {
+                        "type": "object", "required": ["label", "instructions"], "additionalProperties": false,
+                        "properties": {"label": {"type": "string"}, "instructions": {"type": "string"}}
+                    }
+                }}
+            }),
+            read_only: false,
         }
-        ToolSpec { name: "spawn_subagents".into(), description: "Start subagents in private projects seeded with your current proof files. First checks that the seed elaborates (sorries allowed). Returns IDs immediately; use wait_subagents to collect results while continuing your own work. At most 8 uncollected children. Submit/termination cancels and joins remaining children; collect their work first.".into(), input_schema: json!({"type": "object", "properties": {"tasks": {"type": "array", "minItems": 1, "maxItems": 8, "items": {"type": "object", "properties": {"label": {"type": "string"}, "instructions": {"type": "string"}}, "required": ["label", "instructions"], "additionalProperties": false}}}, "required": ["tasks"], "additionalProperties": false}), read_only: false }
     }
     fn call<'a>(&'a self, args: Value, ctx: &'a Ctx) -> BoxFuture<'a, Result<String>> {
         Box::pin(async move {
             let mut children = self.children.lock().await;
-            if self.wait {
+            if matches!(self.action, ChildAction::Wait) {
                 let mut completed = Vec::new();
                 if let Ok(Some(joined)) =
                     tokio::time::timeout(Duration::from_secs(30), children.running.join_next())
@@ -840,9 +876,23 @@ impl Tool for Subagents {
                 .get("tasks")
                 .and_then(Value::as_array)
                 .context("missing tasks")?;
-            if tasks.is_empty() || tasks.len() + children.running.len() > 8 {
+            let requested = tasks.len();
+            if requested == 0 || requested + children.running.len() > MAX_CHILDREN {
                 // Finished children count until wait_subagents collects them.
-                bail!("1..8 tasks; collect previous children before exceeding 8");
+                bail!(
+                    "1..{MAX_CHILDREN} tasks. Collect previous children before exceeding {MAX_CHILDREN}."
+                );
+            }
+            let over_budget = |remaining: usize| {
+                anyhow!("too many helper tasks ({requested} requested, {remaining} remaining)")
+            };
+            // Skip seed elaboration for a request that cannot fit. The atomic
+            // reservation after elaboration handles concurrent delegations.
+            if let Some(swarm) = &harness.swarm {
+                let remaining = swarm.helper_budget.load(Ordering::Relaxed);
+                if requested > remaining {
+                    return Err(over_budget(remaining));
+                }
             }
             let tasks: Vec<(String, String)> = tasks
                 .iter()
@@ -883,7 +933,7 @@ impl Tool for Subagents {
                     .fetch_update(Ordering::AcqRel, Ordering::Relaxed, |n| {
                         n.checked_sub(tasks.len())
                     })
-                    .map_err(|_| anyhow!("delegation budget exhausted"))?;
+                    .map_err(over_budget)?;
             }
             let mut ids = Vec::new();
             for (label, prompt) in tasks {

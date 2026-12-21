@@ -304,7 +304,7 @@ class Lifecycle(unittest.TestCase):
                 helper = dict(label='base-proof', instructions='Prove baseLaw in the editable file and finish.')
                 if not outputs:
                     return [call('spawn_subagents', {'tasks': [helper, helper]})]
-                if 'delegation budget exhausted' in outputs[-1]:
+                if '2 requested, 1 remaining' in outputs[-1]:
                     return [call('spawn_subagents', {'tasks': [helper]})]
                 gathered = json.loads(outputs[-1])
                 if 'started' in gathered or not gathered['completed']:

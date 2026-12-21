@@ -819,11 +819,7 @@ async fn a_swarm_reserves_its_shared_budget_and_routes_only_the_child_to_the_hel
                 )]
             }),
             Reply::ForRequest(|b| {
-                assert!(
-                    b["input"]
-                        .to_string()
-                        .contains("delegation budget exhausted")
-                );
+                assert!(b["input"].to_string().contains("2 requested, 1 remaining"));
                 assert_eq!(
                     b["input"]
                         .to_string()
@@ -932,6 +928,14 @@ async fn a_swarm_reserves_its_shared_budget_and_routes_only_the_child_to_the_hel
             .count(),
         1
     );
+    let requests = run.model.finish().await;
+    let start = requests[0]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["name"] == "spawn_subagents")
+        .unwrap();
+    assert_eq!(start["parameters"]["properties"]["tasks"]["maxItems"], 1);
 }
 
 #[tokio::test]
@@ -1146,7 +1150,7 @@ async fn a_wait_delivers_all_already_finished_children_once() {
     let tool = Subagents {
         harness: Arc::downgrade(&run.h),
         children,
-        wait: true,
+        action: ChildAction::Wait,
     };
     let dir = tempfile::tempdir().unwrap();
     let ctx = crate::tool_fixture::context(dir.path()).await;
@@ -1183,7 +1187,7 @@ async fn a_retained_spawn_tool_returns_an_error_after_its_harness_exits() {
             running: JoinSet::new(),
             stop: CancellationToken::new(),
         })),
-        wait: false,
+        action: ChildAction::Spawn(MAX_CHILDREN),
     };
     run.model.finish().await;
     drop(run.h);
