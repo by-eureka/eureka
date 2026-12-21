@@ -72,9 +72,12 @@ impl Claim<'_> {
                 q.source.include_background(&mut packet);
                 if let Trigger::Worker(flags) = trigger {
                     packet["unverified_worker_observations"] = json!(flags);
-                    packet["task"] = "Would a proof of this statement answer the question? \
-                        A worker's doubts about the truth of a proposed answer do not by \
-                        themselves show a mismatch. Check the modeling against the source."
+                    packet["task"] = "If Lean verified this exact theorem, which requirement \
+                        of the question would still be unmet? Check the domain, definitions, \
+                        conclusions and possible vacuity. For an unknown, distinguish the \
+                        criterion for a correct answer from the proposed value. The planner \
+                        handles objections to the value. A gap needs a discrepancy in how \
+                        the question itself is represented."
                         .into();
                 }
                 packet
