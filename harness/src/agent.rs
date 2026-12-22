@@ -562,15 +562,16 @@ async fn invoke(
                 tool.call(args, ctx).await
             }
             Tools::Report(form, research) => {
-                if name != "finish_report" && offered.iter().any(|spec| spec["name"] == name) {
-                    if let Some(reference) = form.reference()
-                        && reference.spec().name == name
-                    {
-                        return reference.read(args);
-                    }
-                    if let Some(research) = research {
-                        return research.call(name, args, ctx.stop).await;
-                    }
+                let lookup =
+                    name != "finish_report" && offered.iter().any(|spec| spec["name"] == name);
+                if lookup
+                    && let Some(reference) = form.reference()
+                    && reference.spec().name == name
+                {
+                    return reference.read(args);
+                }
+                if lookup && let Some(research) = research {
+                    return research.call(name, args, ctx.stop).await;
                 }
                 anyhow::ensure!(name == "finish_report", "unknown tool `{name}`");
                 let note = form.accept(args)?;
