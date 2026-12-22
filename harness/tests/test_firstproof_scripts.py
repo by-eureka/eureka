@@ -1,0 +1,399 @@
+"""Exercise the First Proof scripts with stub programs. No model, Docker, GPU or network."""
+import http.server
+import io
+import json
+import os
+from pathlib import Path
+import re
+import signal
+import subprocess
+import sys
+import tarfile
+import tempfile
+import threading
+import time
+import unittest
+
+ROOT = Path(__file__).resolve().parents[2]
+RUN = ROOT / 'scripts/firstproof-run.sh'
+PREPARE = ROOT / 'scripts/firstproof-prepare.sh'
+BLANK = (ROOT / 'examples/firstproof/blank.tex').read_text()
+
+# Virtual time: every sleep moves the clock at once, so a day of polling takes seconds.
+CLOCK = r'''#!/bin/bash
+case "$(basename "$0") $*" in
+    'date +%s') cat "$CLOCK" ;;
+    date*) exec /bin/date "$@" ;;
+    sleep*) echo $(($(cat "$CLOCK") + $1)) > "$CLOCK.$$"; mv "$CLOCK.$$" "$CLOCK"; exec /bin/sleep 0.01 ;;
+esac
+'''
+DOCKER = r'''#!/bin/bash
+echo "docker $*" >> "$LOG"
+case "$*" in
+    'run --rm'*) for i in $(seq "${GPU_COUNT:-8}"); do echo "GPU $i: stub"; done ;;
+    'run --detach'*) stat -c 'mode %a %n' "$WORK"/server "$WORK"/server/* >> "$LOG" ;;
+    'inspect --format {{.State'*) echo "${SERVER_STATE:-running}" ;;
+    'inspect --format {{range'*) echo "$STATE/packages " ;;
+    'ps '*) echo leftover ;;
+    logs*) echo "server_args $(cat "$WORK/server/key")" ;;
+    save*) echo archive > "$3" ;;
+    create*) echo container ;;
+    cp*) mkdir -p "$3/mathlib" ;;
+esac
+'''
+HARNESS = f'''#!{sys.executable}
+import hashlib, json, os, pathlib, signal, sys, time
+clock = lambda: int(pathlib.Path(os.environ['CLOCK']).read_text())
+log = open(os.environ['LOG'], 'a')
+args = sys.argv[1:]
+print('harness', json.dumps(args), file=log, flush=True)
+get = lambda flag: args[args.index(flag) + 1]
+if args[1] == 'index':
+    pathlib.Path(get('--output')).touch()
+    sys.exit()
+mode = os.environ['MODE']
+if mode == 'crash':
+    sys.exit(101)
+if mode == 'hang':
+    signal.signal(signal.SIGTERM, lambda *_: (print('harness stopped', file=log, flush=True), sys.exit(1)))
+    while True: time.sleep(0.05)
+run = pathlib.Path(get('--run'))
+run.mkdir(parents=True, exist_ok=True)
+start = run / 'started.json'
+if not start.exists():
+    start.write_text(str(clock()))
+if mode == 'late':
+    while clock() < int(start.read_text()) + int(get('--seconds')): time.sleep(0.002)
+if mode.startswith('answer'):
+    article = 'An article.\\n'
+    build = run / 'p001/translation-1/writeup/packet/build-a'
+    build.mkdir(parents=True, exist_ok=True)
+    (build / 'main.tex').write_text(article)
+    digest = hashlib.sha256(article.encode()).hexdigest()
+    paper = lambda status: {{'status': 'verified', 'writeup': {{'status': status, 'tex_sha256': digest}}}}
+    (run / 'results.json').write_text(json.dumps({{'a.tex': paper('draft'), 'b c.tex': paper('abstained')}}))
+if mode == 'answer, then die':
+    os.kill(os.getpid(), signal.SIGKILL)
+edition = pathlib.Path(get('--writeups'))
+edition.mkdir(parents=True)
+(edition / 'manifest.json').write_text('{{}}')
+sys.exit(1)
+'''
+
+
+def program(path, text='#!/bin/sh\n'):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text)
+    path.chmod(0o755)
+
+
+class Scripts(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name).resolve()
+        self.state, self.work = self.root / 'state', self.root / 'work'
+        self.log, self.clock = self.root / 'log', self.root / 'clock'
+        self.log.touch()
+        self.clock.write_text('1000000')
+        stubs = self.root / 'stubs'
+        for name in ['bwrap', 'pdfinfo', 'systemd-run', 'lake']:
+            program(stubs / name)
+        for name in ['date', 'sleep']:
+            program(stubs / name, CLOCK)
+        program(stubs / 'docker', DOCKER)
+        program(stubs / 'setpriv', '#!/bin/sh\nshift 2\nexec "$@"\n')
+        self.stubs = stubs
+        self.env = {'PATH': f'{stubs}:/usr/bin:/bin', 'HOME': str(self.root), 'STATE': str(self.state),
+                    'WORK': str(self.work), 'CLOCK': str(self.clock), 'LOG': str(self.log), 'JOBS': '2'}
+
+    def script(self, *args, **env):
+        return subprocess.run([str(a) for a in args], env=self.env | env, capture_output=True,
+                              text=True, timeout=120)
+
+    def serve(self):
+        """Answer like SGLang: only the bearer key from the generated file is accepted."""
+        test = self
+
+        class Models(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                expected = 'Bearer ' + (test.work / 'server/key').read_text()
+                test.keys.add(expected.removeprefix('Bearer '))
+                good = self.path == '/v1/models' and self.headers['Authorization'] == expected
+                self.send_response(200 if good else 401)
+                self.end_headers()
+
+            def log_message(self, *_):
+                pass
+
+        self.keys = set()
+        server = http.server.ThreadingHTTPServer(('127.0.0.1', 0), Models)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        self.env['PORT'] = str(server.server_port)
+
+    def calls(self, prefix):
+        return [line for line in self.log.read_text().splitlines() if line.startswith(prefix)]
+
+
+class Run(Scripts):
+    def setUp(self):
+        super().setUp()
+        self.questions, self.answers = self.root / 'questions', self.root / 'answers'
+        self.questions.mkdir()
+        for name in ['a.tex', 'b c.tex']:
+            (self.questions / name).write_text(f'Question {name}?\n')
+        (self.questions / 'notes.txt').write_text('not a question')
+        self.key = self.root / 'endpoint-key'
+        self.key.write_text('sk-hosted-secret\n')
+        self.key.chmod(0o600)
+        self.endpoint = ['--base-url', 'https://models.example/v1', '--api-key-file', self.key, '--model', 'flash-x']
+
+    def prepare(self, model=True):
+        program(self.state / 'bin/tectonic')
+        program(self.state / 'target/debug/harness', HARNESS)
+        self.state.joinpath('manifest.json').write_text(json.dumps(
+            {'model': {'path': 'models/flash', 'server': 'eureka-sglang:pinned'} if model else None}))
+
+    def run_script(self, *options, **env):
+        return self.script(RUN, *options, self.questions, self.answers, **env)
+
+    def assert_answers(self, **expected):
+        files = {p.name: p.read_text() for p in self.answers.iterdir()}
+        self.assertEqual(files, {'a.tex': expected.get('a', BLANK), 'b c.tex': BLANK})
+
+    def passes(self):
+        return [json.loads(line.removeprefix('harness ')) for line in self.calls('harness [')]
+
+    def test_without_the_prepare_step_every_question_still_has_an_abstention(self):
+        result = self.run_script()
+        self.assertEqual(result.returncode, 1)
+        self.assertIn('run scripts/firstproof-prepare.sh first', result.stderr)
+        self.assert_answers()
+        self.prepare(model=False)
+        result = self.run_script()
+        self.assertEqual(result.returncode, 1)
+        self.assertIn('without --hosted', result.stderr)
+        self.assertEqual(self.calls('docker run --detach'), [])
+
+    def test_the_local_key_is_private_and_the_server_stops(self):
+        self.prepare()
+        self.serve()
+        result = self.run_script(MODE='answer')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assert_answers(a='An article.\n')
+        self.assertIn('1 of 2 questions answered', result.stdout)
+        self.assertEqual({line.split(' ', 2)[1]: Path(line.split(' ', 2)[2]).name for line in self.calls('mode 7')},
+                         {'700': 'server'})
+        self.assertEqual({line.split()[1] for line in self.calls('mode 6')}, {'600'})
+        self.assertEqual(len(self.calls('mode 6')), 2)
+        launch, = self.calls('docker run --detach')
+        self.assertIn(f"--publish 127.0.0.1:{self.env['PORT']}:30000 ", launch)
+        self.assertIn(f'--volume {self.state}/server-cache:/root/.cache ', launch)
+        self.assertNotIn('--network', launch)
+        self.assertIn('"thinking_mode":"thinking"}', launch)
+        self.assertEqual(self.calls('docker')[-3:-2], ['docker ps -aq --filter label=harness.run'])
+        self.assertIn('docker rm -f eureka-firstproof-sglang', self.log.read_text().split('run --detach')[1])
+        # The key went to the server and to the harness by path alone.
+        key, = self.keys
+        self.assertEqual(len(key), 64)
+        self.assertFalse((self.work / 'server/key').exists())
+        self.assertEqual((self.work / 'server.log').read_text(), 'server_args [key]\n')
+        texts = [result.stdout, result.stderr, self.log.read_text()]
+        texts += [p.read_text() for p in self.work.rglob('*') if p.is_file()]
+        self.assertFalse(any(key in text for text in texts))
+
+    def test_one_deadline_covers_the_server_the_search_and_the_late_articles(self):
+        self.prepare()
+        plan = self.run_script('--dry-run')
+        self.assertEqual(plan.returncode, 0, plan.stderr)
+        self.assertIn('proof search for 82800 s, late articles for 2700 s, all stopped by 86400 s', plan.stdout)
+        self.assertFalse(self.answers.exists() or self.work.exists())
+        self.assertEqual(self.passes(), [])
+
+        self.serve()
+        self.env |= {'MODE': 'late', 'BUDGET_SECONDS': '7200'}
+        result = self.run_script()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        budgets = [int(args[args.index('--seconds') + 1]) for args in self.passes()]
+        self.assertEqual(budgets[0], 3600)
+        # The harness counts from its own first start, a little after the script's.
+        started = int((self.work / 'run/started.json').read_text())
+        self.assertEqual(started + budgets[1], 1000000 + 7200 - 900)
+        self.assertLessEqual(int(self.clock.read_text()), 1000000 + 7200)
+        # A rerun keeps the original clock.
+        result = self.run_script()
+        self.assertEqual((result.returncode, len(self.passes())), (0, 2))
+        self.assert_answers()
+
+    def test_a_server_that_never_becomes_ready_leaves_abstentions(self):
+        self.prepare()
+        for state, waits in [('running', 3), ('exited', 3)]:
+            with self.subTest(state=state):
+                self.log.write_text('')
+                result = self.run_script(PORT='1', READY_SECONDS='60', SERVER_STATE=state)
+                self.assertEqual(result.returncode, 1)
+                self.assertIn('did not become ready', result.stdout)
+                self.assertEqual(len(self.calls('docker run --detach')), waits)
+                self.assertEqual(self.passes(), [])
+                self.assert_answers()
+
+    def test_a_crash_keeps_abstentions_and_finished_articles(self):
+        self.prepare()
+        result = self.run_script(*self.endpoint, MODE='crash')
+        self.assertEqual(result.returncode, 1)
+        self.assertIn('no pass finished', result.stderr)
+        self.assertEqual(len(self.passes()), 12)
+        self.assert_answers()
+        result = self.run_script(*self.endpoint, MODE='answer, then die')
+        self.assertEqual(result.returncode, 1)
+        self.assert_answers(a='An article.\n')
+        # Another crash cannot take the article back.
+        self.run_script(*self.endpoint, MODE='crash')
+        self.assert_answers(a='An article.\n')
+
+    def test_a_stop_signal_ends_the_harness_and_the_server(self):
+        self.prepare()
+        self.serve()
+        process = subprocess.Popen([str(RUN), str(self.questions), str(self.answers)], env=self.env | {'MODE': 'hang'},
+                                   stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        while not self.passes() and process.poll() is None:
+            time.sleep(0.01)
+        process.send_signal(signal.SIGTERM)
+        output, _ = process.communicate(timeout=60)
+        self.assertEqual(process.returncode, 143, output)
+        self.assertEqual(self.calls('harness stopped'), ['harness stopped'])
+        self.assertIn('docker rm -f eureka-firstproof-sglang', self.log.read_text().split('run --detach')[1])
+        self.assert_answers()
+
+    def test_an_endpoint_replaces_the_local_server(self):
+        self.prepare(model=False)
+        result = self.run_script(*self.endpoint, MODE='answer')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assert_answers(a='An article.\n')
+        self.assertEqual(self.calls('docker run'), [])
+        args = self.passes()[0]
+        for flag, value in [('--base-url', 'https://models.example/v1'), ('--api-key-file', str(self.key)),
+                            ('--model', 'flash-x'), ('--wire-api', 'chat'), ('--effort', 'max')]:
+            self.assertEqual(args[args.index(flag) + 1], value)
+        self.assertEqual(json.loads((self.work / 'planner.json').read_text())['model'], 'flash-x')
+        texts = [result.stdout, result.stderr, self.log.read_text()]
+        texts += [p.read_text() for p in self.work.rglob('*') if p.is_file()]
+        self.assertFalse(any('sk-hosted-secret' in text for text in texts))
+        self.assertEqual(self.run_script(*self.endpoint[:4]).returncode, 2)
+        self.key.write_text('')
+        self.assertIn('cannot read a key', self.run_script(*self.endpoint).stderr)
+
+    def test_inputs_are_checked_and_pinned(self):
+        self.prepare()
+        (self.questions / 'b c.tex').write_bytes(b'\xff\xfe')
+        result = self.run_script(*self.endpoint, MODE='answer')
+        self.assertIn('skipping b c.tex', result.stderr)
+        self.assertEqual([p.name for p in (self.work / 'questions').iterdir()], ['a.tex'])
+        self.assert_answers(a='An article.\n')
+        (self.questions / 'a.tex').write_text('Another question?\n')
+        self.assertIn('questions changed', self.run_script(*self.endpoint).stderr)
+        self.assertIn('separate directory', self.script(RUN, self.questions, self.questions).stderr)
+        (self.answers / 'z.tex').touch()
+        self.assertIn('matches no question', self.run_script(*self.endpoint).stderr)
+
+    def test_the_harness_has_every_flag_the_script_passes(self):
+        # The stub accepts anything, so compare with the command-line definitions.
+        self.prepare()
+        self.run_script(*self.endpoint, MODE='crash')
+        source = ''.join((ROOT / 'harness/src' / name).read_text()
+                         for name in ['main.rs', 'swarm.rs', 'swarm/latex/mod.rs'])
+        flags = {arg.split('=')[0] for arg in self.passes()[0] if arg.startswith('--')}
+        self.assertGreater(len(flags), 15)
+        for flag in flags:
+            self.assertRegex(source, rf'\n    (pub )?{re.escape(flag[2:].replace("-", "_"))}: ')
+
+
+class Prepare(Scripts):
+    def setUp(self):
+        super().setUp()
+        self.work = self.state / 'warm-up'
+        self.env |= {'WORK': str(self.work), 'GPU_COUNT': '0'}
+        self.env['BEAM_REV'] = '0123456789abcdef0123456789abcdef01234567'
+        # Each archive holds the program its real counterpart installs.
+        tool = '#!/bin/sh\necho "$(basename "$0") $*" >> "$LOG"\n'
+        program(self.root / 'tool', tool)
+        install = (tool + 'mkdir -p "$CARGO_HOME/bin" "$ELAN_HOME/bin"\n'
+                   + f'cp {self.root}/tool "$CARGO_HOME/bin/rustup"\ncp {self.root}/tool "$ELAN_HOME/bin/elan"\n')
+        (self.root / 'rustup-init').write_text(install)
+        for name, text in [('elan-init', install), ('tectonic', tool)]:
+            with tarfile.open(self.root / f'{name}.tar.gz', 'w:gz') as archive:
+                entry = tarfile.TarInfo(name)
+                entry.size, entry.mode = len(text), 0o755
+                archive.addfile(entry, io.BytesIO(text.encode()))
+        program(self.stubs / 'curl', f'''#!/bin/bash
+case "$*" in *127.0.0.1*) exec /usr/bin/curl "$@" ;; esac
+echo "curl $*" >> "$LOG"
+for url; do :; done
+while [ "$1" != --output ]; do shift; done
+case "$url" in *rustup*) cp {self.root}/rustup-init "$2" ;; *elan*) cp {self.root}/elan-init.tar.gz "$2" ;;
+    *) cp {self.root}/tectonic.tar.gz "$2" ;; esac
+''')
+        program(self.stubs / 'sha256sum', '#!/bin/sh\n[ "$1" = --check ] || exec /usr/bin/sha256sum "$@"\ncat >> "$LOG"\n')
+        program(self.root / 'harness', HARNESS)
+        program(self.stubs / 'cargo', f'''#!/bin/sh
+mkdir -p "$CARGO_TARGET_DIR/debug"
+cp {self.root}/harness "$CARGO_TARGET_DIR/debug/harness"
+cp {self.root}/harness "$CARGO_TARGET_DIR/debug/eureka-detector"
+''')
+        program(self.stubs / 'git', '#!/bin/sh\n[ "$1" = submodule ] || echo 0123456789abcdef0123456789abcdef01234567\n')
+        program(self.stubs / 'python3', f'''#!/bin/bash
+[ "$1 $2" = '-m venv' ] || exec {sys.executable} "$@"
+mkdir -p "$3/bin"
+printf '#!/bin/sh\\n' > "$3/bin/pip"
+printf '#!/bin/sh\\necho "hf $*" >> "$LOG"\\n[ -z "$OFFLINE" ] || exit 1\\nwhile [ "$1" != --local-dir ]; do shift; done\\nmkdir -p "$2" && echo weights > "$2/model.safetensors"\\n' > "$3/bin/hf"
+chmod +x "$3"/bin/*
+''')
+
+    def test_a_failed_download_resumes_and_the_manifest_comes_last(self):
+        result = self.script(PREPARE, OFFLINE='1')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertFalse((self.state / 'manifest.json').exists())
+        result = self.script(PREPARE)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('the first run has to compile the kernels', result.stdout)
+        manifest = json.loads((self.state / 'manifest.json').read_text())
+        model = manifest['model']
+        self.assertTrue((self.state / model['path'] / 'model.safetensors').is_file())
+        self.assertTrue(model['path'].endswith(model['revision']))
+        self.assertEqual(manifest['lean'], (ROOT / 'examples/simple/lean-toolchain').read_text().strip())
+        self.assertEqual(subprocess.run(['/usr/bin/sha256sum', '--check', '--quiet', 'SHA256SUMS',
+                                         model['path'] + '.sha256'], cwd=self.state).returncode, 0)
+        for once in ['curl', 'docker build', 'docker pull']:
+            self.assertEqual(len(self.calls(once)), len(set(self.calls(once))), once)
+        self.assertEqual(len(self.calls('docker save')), 2)
+        self.assertEqual(len(self.calls('hf download')), 2)
+
+    def test_the_target_machine_compiles_the_kernels_once(self):
+        self.serve()
+        for _ in range(2):
+            result = self.script(PREPARE, GPU_COUNT='8')
+            self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('kernels are already cached', result.stdout)
+        launch, = self.calls('docker run --detach')
+        self.assertIn(f'--volume {self.state}/server-cache:/root/.cache ', launch)
+        self.assertIn('docker rm -f eureka-firstproof-sglang', self.log.read_text().split('run --detach')[1])
+        self.assertFalse((self.work / 'server/key').exists())
+        # A server that does not start here will not start for the run either.
+        (self.state / 'warmed').unlink()
+        result = self.script(PREPARE, GPU_COUNT='8', PORT='1', READY_SECONDS='60')
+        self.assertEqual(result.returncode, 1)
+        self.assertIn('did not become ready', result.stdout)
+
+    def test_an_endpoint_needs_no_weights_and_a_model_needs_pinned_revisions(self):
+        result = self.script(PREPARE, '--hosted')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIsNone(json.loads((self.state / 'manifest.json').read_text())['model'])
+        self.assertEqual(self.calls('hf') + self.calls('docker pull'), [])
+        for name, value in [('MODEL_REVISION', 'main'), ('SGLANG_SOURCE', 'lmsysorg/sglang:latest')]:
+            self.assertNotEqual(self.script(PREPARE, **{name: value}).returncode, 0)
+
+
+if __name__ == '__main__':
+    unittest.main()
