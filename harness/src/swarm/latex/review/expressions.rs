@@ -22,6 +22,10 @@ impl Report for Reading<'_> {
         self.form.schema()
     }
 
+    fn text_args(&self, text: &str) -> Option<Value> {
+        self.form.text_args(text)
+    }
+
     fn accept(&self, args: Value) -> Result<String> {
         self.form.accept(args)
     }

@@ -119,6 +119,21 @@ impl Report for Readback {
         })
     }
 
+    fn text_args(&self, text: &str) -> Option<Value> {
+        // Some Chat servers deliver finish_report arguments as plain text.
+        // Reject duplicate fields and the positional array Serde also accepts.
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct ReadingNote {
+            note: String,
+        }
+        if !text.trim_start().starts_with('{') {
+            return None;
+        }
+        let reading: ReadingNote = serde_json::from_str(text).ok()?;
+        Some(json!({"note": reading.note}))
+    }
+
     fn accept(&self, args: Value) -> Result<String> {
         let note = args["note"].as_str().context("expected a statement")?;
         validate_text(note)?;
@@ -712,6 +727,37 @@ mod tests {
     use harness::campaign::plan::digest;
 
     #[test]
+    fn readers_accept_only_a_complete_note_object_as_text() -> Result<()> {
+        let packet = json!({});
+        let lean = expressions::Reading {
+            form: &Readback,
+            packet: Some(&packet),
+        };
+        for reader in [&Readback as &dyn Report, &lean] {
+            let args = reader
+                .text_args(" \n{\"note\":\"For all n, n + 0 = n.\"}\n")
+                .context("missing reading")?;
+            assert_eq!(reader.accept(args)?, "For all n, n + 0 = n.");
+            for other in [
+                "For all n.",
+                r#"{"note":"For all n.","verdict":"faithful"}"#,
+                r#"{"note":"a","note":"b"}"#,
+                r#"{"note":["For all n."]}"#,
+                r#"["For all n."]"#,
+                r#"Reading: {"note":"For all n."}"#,
+                r#"{"note":"For all n."} trailing"#,
+            ] {
+                assert!(reader.text_args(other).is_none(), "{other}");
+            }
+            for note in [" ".to_owned(), "x".repeat(32769)] {
+                let text = json!({"note":note}).to_string();
+                assert!(reader.accept(reader.text_args(&text).unwrap()).is_err());
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
     fn large_readings_page_the_original_without_exposing_the_question() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let root = dir.path();
@@ -737,6 +783,11 @@ mod tests {
         }
         assert!(q.reading(&Readback).reference().is_some());
         assert!(q.reading(&q.recorder).reference().is_some());
+        assert!(
+            q.reading(&q.recorder)
+                .text_args(r#"{"note":"ok"}"#)
+                .is_none()
+        );
         checkpoint(&root.join("blind.json"), &compact)?;
         let small = Question::load(root)?;
         assert!(small.reading(&Readback).reference().is_none());

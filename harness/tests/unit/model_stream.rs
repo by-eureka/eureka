@@ -516,6 +516,47 @@ async fn a_refused_connection_leaves_the_proof_budget_for_a_retry() -> Result<()
 }
 
 #[tokio::test]
+async fn chat_recognizes_top_level_context_errors_without_masking_other_bad_requests() -> Result<()>
+{
+    let overflow = json!({
+        "object":"error", "type":"BadRequestError", "code":400,
+        "message":"The input (600000 tokens) is longer than the model's context length (524288 tokens)."
+    });
+    for (wire, body, expected) in [
+        (Wire::Responses, overflow.clone(), false),
+        (Wire::Chat, overflow, true),
+        (
+            Wire::Chat,
+            json!({"message":"This model's maximum context length is 4096 tokens."}),
+            true,
+        ),
+        (
+            Wire::Chat,
+            json!({"error":{"code":"context_length_exceeded"}}),
+            true,
+        ),
+        (Wire::Chat, json!({"message":"unknown model"}), false),
+    ] {
+        let reply = Reply::Http("400 Bad Request", body);
+        let model = Model::on_wire(wire, vec![reply], false).await;
+        let dir = tempfile::tempdir()?;
+        let trace = Trace::open(&dir.path().join("trace.jsonl"))?;
+        let request = model
+            .client
+            .body("rules", &[Item::user("question")], &[], None);
+        let error = model
+            .client
+            .complete(&request, &trace, "t", None)
+            .await
+            .unwrap_err();
+        assert_eq!(error.is::<ContextLengthExceeded>(), expected, "{error:#}");
+        assert!(error.to_string().contains("HTTP 400"));
+        assert_eq!(model.finish().await.len(), 1);
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn a_drop_after_dispatch_keeps_the_reservation_even_without_headers() -> Result<()> {
     let mut model = Model::on_wire(Wire::Chat, vec![Reply::DisconnectBeforeHeaders], false).await;
     let dir = tempfile::tempdir()?;

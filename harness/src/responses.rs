@@ -526,9 +526,10 @@ fn stream_error(error: &Value) -> anyhow::Error {
 // report the limit only in the message, sometimes inside a stream error event.
 fn context_length_exceeded(error: &Value) -> bool {
     error["code"].as_str() == Some("context_length_exceeded")
-        || error["message"]
-            .as_str()
-            .is_some_and(|s| s.contains("maximum context length"))
+        || error["message"].as_str().is_some_and(|s| {
+            s.contains("maximum context length")
+                || s.contains("longer than the model's context length")
+        })
 }
 
 impl Client {
@@ -770,6 +771,8 @@ impl Client {
             if status.as_u16() == 400
                 && serde_json::from_str::<Value>(&text).is_ok_and(|body| {
                     context_length_exceeded(&body["error"])
+                        // Some SGLang and vLLM Chat servers return the error itself.
+                        || (self.config.wire == Wire::Chat && context_length_exceeded(&body))
                         || (self.config.wire == Wire::Converse
                             && converse::context_length_exceeded(&body))
                 })
