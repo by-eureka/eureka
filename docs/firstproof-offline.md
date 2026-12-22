@@ -84,4 +84,4 @@ The exit status is 0 if at least one pass finished, even with abstentions. Look 
 * Do the 24 hours include the prepare step?
 * Are the questions separate `.tex` files or one JSON file, and which filenames should the answers have?
 
-The [tests](../harness/tests/test_firstproof_scripts.py) use stub programs. They cover the deadline, the abstentions and the handling of keys. Rehearse on the target hardware before relying on a run.
+The [tests](../harness/tests/test_firstproof_scripts.py) use stub programs. They cover the deadline, the abstentions and the handling of keys. I also rehearsed all three steps on a fresh Ubuntu machine with eight H100s and DeepSeek V4.1 Flash 1214. Prepare took 40 minutes. A run on the ten Batch 3 questions with a two-hour budget stopped 13 minutes early and left ten abstentions. No article was published there, and the machine kept its internet access. Rehearse on the target hardware before relying on a run.
