@@ -826,8 +826,11 @@ impl Tool for FinishReport {
 /// challenge would compile here and break every later build.
 fn imports_challenge(text: &str) -> bool {
     text.lines().any(|line| {
-        let mut words = line.split_whitespace();
-        words.next() == Some("import") && words.next() == Some("Proofs.Challenge")
+        let mut words = line
+            .split_whitespace()
+            .skip_while(|word| matches!(*word, "public" | "meta"));
+        words.next() == Some("import")
+            && words.find(|word| *word != "all") == Some("Proofs.Challenge")
     })
 }
 

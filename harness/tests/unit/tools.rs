@@ -691,6 +691,8 @@ async fn a_draft_cannot_import_the_workspace_challenge() -> Result<()> {
     for import in [
         "import Proofs.Challenge",
         "  import  Proofs.Challenge -- reuse",
+        "public import Proofs.Challenge",
+        "public meta import all Proofs.Challenge",
     ] {
         fs::write(&main, format!("import Mathlib\n{import}\n"))?;
         let error = a.call(&draft, note.clone()).await.unwrap_err().to_string();
