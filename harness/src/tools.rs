@@ -797,6 +797,12 @@ impl Tool for FinishReport {
             anyhow::ensure!(!note.trim().is_empty(), "the report must contain a finding");
             if self.0.drafts_source() {
                 for file in &ctx.proof_files {
+                    let bytes = ctx.sandbox.read_file(&ctx.root, file, MAX_READ).await?;
+                    anyhow::ensure!(
+                        !imports_challenge(std::str::from_utf8(&bytes)?),
+                        "{file} imports Proofs.Challenge, which exists only in this workspace. \
+                         Copy the declarations you need into {file} and remove the import."
+                    );
                     let sync = ctx
                         .beam
                         .call("lean_sync", &json!({"path":file.as_str()}))
@@ -814,6 +820,15 @@ impl Tool for FinishReport {
             Ok("reported".into())
         })
     }
+}
+
+/// A draft leaves the workspace on its own, so importing the workspace's
+/// challenge would compile here and break every later build.
+fn imports_challenge(text: &str) -> bool {
+    text.lines().any(|line| {
+        let mut words = line.split_whitespace();
+        words.next() == Some("import") && words.next() == Some("Proofs.Challenge")
+    })
 }
 
 /// Namespacing permits additional MCP tools without changing Beam or the loop.

@@ -380,7 +380,7 @@ fn prose_or_a_near_miss_stays_text() -> Result<()> {
             vec!["finish_report"],
         ),
         (
-            format!(r#"{{"name": "finish_report", "arguments": "{{}}"}}"#),
+            r#"{"name": "finish_report", "arguments": "{}"}"#.to_string(),
             vec!["finish_report"],
         ),
         (

@@ -681,6 +681,34 @@ async fn only_tactic_probes_are_grouped_and_external_tools_keep_the_original_arg
 }
 
 #[tokio::test]
+async fn a_draft_cannot_import_the_workspace_challenge() -> Result<()> {
+    let a = Attempt::new().await;
+    let draft = FinishReport(Workflow::Formalize);
+    let ready = json!({"readiness":{"save_ready":true}});
+    a.replies(json!([reply("lean_sync", json!({}), ready)]));
+    let note = json!({"note":"draft ready"});
+    let main = a.ctx.root.join("Main.lean");
+    for import in [
+        "import Proofs.Challenge",
+        "  import  Proofs.Challenge -- reuse",
+    ] {
+        fs::write(&main, format!("import Mathlib\n{import}\n"))?;
+        let error = a.call(&draft, note.clone()).await.unwrap_err().to_string();
+        assert!(
+            error.contains("Main.lean imports Proofs.Challenge"),
+            "{error}"
+        );
+        assert!(a.ctx.ending.lock().unwrap().is_none());
+    }
+    fs::write(
+        &main,
+        "import Proofs.Accepted.«lemma»\n-- Proofs.Challenge\n",
+    )?;
+    assert_eq!(a.call(&draft, note).await?, "reported");
+    Ok(())
+}
+
+#[tokio::test]
 async fn drafts_require_all_declared_files_to_be_ready_and_reviews_can_report_findings() {
     let a = Attempt::new().await;
     let draft = FinishReport(Workflow::Formalize);
