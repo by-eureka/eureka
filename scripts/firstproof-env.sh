@@ -68,9 +68,10 @@ start_server() {
     mkdir -p "$STATE/server-cache"
     serving=1
     # The container has its own network. Only this loopback port reaches the host. The first
-    # start compiles GPU kernels for about ten minutes, and the cache keeps them.
+    # start compiles GPU kernels for about ten minutes, and the cache keeps them. SGLang ends
+    # with status 0 after a crash, so Docker has to restart it whatever the status.
     # shellcheck disable=SC2086
-    docker run --detach --pull=never --name "$server" --restart on-failure:5 \
+    docker run --detach --pull=never --name "$server" --restart always \
         --gpus all --ipc=host --shm-size 64g --ulimit memlock=-1 --ulimit stack=67108864 \
         --publish "127.0.0.1:$PORT:30000" --env HF_HUB_OFFLINE=1 \
         --volume "$STATE/$weights:/model:ro" --volume "$private/server:/run/eureka:ro" \
@@ -90,17 +91,20 @@ stop_server() {
     serving=''
 }
 
-# Start the server if needed and wait until it answers. Docker restarts one that crashed.
+restarts() { docker inspect --format '{{.RestartCount}}' "$server" 2>/dev/null; }
+
+# Start the server if needed and wait until it answers. Give up after five more crashes.
 serve() { # END
     [ -n "$serving" ] || start_server || { stop_server; return 1; }
-    local until=$(($(now) + READY_SECONDS))
+    local until=$(($(now) + READY_SECONDS)) crashes count
+    crashes=$(restarts) || crashes=0
     [ "$until" -lt "$1" ] || until=$1
     while [ "$(now)" -lt "$until" ]; do
         if printf 'Authorization: Bearer %s' "$(cat "$private/server/key")" |
             curl --silent --fail --noproxy '*' --max-time 10 --header @- --output /dev/null "$local_url/models"; then
             return 0
         fi
-        [ "$(docker inspect --format '{{.State.Status}}' "$server" 2>/dev/null)" != exited ] || break
+        count=$(restarts) && [ "$count" -lt $((crashes + 5)) ] || break
         pause 10
     done
     stop_server

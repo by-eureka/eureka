@@ -32,7 +32,7 @@ echo "docker $*" >> "$LOG"
 case "$*" in
     'run --rm'*) for i in $(seq "${GPU_COUNT:-8}"); do echo "GPU $i: stub"; done ;;
     'run --detach'*) stat -c 'mode %a %n' "$WORK"/server "$WORK"/server/* >> "$LOG" ;;
-    'inspect --format {{.State'*) echo "${SERVER_STATE:-running}" ;;
+    'inspect --format {{.RestartCount'*) [ -z "$CRASHES" ] || echo >> "$LOG.crashes"; cat "$LOG.crashes" 2>/dev/null | wc -l ;;
     'inspect --format {{range'*) echo "$STATE/packages " ;;
     'ps '*) echo leftover ;;
     logs*) echo "server_args $(cat "$WORK/server/key")" ;;
@@ -240,13 +240,18 @@ class Run(Scripts):
 
     def test_a_server_that_never_becomes_ready_leaves_abstentions(self):
         self.prepare()
-        for state, waits in [('running', 3), ('exited', 3)]:
-            with self.subTest(state=state):
+        # It hangs, or it crashes on every start. Docker's restarts are not waited for all day.
+        for crashes, ready in [('', '60'), ('1', '80000')]:
+            with self.subTest(crashes=crashes):
                 self.log.write_text('')
-                result = self.run_script(PORT='1', READY_SECONDS='60', SERVER_STATE=state)
+                began = int(self.clock.read_text())
+                result = self.run_script(PORT='1', READY_SECONDS=ready, CRASHES=crashes)
                 self.assertEqual(result.returncode, 1)
                 self.assertIn('did not become ready', result.stdout)
-                self.assertEqual(len(self.calls('docker run --detach')), waits)
+                self.assertLess(int(self.clock.read_text()) - began, 3600)
+                starts = self.calls('docker run --detach')
+                self.assertEqual(len(starts), 3)
+                self.assertTrue(all('--restart always' in start for start in starts))
                 self.assertEqual(self.passes(), [])
                 self.assert_answers()
 
