@@ -38,6 +38,8 @@ To use another model, set `MODEL_REPO` and the full commit ID in `MODEL_REVISION
 
 The defaults put the Engram tables of DeepSeek V4.1 Flash in host memory. With them on eight 80 GB GPUs, the prompt cache holds just 1.9 million tokens. Twenty provers then push each other's prompts out, and the server reads them again on every turn. Without them it holds 17.4 million. I compared two runs of the same questions for 20 minutes each during proof search. Output went from 318 to 1,249 tokens per second and cache hits from 11% to 98%. The slower run was further along, so part of the gap may come from longer prompts.
 
+The server answers up to 96 requests at once. On eight H100s 49 requests of a proof search came to 2,700 tokens per second, and the 32 that I allowed before to about 1,750. Each reply gets slower but the machine writes more. On eight H200s 96 requests for articles gave 4,500 tokens per second and 32 gave 2,280.
+
 SGLang compiles GPU kernels the first time it serves a model. On eight H100s this took about 10 of the 15 to 17 minutes before the first reply. If prepare finds the GPUs, it starts the server once and keeps the kernels in `server-cache/`. Prepare on the machine that will run the model, or one with the same GPUs. Otherwise the first run pays this cost out of its 24 hours.
 
 For a machine without internet access, copy the whole checkout including the state directory. Keep the ownership with the user who will run it. Then check the copy.

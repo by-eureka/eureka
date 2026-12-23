@@ -13,7 +13,7 @@
 #   BUDGET_SECONDS    whole run from its first start, model loading included (default 86400)
 #   RESERVE_SECONDS   end of the budget kept for late audits and articles (default 3600)
 #   READY_SECONDS     longest wait for the model server, within the budget (default 5400)
-#   JOBS              Lean workers at once (default: 2 CPUs and 14 GiB each, at most 32)
+#   JOBS              Lean workers at once (default: 2 CPUs and 14 GiB each, at most 64)
 #   PROOF_TOKENS      output allowance per question (default 20000000)
 #   MAX_OUTPUT_TOKENS per reply, reasoning included (default 131072)
 #   EFFORT            worker reasoning effort (default max). Empty omits the field, and the local Flash
@@ -21,7 +21,7 @@
 #   PLANNER_EFFORT    strategist reasoning effort (default max)
 #   DEFINITIONS       1 asks the model for the exact definitions behind each question first (default 0)
 #   ONESHOT           plain-language attempts per question, for the ones without a Lean proof (default 0, off)
-#   ONESHOT_JOBS      requests at once for those (default 8)
+#   ONESHOT_JOBS      requests at once for those (default 24)
 #   GPUS, PORT        for the local server (default 8 and 30000)
 #   SGLANG_ARGS       replaces the model flags in firstproof-env.sh, split on spaces
 set -euo pipefail
@@ -147,7 +147,7 @@ ask() { # ACTION OUT [OPTION...]
 # Ask for whole articles next to the proof search. It waits out a server that restarts.
 start_helper() {
     [ "${ONESHOT:-0}" -gt 0 ] && [ -z "$helper" ] || return 0
-    ask answer "$work/oneshot" --notes "$work/definitions" --samples "$ONESHOT" --jobs "${ONESHOT_JOBS:-8}" >> "$work/oneshot.log" 2>&1 &
+    ask answer "$work/oneshot" --notes "$work/definitions" --samples "$ONESHOT" --jobs "${ONESHOT_JOBS:-24}" >> "$work/oneshot.log" 2>&1 &
     helper=$!
 }
 
@@ -260,7 +260,7 @@ deadline=$(($(cat "$work/started") + ${BUDGET_SECONDS:-86400}))
 search_end=$((deadline - ${RESERVE_SECONDS:-3600}))
 last_end=$((deadline - 900)) # ten minutes to drain, five to stop the server
 jobs=${JOBS:-$(awk -v cpus="$(nproc)" '/^MemTotal/ {
-    n = int($2 / 1048576 / 14); m = int(cpus / 2); if (m < n) n = m; if (n > 32) n = 32; if (n < 1) n = 1; print n }' /proc/meminfo)}
+    n = int($2 / 1048576 / 14); m = int(cpus / 2); if (m < n) n = m; if (n > 64) n = 64; if (n < 1) n = 1; print n }' /proc/meminfo)}
 [ "$jobs" -ge ${#names[@]} ] || echo "warning: $jobs workers for ${#names[@]} questions, so some must wait for a slot" >&2
 
 # These follow "Let one deployment do the planning and proving" in examples/firstproof/strategy.md.
