@@ -162,6 +162,13 @@ fn reviews(verdict: &str) -> Vec<Reply> {
     ]
 }
 
+/// With --review-proof one more reader asks whether the approved statement answers the question.
+fn reviews_and_answer(verdict: &str) -> Vec<Reply> {
+    let mut replies = reviews("faithful");
+    replies.extend(reviews(verdict).pop());
+    replies
+}
+
 async fn run(repo: &Path, dir: &Path, url: &str) -> Result<Output> {
     run_with(repo, dir, url, &[]).await
 }
@@ -556,13 +563,37 @@ async fn review_precedes_proof_and_the_release_survives_only_an_unchanged_replay
 
 #[tokio::test]
 #[ignore = "requires development Docker image, detector and HARNESS_PACKAGES"]
+async fn a_statement_that_would_not_answer_the_question_is_not_proved() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let repo = dir.path();
+    setup(repo)?;
+    let work = repo.join("work");
+    let model = Model::new(reviews_and_answer("gap"), false).await;
+    let url = model.client.config.base_url.clone();
+    let opts = ["--review-proof"];
+    assert!(!run_with(repo, &work, &url, &opts).await?.status.success());
+    let calls = model.finish().await;
+    assert_eq!(calls.len(), 4);
+    let packet: Value =
+        serde_json::from_str(calls[3]["input"][0]["content"][0]["text"].as_str().unwrap())?;
+    assert!(packet["question"].is_string() && packet.get("proof").is_none());
+    assert_eq!(result(&work)?["verdict"], "gap");
+    assert!(!work.join("proof").exists());
+    // The objection holds on resume, without another call.
+    assert!(!run_with(repo, &work, &url, &opts).await?.status.success());
+    assert_eq!(result(&work)?["verdict"], "gap");
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires development Docker image, detector and HARNESS_PACKAGES"]
 async fn check_a_stalled_provers_source_observation_before_replanning() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let repo = dir.path();
     setup(repo)?;
     let work = repo.join("work");
     let opts = ["--decompose", "2", "--review-proof"];
-    let mut replies = reviews("faithful");
+    let mut replies = reviews_and_answer("faithful");
     replies.push(sketch(json!([]), ""));
     let flag = json!({
         "path":"p.tex", "line":1, "claim":"Check the domain.",
@@ -579,7 +610,7 @@ async fn check_a_stalled_provers_source_observation_before_replanning() -> Resul
     let model = Model::new(replies, false).await;
     let url = &model.client.config.base_url;
     assert!(!run_with(repo, &work, url, &opts).await?.status.success());
-    assert_eq!(model.finish().await.len(), 5);
+    assert_eq!(model.finish().await.len(), 6);
     assert_eq!(result(&work)?["status"], "unproved");
 
     let model = Model::new(vec![reviews("inconclusive").pop().unwrap()], false).await;
@@ -618,7 +649,7 @@ async fn a_source_warning_reaches_a_reader_before_the_outline_critic() -> Result
             "max_turns":2,"max_output_tokens":1024,"outline_review_turns":1
         }))?,
     )?;
-    let mut replies = reviews("faithful");
+    let mut replies = reviews_and_answer("faithful");
     replies.push(Reply::Items(vec![call(
         "finish_report",
         "warning",
@@ -638,9 +669,9 @@ async fn a_source_warning_reaches_a_reader_before_the_outline_critic() -> Result
     ];
     assert!(!run_with(repo, &work, &url, &opts).await?.status.success());
     let calls = model.finish().await;
-    assert_eq!(calls.len(), 5);
+    assert_eq!(calls.len(), 6);
     let packet: Value =
-        serde_json::from_str(calls[4]["input"][0]["content"][0]["text"].as_str().unwrap())?;
+        serde_json::from_str(calls[5]["input"][0]["content"][0]["text"].as_str().unwrap())?;
     assert_eq!(packet["possible_discrepancies"][0]["lean"], "Nat");
     assert!(packet.get("proof").is_none() && packet.get("idea").is_none());
     assert_eq!(result(&work)?["verdict"], "inconclusive");
@@ -717,7 +748,7 @@ async fn a_planning_limit_leaves_room_to_prove_but_a_late_objection_blocks_relea
     let repo = dir.path();
     setup(repo)?;
     let work = repo.join("work");
-    let mut replies = reviews("faithful");
+    let mut replies = reviews_and_answer("faithful");
     // Each response in this protocol test reports seven output tokens.
     for _ in 0..2 {
         replies.push(sketch(json!([]), "import Proofs.Accepted.«retired»\n"));
@@ -737,14 +768,14 @@ async fn a_planning_limit_leaves_room_to_prove_but_a_late_objection_blocks_relea
     ];
     assert!(!run_with(repo, &work, &url, &opts).await?.status.success());
     let calls = model.finish().await;
-    assert_eq!(calls.len(), 7);
+    assert_eq!(calls.len(), 8);
     assert!(
-        calls[4]["input"]
+        calls[5]["input"]
             .to_string()
             .contains("Root imports are generated")
     );
     let packet: Value =
-        serde_json::from_str(calls[6]["input"][0]["content"][0]["text"].as_str().unwrap())?;
+        serde_json::from_str(calls[7]["input"][0]["content"][0]["text"].as_str().unwrap())?;
     assert_eq!(packet["proof"]["question"], SOLUTION);
     assert!(packet.get("source_reading").is_none());
     let read =

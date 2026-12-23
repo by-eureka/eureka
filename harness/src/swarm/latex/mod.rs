@@ -599,7 +599,7 @@ impl Batch {
                 stop.child_token(),
             )
             .await?;
-        let files = ReviewFiles {
+        let mut files = ReviewFiles {
             decision,
             translator_findings: target.notes.as_ref().map(|n| n.path.clone()),
             strategy_findings: Vec::new(),
@@ -617,6 +617,21 @@ impl Batch {
                 verdict,
                 review: files,
             });
+        }
+        // A theorem can match the question and still not answer it. Find out before proving it.
+        if self.review_proof {
+            let trigger = review::Trigger::Statement;
+            if let Err(e) = claim
+                .reconsider(dir, &[], trigger, stop.child_token())
+                .await
+            {
+                let dispute = e.downcast::<review::Dispute>()?;
+                files.decision = dispute.decision;
+                return Ok(Outcome::Reviewed {
+                    verdict: dispute.verdict,
+                    review: files,
+                });
+            }
         }
 
         let account = if self.plan.is_some() {
