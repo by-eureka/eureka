@@ -2028,6 +2028,78 @@ async fn an_ambiguity_reaches_the_new_translator_and_comparison_but_neither_read
 
 #[tokio::test]
 #[ignore = "requires development Docker image, detector and HARNESS_PACKAGES"]
+async fn a_draft_the_checker_refuses_goes_back_to_translation() -> Result<()> {
+    let right = "theorem Swarm.proposal : (0 : Nat) ≠ 1 := by sorry\n";
+    for (draft, reason) in [
+        (
+            format!("namespace Swarm\n{right}end Swarm\n"),
+            "Swarm.proposal [p001] is not a declaration",
+        ),
+        (
+            "def Swarm.proposal : Prop := (0 : Nat) ≠ 1\n".to_string(),
+            "missing theorem Swarm.proposal",
+        ),
+    ] {
+        let dir = tempfile::tempdir()?;
+        let source = dir.path().join("q.tex");
+        fs::write(&source, "Is zero equal to one in the natural numbers?")?;
+        let work = dir.path().join("work");
+        let run = |url: &str, attempts: &str| -> Result<Command> {
+            let mut cmd = batch(&work, url)?;
+            cmd.args(["--library", "core", "--input"])
+                .arg(&source)
+                .args(["--jobs", "1", "--review-only", "--attempts", attempts]);
+            Ok(cmd)
+        };
+        let assess = |statement: &str| {
+            reviewed(
+                statement,
+                "Is zero equal to one?",
+                "Zero differs from one.",
+                "faithful",
+                "The answer is negative.",
+            )
+        };
+        let result = || -> Result<Value> {
+            Ok(
+                serde_json::from_slice::<Value>(&fs::read(work.join("results.json"))?)?["q.tex"]
+                    .clone(),
+            )
+        };
+        let model = Model::new(assess(&draft).into_iter().take(1).collect(), false).await;
+        let out = run(&model.client.config.base_url, "1")?.output().await?;
+        ensure!(!out.status.success());
+        assert_eq!(model.finish().await.len(), 1);
+        assert_eq!(result()?["status"], "untranslated");
+        let old = work.join("p001/translation-1");
+        let refusal = fs::read_to_string(old.join("review/refusal.txt"))?;
+        assert!(refusal.contains(reason), "{refusal}");
+
+        // The saved refusal needs no second check and reaches the next translator.
+        let model = Model::new(assess(right).into(), false).await;
+        let out = run(&model.client.config.base_url, "1")?.output().await?;
+        ensure!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let calls = model.finish().await;
+        assert_eq!(calls.len(), 4);
+        for (i, call) in calls.iter().enumerate() {
+            let text = call["input"].to_string();
+            assert_eq!(text.contains("the final checker refused it"), i == 0);
+            assert_eq!(text.contains(reason), i == 0);
+        }
+        let new = work.join("p001/translation-2/locked/p001.lean");
+        assert_eq!(fs::read_to_string(new)?, right);
+        assert_eq!(result()?["status"], "reviewed");
+        assert!(run("http://127.0.0.1:1", "1")?.status().await?.success());
+    }
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires development Docker image, detector and HARNESS_PACKAGES"]
 async fn a_counterexample_to_an_answer_goes_back_to_translation() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let source = dir.path().join("q.tex");

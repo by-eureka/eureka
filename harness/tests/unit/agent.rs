@@ -234,6 +234,80 @@ async fn a_reader_can_only_report_and_can_repair_a_malformed_report() -> Result<
     Ok(())
 }
 
+struct Excerpt;
+impl Report for Excerpt {
+    fn reference(&self) -> Option<&dyn Reference> {
+        Some(self)
+    }
+    fn description(&self) -> &str {
+        Reading.description()
+    }
+    fn schema(&self) -> Value {
+        Reading.schema()
+    }
+    fn accept(&self, args: Value) -> Result<String> {
+        Reading.accept(args)
+    }
+}
+impl Reference for Excerpt {
+    fn spec(&self) -> crate::beam::ToolSpec {
+        crate::beam::ToolSpec {
+            name: "read_expression".into(),
+            description: "Read a declaration.".into(),
+            input_schema: json!({"type":"object"}),
+            read_only: true,
+        }
+    }
+    fn read(&self, args: Value) -> Result<String> {
+        Ok(format!("{} : 1 + 1 = 2", args["declaration"]))
+    }
+}
+
+#[tokio::test]
+async fn a_reader_can_look_up_an_expression_until_the_last_turn() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let lookup = |id| call("read_expression", id, json!({"declaration":"count"}));
+    let read = call("finish_report", "read", json!({"statement":"1 + 1 = 2"}));
+    let model = Model::new(
+        vec![
+            Reply::Items(vec![lookup("early")]),
+            Reply::Items(vec![lookup("late"), read]),
+        ],
+        false,
+    )
+    .await;
+    let note = report(
+        &model.client,
+        2,
+        "Read",
+        "compact packet",
+        &Excerpt,
+        dir.path(),
+        &CancellationToken::new(),
+    )
+    .await?;
+    assert_eq!(note, "1 + 1 = 2");
+    let requests = model.finish().await;
+    let offered: Vec<Vec<_>> = requests
+        .iter()
+        .map(|r| {
+            let tools = r["tools"].as_array().unwrap();
+            tools.iter().map(|t| t["name"].as_str().unwrap()).collect()
+        })
+        .collect();
+    assert_eq!(
+        offered,
+        [
+            vec!["finish_report", "read_expression"],
+            vec!["finish_report"]
+        ]
+    );
+    assert!(requests[1]["input"].to_string().contains(": 1 + 1 = 2"));
+    let trace = fs::read_to_string(dir.path().join("trace.jsonl"))?;
+    assert_eq!(trace.matches("unknown tool `read_expression`").count(), 1);
+    Ok(())
+}
+
 struct Plan(Research);
 impl Report for Plan {
     fn kind(&self) -> ReportKind {

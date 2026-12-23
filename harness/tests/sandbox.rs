@@ -239,6 +239,19 @@ async fn timed_out_lean_experiment_leaves_the_same_worker_usable() -> anyhow::Re
     let next = check(json!({"text":"#eval answer + 6"})).await?;
     assert!(next.contains("43"), "{next}");
     assert_eq!(fs::read_to_string(root.join("Main.lean"))?, source);
+    // Compiled code never looks for a cancellation, so only a reset stops it.
+    let endless = "partial def spin (n : Nat) : IO Nat := spin (n + 1)\n#eval spin 0\n";
+    fs::write(root.join("Main.lean"), format!("{source}{endless}"))?;
+    let spec = ctx.beam.tools().iter().find(|s| s.name == "lean_sync");
+    let sync = BeamTool(spec.unwrap().clone());
+    let args = json!({"path":"Main.lean", "timeout_seconds":5});
+    let slow = sync.call(args.clone(), &ctx).await?;
+    assert!(slow.contains("timed_out"), "{slow}");
+    fs::write(root.join("Main.lean"), source)?;
+    let repaired = sync.call(args, &ctx).await?;
+    assert!(!repaired.contains("timed_out"), "{repaired}");
+    let next = check(json!({"text":"#eval answer + 7"})).await?;
+    assert!(next.contains("44"), "{next}");
     drop(ctx);
     sandbox.close().await
 }
@@ -283,9 +296,11 @@ async fn sandbox_isolates_the_attempt() {
 
     let (ok, _) = sh(&sandbox, "touch /usr/x").await;
     assert!(!ok, "root filesystem is read-only");
-    let home = std::env::var("HOME").unwrap();
-    let (ok, _) = sh(&sandbox, &format!("ls {home}")).await;
-    assert!(!ok, "host home is invisible");
+    // The image can have a home of the same name, so look for a file only the host has.
+    let source = env!("CARGO_MANIFEST_DIR");
+    assert!(std::path::Path::new(source).join("Cargo.toml").is_file());
+    let (ok, _) = sh(&sandbox, &format!("ls {source}/Cargo.toml")).await;
+    assert!(!ok, "host files are invisible");
     let (ok, _) = sh(&sandbox, "timeout 3 bash -c 'echo > /dev/tcp/1.1.1.1/53'").await;
     assert!(!ok, "no internet");
     let (_, var) = sh(&sandbox, "echo $HARNESS_TEST_VAR").await;

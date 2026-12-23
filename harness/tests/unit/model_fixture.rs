@@ -122,12 +122,27 @@ impl Model {
         let server = tokio::spawn(async move {
             let mut requests = Vec::new();
             for reply in replies {
-                let (socket, _) = listener.accept().await.unwrap();
-                let mut reader = BufReader::new(socket);
+                let mut line = String::new();
+                let mut reader = loop {
+                    let (socket, _) = listener.accept().await.unwrap();
+                    let mut reader = BufReader::new(socket);
+                    line.clear();
+                    reader.read_line(&mut line).await.unwrap();
+                    if line != "GET /v1/models HTTP/1.1\r\n" {
+                        break reader;
+                    }
+                    // After a lost connection the client first checks that the server is back.
+                    while line != "\r\n" {
+                        line.clear();
+                        reader.read_line(&mut line).await.unwrap();
+                        assert!(!line.to_ascii_lowercase().starts_with("authorization"));
+                    }
+                    let missing =
+                        b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+                    reader.get_mut().write_all(missing).await.unwrap();
+                };
                 let mut length = None;
                 let mut headers = Vec::new();
-                let mut line = String::new();
-                reader.read_line(&mut line).await.unwrap();
                 let path = match wire {
                     Wire::Responses => "responses",
                     Wire::Chat => "chat/completions",

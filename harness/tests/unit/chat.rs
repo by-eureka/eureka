@@ -324,3 +324,93 @@ fn an_unindexed_continuation_needs_one_unambiguous_call() -> Result<()> {
     assert!(stream.push(&last.to_string()).is_err());
     Ok(())
 }
+
+fn finished(text: &str, names: &[&str], stop: &str) -> Result<Vec<Item>> {
+    let schema = json!({"type": "object", "properties": {"note": {"type": "string"}},
+                        "required": ["note"], "additionalProperties": false});
+    let tools: Vec<Value> = names
+        .iter()
+        .map(|name| json!({"type": "function", "function": {"name": name, "parameters": schema}}))
+        .collect();
+    let mut stream = Stream::new(&json!({"tools": tools}));
+    stream.push(
+        &json!({"choices": [{"delta": {"content": text}, "finish_reason": stop}]}).to_string(),
+    )?;
+    let Attempt::Done(result) = stream.finish()? else {
+        panic!("expected a finished reply")
+    };
+    Ok(result.items)
+}
+
+#[test]
+fn a_message_that_is_exactly_one_written_call_becomes_that_call() -> Result<()> {
+    let note = r#"{"note":"For all n, n + 0 = n."}"#;
+    let expected = |name: &str| Item::FunctionCall {
+        call_id: "text-call".into(),
+        name: name.into(),
+        arguments: note.into(),
+        rest: Map::new(),
+    };
+    let named = format!(r#"{{"name": "finish_report", "arguments": {note}}}"#);
+    for (text, names) in [
+        (
+            format!("<tool_calls>\n{named}\n</tool_calls>"),
+            vec!["read", "finish_report"],
+        ),
+        (format!("<tool_calls>\n{named}"), vec!["finish_report"]),
+        (named.clone(), vec!["read", "finish_report"]),
+        (format!("\n{note}\n"), vec!["finish_report"]),
+    ] {
+        assert_eq!(
+            finished(&text, &names, "stop")?,
+            [expected("finish_report")],
+            "{text}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn prose_or_a_near_miss_stays_text() -> Result<()> {
+    let note = r#"{"note":"For all n."}"#;
+    for (text, names) in [
+        (format!("Here is my report: {note}"), vec!["finish_report"]),
+        (
+            format!(r#"{{"name": "submit", "arguments": {note}}}"#),
+            vec!["finish_report"],
+        ),
+        (
+            r#"{"name": "finish_report", "arguments": "{}"}"#.to_string(),
+            vec!["finish_report"],
+        ),
+        (
+            format!(r#"{{"name": "finish_report", "arguments": {note}, "id": 1}}"#),
+            vec!["finish_report"],
+        ),
+        (note.to_owned(), vec!["read", "finish_report"]),
+        (
+            format!("<tool_calls>{note}</tool_calls>"),
+            vec!["finish_report"],
+        ),
+        (
+            r#"{"note":"For all n.","verdict":"faithful"}"#.to_owned(),
+            vec!["finish_report"],
+        ),
+        (
+            r#"{"summary":"For all n."}"#.to_owned(),
+            vec!["finish_report"],
+        ),
+        (r#"["For all n."]"#.to_owned(), vec!["finish_report"]),
+        (note.to_owned(), vec![]),
+    ] {
+        assert_eq!(
+            finished(&text, &names, "stop")?,
+            [Item::assistant(text.clone())],
+            "{text}"
+        );
+    }
+    // A clipped reply is never completed into a call.
+    let clipped = finished(note, &["finish_report"], "length")?;
+    assert_eq!(clipped, [Item::assistant(note.to_owned())]);
+    Ok(())
+}

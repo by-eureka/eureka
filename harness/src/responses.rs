@@ -20,9 +20,14 @@ use serde_json::{Map, Value};
 use std::borrow::Cow;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
+use tokio::time::Instant;
 
 mod chat;
 mod converse;
+
+/// A model server that crashed needs minutes to load its weights again.
+const RECONNECT: Duration = Duration::from_secs(20 * 60);
+const RECONNECT_PAUSE: Duration = Duration::from_secs(15);
 
 pub const OPENAI_URL: &str = "https://api.openai.com/v1";
 
@@ -310,7 +315,7 @@ impl Completion {
         };
         match self.resolve(status).ok()? {
             Attempt::Done(completion) => Some(completion),
-            Attempt::Retry(_) | Attempt::NotSent(_) => None,
+            Attempt::Retry(_) | Attempt::NoReply(_) | Attempt::NotSent(_) => None,
         }
     }
 
@@ -483,6 +488,8 @@ enum StreamEvent {
 enum Attempt {
     Done(Completion),
     Retry(String),
+    /// The connection broke before any reply. The provider may have the request.
+    NoReply(String),
     /// Connecting failed before the provider could receive this request.
     NotSent(String),
 }
@@ -492,7 +499,7 @@ enum Attempt {
 fn reported_tokens(result: &Result<Attempt>) -> Option<u64> {
     match result {
         Ok(Attempt::Done(c)) => c.response.as_ref()?["usage"]["output_tokens"].as_u64(),
-        Ok(Attempt::Retry(_)) => None,
+        Ok(Attempt::Retry(_) | Attempt::NoReply(_)) => None,
         Ok(Attempt::NotSent(_)) => Some(0),
         Err(error) => error.downcast_ref::<ContextLengthExceeded>()?.generated,
     }
@@ -689,8 +696,12 @@ impl Client {
         capture: Option<&crate::trace::Trace>,
     ) -> Result<Completion> {
         let mut last = String::new();
+        let mut lost = false;
         for attempt in 0..self.config.max_attempts {
             if attempt > 0 {
+                if lost {
+                    self.wait_for_server(id, &last).await;
+                }
                 tokio::time::sleep(backoff(attempt)).await;
             }
             let mut request = Cow::Borrowed(body);
@@ -715,16 +726,18 @@ impl Client {
             // Long reasoning can stream for more than 30 minutes. Let the
             // output-token limit bound it; only silence should time out here.
             // agent.rs can still cancel the request when the run is stopped.
-            let response = self.once(http, capture, id, attempt + 1).await;
+            let response = self.once(http, &request, capture, id, attempt + 1).await;
             if let Some(permit) = permit
                 && let Some(tokens) = reported_tokens(&response)
             {
                 permit.settle(tokens)?;
             }
             trace.event(id, "request_end", serde_json::json!({"try": attempt + 1, "error": response.as_ref().err().map(|e| format!("{e:#}"))}));
-            match response? {
+            let response = response?;
+            lost = matches!(response, Attempt::NoReply(_) | Attempt::NotSent(_));
+            match response {
                 Attempt::Done(c) => return Ok(c),
-                Attempt::Retry(reason) | Attempt::NotSent(reason) => {
+                Attempt::Retry(reason) | Attempt::NoReply(reason) | Attempt::NotSent(reason) => {
                     trace.event(
                         id,
                         "request_retry",
@@ -740,9 +753,31 @@ impl Client {
         )
     }
 
+    /// Wait until the server answers anything at all. This sends no prompt and no
+    /// credentials, so an outage costs neither retries nor output tokens.
+    async fn wait_for_server(&self, id: &str, reason: &str) {
+        let url = format!("{}/models", self.config.base_url.trim_end_matches('/'));
+        let since = Instant::now();
+        let mut told = false;
+        loop {
+            let probe = self.http.get(&url).timeout(Duration::from_secs(30));
+            if probe.send().await.is_ok() || since.elapsed() >= RECONNECT {
+                return;
+            }
+            if !told {
+                eprintln!(
+                    "{id}: no answer from the model server, waiting up to 20 minutes: {reason}"
+                );
+                told = true;
+            }
+            tokio::time::sleep(RECONNECT_PAUSE).await;
+        }
+    }
+
     async fn once(
         &self,
         request: reqwest::Request,
+        body: &Value,
         capture: Option<&crate::trace::Trace>,
         id: &str,
         attempt: u32,
@@ -750,7 +785,7 @@ impl Client {
         let response = match self.http.execute(request).await {
             Ok(r) => r,
             Err(e) if e.is_connect() => return Ok(Attempt::NotSent(format!("connect: {e}"))),
-            Err(e) => return Ok(Attempt::Retry(format!("transport: {e}"))),
+            Err(e) => return Ok(Attempt::NoReply(format!("transport: {e}"))),
         };
         let status = response.status();
         if !status.is_success() {
@@ -801,19 +836,20 @@ impl Client {
             };
             return converse::completion(&reply);
         }
-        self.stream(response, capture, id, attempt).await
+        self.stream(response, body, capture, id, attempt).await
     }
 
     async fn stream(
         &self,
         response: reqwest::Response,
+        body: &Value,
         capture: Option<&crate::trace::Trace>,
         id: &str,
         attempt: u32,
     ) -> Result<Attempt> {
         let mut events = response.bytes_stream().eventsource();
         let mut items = Vec::new();
-        let mut chat = chat::Stream::default();
+        let mut chat = chat::Stream::new(body);
         let mut failure: Option<String> = None;
         loop {
             let next = tokio::time::timeout(self.config.idle_timeout, events.next()).await;

@@ -215,6 +215,27 @@ impl Run {
     }
 }
 
+/// Run `work` until the fixture withholds a sync reply, then pass its deadline.
+async fn past_sync_deadline<T>(run: &Run, work: impl Future<Output = T>) -> T {
+    tokio::pin!(work);
+    while !run.h.artifacts.join("stalled").is_file() {
+        tokio::select! {
+            biased;
+            _ = &mut work => panic!("the sync must stall"),
+            () = tokio::time::sleep(Duration::from_millis(10)) => {}
+        }
+    }
+    tokio::select! {
+        biased;
+        _ = &mut work => panic!("the sync must stall"),
+        () = tokio::task::yield_now() => {}
+    }
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(601)).await;
+    tokio::time::resume();
+    work.await
+}
+
 fn write(path: &str, text: &str) -> Value {
     call("write_file", "edit", json!({"path":path, "content":text}))
 }
@@ -474,6 +495,30 @@ async fn startup_errors_preserve_the_seed_and_diagnose_can_report_a_sync_failure
             .any(|e| e["event"] == "diagnose_initial_sync")
     );
     run.model.finish().await;
+}
+
+#[tokio::test]
+async fn a_draft_that_never_finishes_checking_still_reaches_the_model_for_repair() {
+    let run = Run::new(
+        Workflow::Prove,
+        vec![Reply::Items(vec![write("Main.lean", SHORT), submit()])],
+    )
+    .await;
+    run.flag("stall-start");
+    let endless = format!("{MAIN}#eval endless\n");
+    let seed = [(RelPath::new("Main.lean").unwrap(), endless)].into();
+    let a = past_sync_deadline(&run, run.attempt("stuck", Role::Lead, Some(seed))).await;
+    assert_eq!(run.saved(&a.id)["status"], "verified");
+    assert_eq!(a.target_text.as_deref(), Some(SHORT));
+    assert!(run.h.artifacts.join("reset").is_file());
+    assert!(
+        run.events()
+            .iter()
+            .any(|e| e["event"] == "initial_sync_timeout")
+    );
+    let requests = run.model.finish().await;
+    assert_eq!(requests.len(), 1);
+    assert!(requests[0]["input"].to_string().contains("never ends"));
 }
 
 #[tokio::test]
@@ -1000,8 +1045,9 @@ async fn a_failed_seed_check_and_invalid_spawn_requests_do_not_allocate_children
 }
 
 #[tokio::test]
-async fn malformed_and_unready_seed_sync_results_leave_the_helper_queue_empty() {
+async fn malformed_slow_and_unready_seed_syncs_leave_the_helper_queue_empty() {
     for (flag, detail) in [
+        ("stall-seed", "Remove or shrink its slow command"),
         ("invalid-sync", "invalid sync response"),
         ("unready-seed", "repair the seed"),
     ] {
@@ -1018,7 +1064,12 @@ async fn malformed_and_unready_seed_sync_results_leave_the_helper_queue_empty() 
         )
         .await;
         run.flag(flag);
-        run.attempt("lead", Role::Lead, None).await;
+        let lead = run.attempt("lead", Role::Lead, None);
+        if flag == "stall-seed" {
+            past_sync_deadline(&run, lead).await;
+        } else {
+            lead.await;
+        }
         assert!(
             !run.events()
                 .iter()

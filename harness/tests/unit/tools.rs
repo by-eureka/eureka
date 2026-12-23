@@ -365,6 +365,58 @@ async fn only_committed_single_file_lead_edits_leave_a_retry_draft() -> Result<(
 }
 
 #[tokio::test]
+async fn a_failed_retry_draft_is_recorded_without_losing_the_edit() -> Result<()> {
+    let mut a = Attempt::new().await;
+    original_sources(&a.ctx.root);
+    a.ctx.proof_files.truncate(1);
+    fs::create_dir_all(a.ctx.artifacts.join("progress.lean"))?;
+    let edit = json!({"path":"Main.lean","content":"kept\n"});
+    a.call(&WriteFile, edit).await?;
+    assert_eq!(fs::read_to_string(a.ctx.root.join("Main.lean"))?, "kept\n");
+    let errors = a.log("trace.jsonl");
+    let errors: Vec<_> = errors
+        .iter()
+        .filter(|e| e["event"] == "checkpoint_error")
+        .collect();
+    assert_eq!(errors.len(), 1);
+    assert!(
+        errors[0]["error"]
+            .as_str()
+            .unwrap()
+            .contains("progress.lean")
+    );
+    Ok(())
+}
+
+#[test]
+fn a_document_edit_names_one_article_and_stays_within_the_size_limit() -> Result<()> {
+    let edit = |sections: &[String]| {
+        let edit = patch(sections);
+        ApplyPatch::document("article.tex", &article(), edit["patch"].as_str().unwrap())
+    };
+    let end = |to: &str| update("article.tex", "end", to);
+    assert_eq!(edit(&[end("END")])?.len(), MAX_READ as usize);
+    for (sections, expected) in [
+        (vec![end("longer")], "article.tex exceeds size limit"),
+        (
+            vec![end("END"), end("END")],
+            "use one Update File section for article.tex",
+        ),
+        (
+            vec![update("Main.lean", "end", "END")],
+            "edit only article.tex",
+        ),
+    ] {
+        assert_eq!(edit(&sections).unwrap_err().to_string(), expected);
+    }
+    Ok(())
+}
+/// Exactly at the size limit.
+fn article() -> String {
+    format!("{}\nend\n", "x".repeat(MAX_READ as usize - 5))
+}
+
+#[tokio::test]
 async fn a_patch_restores_every_reachable_file_after_a_lost_write_acknowledgement() {
     for restore_fails in [false, true] {
         let a = Attempt::new().await;
@@ -513,6 +565,27 @@ async fn a_probe_timeout_discards_stale_handles_but_keeps_completed_replies() ->
 }
 
 #[tokio::test]
+async fn whole_file_checks_take_a_longer_deadline_than_probes() {
+    let a = Attempt::new().await;
+    for (name, seconds) in [("lean_sync", 600), ("lean_save", 600), ("lean_run_at", 180)] {
+        let tool = BeamTool(spec_for(name));
+        let schema = tool.spec().input_schema;
+        let text = schema["properties"]["timeout_seconds"]["description"].to_string();
+        assert!(text.contains(&format!("Defaults to {seconds}.")), "{text}");
+        a.replies(json!([reply(name, json!({}), json!({"ok":true}))]));
+        let args = json!({"path":"Main.lean", "timeout_seconds":1200});
+        a.call(&tool, args).await.unwrap();
+        assert!(a.call(&tool, json!({"timeout_seconds":0})).await.is_err());
+    }
+    let calls = a.log("mcp.jsonl");
+    assert_eq!(calls.len(), 3);
+    for call in calls {
+        assert_eq!(call["arguments"]["path"], "Main.lean");
+        assert!(call["arguments"].get("timeout_seconds").is_none());
+    }
+}
+
+#[tokio::test]
 async fn large_lean_diagnostics_retain_parseable_ordered_results_in_the_model_budget() {
     let a = Attempt::new().await;
     let diagnostic = "long diagnostic 🧮\n\t\"\\".repeat(4000);
@@ -626,6 +699,36 @@ async fn only_tactic_probes_are_grouped_and_external_tools_keep_the_original_arg
         assert_eq!(event["to"], call["arguments"]["text"]);
         assert_eq!(event["to"], "(intro h\n exact h)");
     }
+}
+
+#[tokio::test]
+async fn a_draft_cannot_import_the_workspace_challenge() -> Result<()> {
+    let a = Attempt::new().await;
+    let draft = FinishReport(Workflow::Formalize);
+    let ready = json!({"readiness":{"save_ready":true}});
+    a.replies(json!([reply("lean_sync", json!({}), ready)]));
+    let note = json!({"note":"draft ready"});
+    let main = a.ctx.root.join("Main.lean");
+    for import in [
+        "import Proofs.Challenge",
+        "  import  Proofs.Challenge -- reuse",
+        "public import Proofs.Challenge",
+        "public meta import all Proofs.Challenge",
+    ] {
+        fs::write(&main, format!("import Mathlib\n{import}\n"))?;
+        let error = a.call(&draft, note.clone()).await.unwrap_err().to_string();
+        assert!(
+            error.contains("Main.lean imports Proofs.Challenge"),
+            "{error}"
+        );
+        assert!(a.ctx.ending.lock().unwrap().is_none());
+    }
+    fs::write(
+        &main,
+        "import Proofs.Accepted.«lemma»\n-- Proofs.Challenge\n",
+    )?;
+    assert_eq!(a.call(&draft, note).await?, "reported");
+    Ok(())
 }
 
 #[tokio::test]
