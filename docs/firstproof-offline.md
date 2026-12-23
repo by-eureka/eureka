@@ -70,7 +70,7 @@ The harness reads the key file before each request. The scripts never print or c
 
 ## Read the answers
 
-`answers/` holds one document per question, under the same filename, from the first seconds of the run. Each starts as “No solution claimed.” An article replaces it once the proof passes the independent audit, both reviews and the limit of 20 pages. The harness publishes its own edition only when a batch ends in good order. The script collects each article as its question finishes, so a crash or a kill leaves the others in place.
+`answers/` holds one document per question, under the same filename, from the first seconds of the run. Each starts as “No solution claimed.” An article replaces it once the proof passes the independent audit, a check that it answers the question, both article reviews and the limit of 20 pages. The harness publishes its own edition only when a batch ends in good order. The script collects each article as its question finishes, so a crash or a kill leaves the others in place.
 
 The clock starts with the script and includes loading the model. Proof search stops an hour before the end. The last hour finishes the audits and articles of late proofs, and open questions can use what is left. The script stops everything a few minutes early. If the machine restarts, repeat the command. It resumes the saved proofs under the original deadline. For a fresh start use a new answer directory.
 

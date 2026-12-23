@@ -226,7 +226,7 @@ swarm=(swarm latex --input "$work/questions" --run "$run" --packages "$PACKAGES"
     --wire-api chat --base-url "$base_url" --api-key-file "$key_file" --model "$model" --logprobs=false
     --effort "${EFFORT-max}" --max-output-tokens "$reply" --max-turns 200 --attempts 5 --jobs "$jobs"
     --proof-tokens "${PROOF_TOKENS:-5000000}" --math-planner "$work/planner.json"
-    --decompose 32 --review-lemmas --challenge-stalled)
+    --decompose 32 --review-lemmas --challenge-stalled --review-proof)
 cd "$ROOT" # the harness finds the Beam skill from here
 
 if [ -n "$dry" ]; then
