@@ -161,10 +161,21 @@ const PROBES: &[&str] = &[
     "lean_run_with_linear",
 ];
 const PROBE_TIMEOUT: Duration = Duration::from_secs(180);
+/// These wait for Lean to check a whole file.
+const SYNCS: &[&str] = &["lean_sync", "lean_save", "lean_refresh"];
+const SYNC_TIMEOUT: Duration = Duration::from_secs(600);
 
-fn probe_timeout_schema() -> Value {
+fn default_timeout(name: &str) -> Option<Duration> {
+    if PROBES.contains(&name) {
+        Some(PROBE_TIMEOUT)
+    } else {
+        SYNCS.contains(&name).then_some(SYNC_TIMEOUT)
+    }
+}
+
+fn timeout_schema(default: Duration) -> Value {
     json!({"type":"integer","minimum":1,"maximum":1800,
-        "description":"Per command. Defaults to 180. A timeout invalidates Lean handles."})
+        "description":format!("Per call or command. Defaults to {}. A timeout invalidates Lean handles.", default.as_secs())})
 }
 
 impl Tool for BeamTool {
@@ -176,8 +187,8 @@ impl Tool for BeamTool {
                 "description":"Continue the same query at next_offset. Defaults to 0."});
             props["locations"] = json!({"type":"boolean",
                 "description":"Include the full source locations. By default only names are returned."});
-        } else if PROBES.contains(&tool.name.as_str()) {
-            tool.input_schema["properties"]["timeout_seconds"] = probe_timeout_schema();
+        } else if let Some(default) = default_timeout(&tool.name) {
+            tool.input_schema["properties"]["timeout_seconds"] = timeout_schema(default);
         }
         tool
     }
@@ -192,13 +203,13 @@ impl Tool for BeamTool {
                 return search.page(&result);
             }
             let name = self.0.name.as_str();
-            if !PROBES.contains(&name) {
+            let Some(default) = default_timeout(name) else {
                 return ctx.beam.call(name, &args).await.map(truncate);
-            }
-            let timeout = timeout_arg(&args, PROBE_TIMEOUT)?;
+            };
+            let timeout = timeout_arg(&args, default)?;
             let mut args = normalize_probe(name, args, ctx);
             args.as_object_mut()
-                .context("Lean probe arguments must be an object")?
+                .context("Lean arguments must be an object")?
                 .remove("timeout_seconds");
             let reply = ctx.beam.probe(name, &args, timeout).await?;
             finish_probe(ctx, reply).await
@@ -546,7 +557,7 @@ impl Tool for LeanCheck {
              Use this tool instead of a scratch file or `lake env lean`.",
             json!({"type": "object", "properties": {
                 "text": {"type": "string", "description": "One top-level Lean command."},
-                "timeout_seconds": probe_timeout_schema(),
+                "timeout_seconds": timeout_schema(PROBE_TIMEOUT),
                 "path": {"type": "string", "description": "Declared proof file; defaults to the primary target."},
                 "commands": {"type": "array", "items": {"type": "string"}, "maxItems": 32, "description": "Several independent top-level commands, run concurrently."}
             }, "additionalProperties": false}),
@@ -603,7 +614,7 @@ impl Tool for LeanCheck {
 fn timeout_message() -> Value {
     json!({
         "timed_out":true,
-        "raw":"Probe timed out. Lean session reset. Sync again and try a smaller computation or increase timeout_seconds."
+        "raw":"Timed out. Lean session reset. Try a smaller computation or increase timeout_seconds. A slow command in the file itself, such as a large `#eval`, stalls every sync until you remove it."
     })
 }
 
@@ -628,6 +639,18 @@ async fn finish_probe(ctx: &Ctx, reply: Probe) -> Result<String> {
         Probe::TimedOut => {
             reset_after_timeout(ctx).await?;
             Ok(timeout_message().to_string())
+        }
+    }
+}
+
+/// Check a whole file before the model can act on it. `None` means Lean did not
+/// finish in time and was reset. A draft can hold a command that never ends.
+pub(crate) async fn sync_file(ctx: &Ctx, args: &Value) -> Result<Option<String>> {
+    match ctx.beam.probe("lean_sync", args, SYNC_TIMEOUT).await? {
+        Probe::Output(text) => Ok(Some(text)),
+        Probe::TimedOut => {
+            reset_after_timeout(ctx).await?;
+            Ok(None)
         }
     }
 }

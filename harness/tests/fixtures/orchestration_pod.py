@@ -32,6 +32,10 @@ def peer(extra):
         elif method == "tools/call":
             name = request["params"]["name"]
             if name == "lean_sync":
+                whole_seed = "diagnostic_scope" in request["params"]["arguments"]
+                if enabled("stall-seed" if whole_seed else "stall-start"):
+                    (controls / "stalled").touch()
+                    continue
                 if enabled("changed-during-review"):
                     (work / "Helper.lean").write_text("changed by the workspace\n")
                 if enabled("sync-error"):
@@ -42,6 +46,9 @@ def peer(extra):
                     result = {"content": [], "structuredContent": {
                         "readiness": {"save_ready": not enabled("unready-seed")},
                         "diagnostics": {"counts": {"error": int(enabled("bad-seed"))}}}}
+            elif name == "lean_drop_workspace":
+                (controls / "reset").touch()
+                result = {"content": [], "structuredContent": {"dropped": True}}
             elif extra and name in ("inspect", "modify"):
                 result = {"content": [{"type": "text", "text": name}]}
             else:

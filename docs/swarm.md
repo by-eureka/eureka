@@ -269,7 +269,9 @@ If the search is inconclusive, the planner still gets the original handoff. With
 
 A new edit without a handoff keeps the current plan. On retry the controller compares the final candidate with the draft that worker received. An unchanged retry can now prompt a new plan. A pending challenge, an unfinished worker or a failed operator-supplied prerequisite also keeps the plan. If Lean rejects every proposed replacement, the workers retry the stalled plan with its verified siblings intact. To give them another round without asking for a new split, resume without `--decompose`. The command follows revisions already saved on disk.
 
-A long calculation can time out independently of the worker. The default is 180 seconds per command. Workers can set `timeout_seconds` from 1 to 1800 on `lean_check` and the four Beam `lean_run_*` probes. A `timed_out` reply gives no mathematical verdict. After the batch of commands finishes, the harness resets that worker's Beam session. Handles expire, completed replies and source edits survive, and the same worker can try a smaller example. If the reset fails, the attempt stops.
+A long calculation can time out independently of the worker. The default is 180 seconds per command. Workers can set `timeout_seconds` from 1 to 1800 on `lean_check` and the four Beam `lean_run_*` probes. Checking a whole file with `lean_sync`, `lean_save` or `lean_refresh` takes the same setting and defaults to 600 seconds. A `timed_out` reply gives no mathematical verdict. After the batch of commands finishes, the harness resets that worker's Beam session. Handles expire, completed replies and source edits survive, and the same worker can try a smaller example. If the reset fails, the attempt stops.
+
+A saved draft can hold a command that never ends, such as a large `#eval`. The next worker starts from that draft. If Lean cannot check it within 600 seconds, the harness resets Lean, records `initial_sync_timeout` in `trace.jsonl` and tells the worker to repair the file first.
 
 ### Inspect a library lookup
 

@@ -239,6 +239,19 @@ async fn timed_out_lean_experiment_leaves_the_same_worker_usable() -> anyhow::Re
     let next = check(json!({"text":"#eval answer + 6"})).await?;
     assert!(next.contains("43"), "{next}");
     assert_eq!(fs::read_to_string(root.join("Main.lean"))?, source);
+    // Compiled code never looks for a cancellation, so only a reset stops it.
+    let endless = "partial def spin (n : Nat) : IO Nat := spin (n + 1)\n#eval spin 0\n";
+    fs::write(root.join("Main.lean"), format!("{source}{endless}"))?;
+    let spec = ctx.beam.tools().iter().find(|s| s.name == "lean_sync");
+    let sync = BeamTool(spec.unwrap().clone());
+    let args = json!({"path":"Main.lean", "timeout_seconds":5});
+    let slow = sync.call(args.clone(), &ctx).await?;
+    assert!(slow.contains("timed_out"), "{slow}");
+    fs::write(root.join("Main.lean"), source)?;
+    let repaired = sync.call(args, &ctx).await?;
+    assert!(!repaired.contains("timed_out"), "{repaired}");
+    let next = check(json!({"text":"#eval answer + 7"})).await?;
+    assert!(next.contains("44"), "{next}");
     drop(ctx);
     sandbox.close().await
 }

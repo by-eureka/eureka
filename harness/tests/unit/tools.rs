@@ -565,6 +565,27 @@ async fn a_probe_timeout_discards_stale_handles_but_keeps_completed_replies() ->
 }
 
 #[tokio::test]
+async fn whole_file_checks_take_a_longer_deadline_than_probes() {
+    let a = Attempt::new().await;
+    for (name, seconds) in [("lean_sync", 600), ("lean_save", 600), ("lean_run_at", 180)] {
+        let tool = BeamTool(spec_for(name));
+        let schema = tool.spec().input_schema;
+        let text = schema["properties"]["timeout_seconds"]["description"].to_string();
+        assert!(text.contains(&format!("Defaults to {seconds}.")), "{text}");
+        a.replies(json!([reply(name, json!({}), json!({"ok":true}))]));
+        let args = json!({"path":"Main.lean", "timeout_seconds":1200});
+        a.call(&tool, args).await.unwrap();
+        assert!(a.call(&tool, json!({"timeout_seconds":0})).await.is_err());
+    }
+    let calls = a.log("mcp.jsonl");
+    assert_eq!(calls.len(), 3);
+    for call in calls {
+        assert_eq!(call["arguments"]["path"], "Main.lean");
+        assert!(call["arguments"].get("timeout_seconds").is_none());
+    }
+}
+
+#[tokio::test]
 async fn large_lean_diagnostics_retain_parseable_ordered_results_in_the_model_budget() {
     let a = Attempt::new().await;
     let diagnostic = "long diagnostic 🧮\n\t\"\\".repeat(4000);

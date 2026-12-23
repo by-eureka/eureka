@@ -16,7 +16,7 @@ use crate::runtime;
 use crate::sandbox::{Sandbox, SandboxSpec, WORK};
 use crate::tools::{
     ApplyPatch, BeamTool, Ctx, ExtraTool, Finish, FinishReport, LeanCheck, ReadFile, ReadGuide,
-    Role, Shell, Submit, Tool, WriteFile,
+    Role, Shell, Submit, Tool, WriteFile, sync_file,
 };
 use crate::trace::{Trace, artifact, json_artifact};
 use crate::workflow::{Guides, Workflow};
@@ -30,6 +30,9 @@ use std::time::Duration;
 use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
 use worktrees::{Error, Frozen, PublishOutcome, Published, Task, Verified};
+
+const SLOW_START: &str = "\n\nLean could not finish checking the starting file in time, so its session was reset. \
+    The file may hold a command that never ends, such as a large `#eval`. Read the file and remove or shrink that command before you sync.";
 
 fn source_lines(bytes: &[u8]) -> usize {
     bytes.iter().filter(|&&byte| byte == b'\n').count()
@@ -299,7 +302,7 @@ impl Harness {
         self: &'a Arc<Self>,
         id: String,
         label: String,
-        prompt: String,
+        mut prompt: String,
         seed: Option<Sources>,
         role: Role,
         stop: CancellationToken,
@@ -387,21 +390,6 @@ impl Harness {
                 .await
                 .context("Beam startup timeout")??;
                 let beam = Arc::new(beam);
-                // Resolve imports before the first paid request. Source diagnostics
-                // remain available for repair; runtime/setup failures stop startup.
-                if let Err(error) = beam
-                    .call("lean_sync", &json!({"path": self.task.target().as_str()}))
-                    .await
-                {
-                    if self.workflow != Workflow::Diagnose {
-                        return Err(error.context("initial Lean workspace setup"));
-                    }
-                    self.trace.event(
-                        &id,
-                        "diagnose_initial_sync",
-                        json!({"error":format!("{error:#}")}),
-                    );
-                }
                 let ctx = Ctx {
                     id: id.clone(),
                     role,
@@ -420,6 +408,24 @@ impl Harness {
                     artifacts: artifacts.clone(),
                     stop: stop.clone(),
                 };
+                // Resolve imports before the first paid request. Source diagnostics
+                // remain available for repair; runtime/setup failures stop startup.
+                // A file that runs too long is left for the model to repair.
+                match sync_file(&ctx, &json!({"path": ctx.target.as_str()})).await {
+                    Ok(Some(_)) => {}
+                    Ok(None) => {
+                        self.trace.event(&id, "initial_sync_timeout", json!({}));
+                        prompt.push_str(SLOW_START);
+                    }
+                    Err(error) if self.workflow != Workflow::Diagnose => {
+                        return Err(error.context("initial Lean workspace setup"));
+                    }
+                    Err(error) => self.trace.event(
+                        &id,
+                        "diagnose_initial_sync",
+                        json!({"error":format!("{error:#}")}),
+                    ),
+                }
                 let mut tools = self.tools(&ctx, children.clone());
                 for config in &self.extra_servers {
                     let args: Vec<&str> = config.args.iter().map(String::as_str).collect();
@@ -909,7 +915,9 @@ impl Tool for Subagents {
             // Don't hand every helper the same broken file. Sorries are fine.
             let mut seed = Sources::new();
             for path in &ctx.proof_files {
-                let sync = ctx.beam.call("lean_sync", &json!({"path": path.as_str(), "diagnostic_scope": "all", "diagnostics_in_result": true})).await?;
+                let sync = sync_file(ctx, &json!({"path": path.as_str(), "diagnostic_scope": "all", "diagnostics_in_result": true}))
+                    .await?
+                    .context("Lean could not finish checking the seed in time. Remove or shrink its slow command before spawning")?;
                 let diagnostics: Value = serde_json::from_str(&sync)
                     .with_context(|| format!("seed sync failed: {sync}"))?;
                 if diagnostics
