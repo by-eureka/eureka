@@ -119,11 +119,14 @@ async fn a_rejected_article_survives_restart_separately_from_the_proof() -> Resu
 
     // Only the new article needs fresh reviews. Both earlier rejections
     // are binding, including the one after a favourable first review.
+    // A TeX error on the way costs none of the three rounds.
+    let typo = format!(r"{body} \undefinedmacro");
     let model = Model::new(
         vec![
             Reply::Items(vec![message(&format!(
-                "*** Begin Patch\n*** Update File: article.tex\n@@\n-{overstatement}\n+{body}\n*** End Patch"
+                "*** Begin Patch\n*** Update File: article.tex\n@@\n-{overstatement}\n+{typo}\n*** End Patch"
             ))]),
+            Reply::Items(vec![message(body)]),
             report(json!({"verdict":"ready"})),
             report(json!({"verdict":"ready"})),
         ],
@@ -139,12 +142,19 @@ async fn a_rejected_article_survives_restart_separately_from_the_proof() -> Resu
         String::from_utf8_lossy(&out.stderr)
     );
     let requests = model.finish().await;
-    assert_eq!(requests.len(), 3);
-    assert!(requests[0]["input"].to_string().contains(objection));
-    assert!(requests[0]["input"].to_string().contains(reason));
-    for reader in &requests[1..] {
+    assert_eq!(requests.len(), 4);
+    for author in &requests[..2] {
+        assert!(author["input"].to_string().contains(objection));
+        assert!(author["input"].to_string().contains(reason));
+    }
+    assert!(
+        requests[1]["input"]
+            .to_string()
+            .contains("Undefined control sequence")
+    );
+    for reader in &requests[2..] {
         let input = reader["input"].to_string();
-        assert!(input.contains(body));
+        assert!(input.contains(body) && !input.contains("undefinedmacro"));
         assert!(!input.contains("Begin Patch") && !input.contains("Every number is zero"));
         assert!(!input.contains(reason) && !input.contains(objection) && !input.contains("by rfl"));
     }
