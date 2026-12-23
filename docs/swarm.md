@@ -81,6 +81,8 @@ jq -r 'to_entries[] | [.key, .value.status, (.value.project // .value.detail // 
 | `verified` | The decision, independent audit, complete Lake project and root candidate digest |
 | `error` | The recorded error and the diagnostic output of the command |
 
+If the model server goes away, each request waits up to 20 minutes for it to answer again, then retries as usual. A local server that restarts by itself does not end the questions in progress.
+
 Full mode exits unsuccessfully if any question is unfinished. Keep the whole run private. A retry rebuilds `results.json` as each question finishes. It reuses matching decisions and checked work, then replays the final audit. Previous exports stay in their release directories. `--attempts` limits rounds per phase per invocation. Reading a locked translation costs no attempt, so a restart after a gap can generate a new proposal. `--seconds` sets the budget from the first start in this directory, including time between invocations. Cancellation stops dispatch and lets active work drain. Use a new run if you change the source, statement or plan.
 
 ### Check the answer against the question

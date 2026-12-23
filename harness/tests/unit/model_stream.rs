@@ -1,5 +1,5 @@
 use super::*;
-use crate::model_fixture::{Model, Reply, call};
+use crate::model_fixture::{Model, Reply, call, message};
 use crate::trace::Trace;
 use serde_json::json;
 use std::{fs, path::Path};
@@ -510,9 +510,59 @@ async fn a_refused_connection_leaves_the_proof_budget_for_a_retry() -> Result<()
     })?;
     client.budget = OutputBudget::open(ledger.clone(), Some(10))?;
     let body = client.body("rules", &[], &[], None);
+    tokio::time::pause();
+    let started = Instant::now();
     let error = client.complete(&body, &trace, "t", None).await.unwrap_err();
+    assert!(started.elapsed() >= RECONNECT);
     assert_eq!(OutputBudget::open(ledger, None)?.unwrap().remaining(), 10);
     assert!(error.to_string().contains("after 2 attempts"), "{error:#}");
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_request_outlasts_a_model_server_that_reloads_for_minutes() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let trace = Trace::open(&dir.path().join("trace.jsonl"))?;
+    let mut model = Model::new(vec![Reply::Items(vec![message("Done")])], false).await;
+    let url = std::mem::take(&mut model.client.config.base_url);
+    // Keep the port bound but do not listen, like a server that is still loading.
+    let socket = tokio::net::TcpSocket::new_v4()?;
+    socket.bind("127.0.0.1:0".parse()?)?;
+    model.client.config.base_url = format!("http://{}/v1", socket.local_addr()?);
+    model.client.config.max_attempts = 2;
+    let body = model.client.body("rules", &[], &[], None);
+    tokio::time::pause();
+    let (reply, ()) = tokio::join!(model.client.complete(&body, &trace, "t", None), async {
+        tokio::time::sleep(Duration::from_secs(400)).await;
+        tokio::time::resume();
+        let listener = socket.listen(4).unwrap();
+        let address = url.trim_start_matches("http://").trim_end_matches("/v1");
+        // The check that the server is back, then the request itself.
+        for _ in 0..2 {
+            let (mut front, _) = listener.accept().await.unwrap();
+            let mut back = tokio::net::TcpStream::connect(address).await.unwrap();
+            let _ = tokio::io::copy_bidirectional(&mut front, &mut back).await;
+        }
+    });
+    assert_eq!(reply?.items, [Item::assistant("Done".into())]);
+    assert_eq!(model.finish().await.len(), 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_dropped_connection_is_retried_once_the_server_answers() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let trace = Trace::open(&dir.path().join("trace.jsonl"))?;
+    let replies = vec![
+        Reply::DisconnectBeforeHeaders,
+        Reply::Items(vec![message("Done")]),
+    ];
+    let mut model = Model::new(replies, false).await;
+    model.client.config.max_attempts = 2;
+    let body = model.client.body("rules", &[], &[], None);
+    let reply = model.client.complete(&body, &trace, "t", None).await?;
+    assert_eq!(reply.items, [Item::assistant("Done".into())]);
+    assert_eq!(model.finish().await.len(), 2);
     Ok(())
 }
 
