@@ -568,12 +568,15 @@ async fn a_statement_that_would_not_answer_the_question_is_not_proved() -> Resul
     let repo = dir.path();
     setup(repo)?;
     let work = repo.join("work");
-    let model = Model::new(reviews_and_answer("gap"), false).await;
+    let mut replies = reviews_and_answer("gap");
+    replies.extend(reviews("gap").pop());
+    let model = Model::new(replies, false).await;
     let url = model.client.config.base_url.clone();
     let opts = ["--review-proof"];
     assert!(!run_with(repo, &work, &url, &opts).await?.status.success());
     let calls = model.finish().await;
-    assert_eq!(calls.len(), 4);
+    assert_eq!(calls.len(), 5);
+    assert_eq!(calls[3]["input"], calls[4]["input"]);
     let packet: Value =
         serde_json::from_str(calls[3]["input"][0]["content"][0]["text"].as_str().unwrap())?;
     assert!(packet["question"].is_string() && packet.get("proof").is_none());
@@ -587,14 +590,21 @@ async fn a_statement_that_would_not_answer_the_question_is_not_proved() -> Resul
 
 #[tokio::test]
 #[ignore = "requires development Docker image, detector and HARNESS_PACKAGES"]
-async fn only_a_gap_stops_a_statement_before_its_proof() -> Result<()> {
-    // One reader cannot decide. The other never files a report.
+async fn only_two_gaps_stop_a_statement_before_its_proof() -> Result<()> {
+    // One reader cannot decide. Another never files a report. A gap needs a second reader.
     for (undecided, note) in [
         (
             vec![reviews("inconclusive").pop().unwrap()],
-            "may not answer the question",
+            "that one reader doubts",
         ),
         (vec![clipped(), clipped(), clipped()], "did not finish"),
+        (
+            [reviews("gap").pop(), reviews("faithful").pop()]
+                .into_iter()
+                .flatten()
+                .collect(),
+            "that one reader doubts",
+        ),
     ] {
         let dir = tempfile::tempdir()?;
         let repo = dir.path();
