@@ -9,8 +9,10 @@ the swarm as --references.
 
 "answer" is for questions the swarm cannot prove. Each sample is one reply that has to hold a whole article. It is
 accepted only if it compiles offline, has at most 20 pages, and eight separate referee sessions in a row accept it.
-The first vote against it ends the sample. Lean checks none of this. OUT/accepted gets the first accepted article of
-each question, which also ends its sampling. With --notes DIR the author and the referees also get the notes.
+The first vote against it ends the sample. Then two critics are told that it contains a fatal error and look for it.
+Three checkers judge what a critic reports, and two of them are enough to turn the article down. Lean checks none of
+this. OUT/accepted gets the first accepted article of each question, which also ends its sampling. With --notes DIR the
+author and the readers also get the notes.
 
 Repeat the command to resume. It keeps every finished reply and vote.
 """
@@ -32,6 +34,7 @@ PROMPTS = Path(__file__).resolve().parents[1] / 'examples/firstproof'
 BLANK = (PROMPTS / 'blank.tex').read_text()
 PREAMBLE = BLANK[:BLANK.index('No solution claimed.')].strip()
 REPAIRS = 5
+CRITICS, CHECKERS = 2, 3
 REPAIR = '''This LaTeX document fails an offline check. Fix only what the log reports. Change no mathematics, load no \
 packages beyond the ones in the preamble below, and stay within 20 pages. Reply with the whole document and nothing else.
 
@@ -160,9 +163,9 @@ def problem(tex):
     return '\n'.join(line for line in log.splitlines() if any(w in line.lower() for w in WARNINGS))[:4000]
 
 
-def accepts(vote):
-    verdict = re.search(r'^\W*VERDICT:\W*(\w+)', vote, re.I | re.M)
-    return bool(verdict) and verdict[1].lower() == 'accept'
+def says(reply, label, word):
+    verdict = re.search(rf'^\W*{label}:\W*(\w+)', reply, re.I | re.M)
+    return bool(verdict) and verdict[1].lower() == word
 
 
 def with_notes(args, name, question):
@@ -198,8 +201,20 @@ def answer(args, model, name, number):
     for vote in range(args.votes):
         if accepted.exists():
             return
-        if not accepts(model.reply(work / f'vote-{vote}.md', prompt, args.referee_effort, args.max_output_tokens)):
+        reply = model.reply(work / f'vote-{vote}.md', prompt, args.referee_effort, args.max_output_tokens)
+        if not says(reply, 'VERDICT', 'accept'):
             return say(name, number, f'turned down by referee {vote + 1}')
+    parts = {'question': question, 'article': tex.strip()}
+    for critic in range(CRITICS):
+        claim = model.reply(work / f'critic-{critic}.md', fill((PROMPTS / 'critic.md').read_text(), **parts),
+                            args.effort, args.max_output_tokens)
+        if not says(claim, 'ERROR', 'found'):
+            continue
+        prompt = fill((PROMPTS / 'claim.md').read_text(), claim=claim.strip(), **parts)
+        fatal = [says(model.reply(work / f'check-{critic}-{checker}.md', prompt, args.effort, args.max_output_tokens),
+                      'CLAIM', 'fatal') for checker in range(CHECKERS)]
+        if sum(fatal) * 2 > CHECKERS:
+            return say(name, number, f'turned down by critic {critic + 1}')
     if not accepted.exists():
         save(accepted, tex)
         say(name, number, 'accepted')

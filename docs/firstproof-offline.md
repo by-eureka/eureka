@@ -94,18 +94,20 @@ Some questions never get a Lean proof in time. Set `ONESHOT` to also ask the mod
 DEFINITIONS=1 ONESHOT=8 scripts/firstproof-run.sh questions answers
 ~~~
 
-These requests run next to the proof search. [One prompt](../examples/firstproof/oneshot.md) asks for the article. It has to compile offline within 20 pages, and the model gets up to five chances to repair it. Then eight separate sessions [referee it](../examples/firstproof/referee.md). One vote against it ends that attempt. With `DEFINITIONS=1` the author and the referees also see the definition notes. The first article with eight votes becomes the answer, and the swarm keeps working on the question. A Lean proof replaces it.
+These requests run next to the proof search. [One prompt](../examples/firstproof/oneshot.md) asks for the article. It has to compile offline within 20 pages, and the model gets up to five chances to repair it. Then eight separate sessions [referee it](../examples/firstproof/referee.md). One vote against it ends that attempt. An article with eight votes then goes to two [critics](../examples/firstproof/critic.md). Each is told that an expert found a fatal error in it and looks for that error at full effort. If one reports an error, three more sessions [judge the claim](../examples/firstproof/claim.md), and two of them are enough to turn the article down. With `DEFINITIONS=1` the author and all readers also see the definition notes. The first article that survives becomes the answer, and the swarm keeps working on the question. A Lean proof replaces it.
 
-**Lean checks none of this, so it is off by default.** I tried it with Flash 1214, and a model judged every article against the authors' solutions. The referees had the definition notes, and three votes were enough to pass.
+**Lean checks none of this, so it is off by default.** I tried it with Flash 1214, and a model judged the articles against the authors' solutions. With 32 articles for each of 22 recent questions and eight votes, the referees turned down 478 of 479 wrong articles and accepted 11 of 23 right ones. That published nine answers, eight right and one wrong. With only three votes, a run on the ten Batch 3 questions had published a wrong article that relies on an open conjecture.
 
-| Articles | Right ones accepted | Wrong ones accepted |
+Then four critics read each of 37 articles that at least one referee had accepted in some run:
+
+| Articles | Critics that reported an error | Checkers that called it fatal |
 | --- | ---: | ---: |
-| 53 for 22 recent questions | 7 of 12 | 0 of 41 |
-| 32 for the ten Batch 3 questions | none were right | 0 of 32 |
+| 24 right ones | 2 of 83 | 0 of 5 |
+| 13 wrong ones | 13 of 38 | 6 of 6 |
 
-The seven cover five questions. Without the notes, the referees accepted three wrong articles on one Batch 3 question. All three used a definition that leaves out a condition, and the referees shared the mistake. I added the rule on counterexamples after seeing that.
+The critics find the error in both wrong articles above. They miss others. In two rehearsals a wrong article on a third question was published both times, because it uses a false theorem that the model believes. None of the critics objected to it.
 
-Three votes turned out to be too few. The next run on Batch 3 published a wrong article on another question. It relies on an open conjecture, and all three referees believed it. So I asked for ten votes on each of 15 right articles and on six wrong ones that at least one referee had accepted at some point. Nine of the right ones passed all ten. The wrong ones got seven, five, two and three times none. With eight votes, six of the eight questions that had a right article keep one, and the article that slipped through would pass about one time in 17.
+Some of the wrong articles use a definition that leaves out a condition. Without the definition notes, the referees accepted three of those on one Batch 3 question. I added the rule on counterexamples after seeing that.
 
 These are small numbers and the wrong articles are the ones I happened to see, so expect some errors on new questions. Use `ONESHOT` together with `DEFINITIONS=1`. The log says which answers are in plain language, and `answers.work/oneshot/` holds every article and vote.
 
