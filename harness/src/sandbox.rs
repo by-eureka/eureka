@@ -328,8 +328,10 @@ pub async fn prune(run_id: &str) -> Result<usize> {
 
 /// Run a docker CLI command to completion; stdout on success, stderr in the error.
 async fn run(mut cmd: Command) -> Result<String> {
+    // A container starts in under a second, but Docker has been seen to take 30.
+    // Giving up ends the attempt, or the whole question during an audit.
     let output = tokio::time::timeout(
-        Duration::from_secs(30),
+        Duration::from_secs(120),
         cmd.stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())

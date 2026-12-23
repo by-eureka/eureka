@@ -895,7 +895,7 @@ mod tests {
 
     #[tokio::test]
     #[ignore = "requires a Docker dev image in HARNESS_IMAGE"]
-    async fn duplicate_proofs_may_use_matching_private_definitions_only() -> Result<()> {
+    async fn duplicate_proofs_may_use_matching_private_helpers_only() -> Result<()> {
         let plan = Plan {
             revision: "a".repeat(40),
             profile: Default::default(),
@@ -904,23 +904,26 @@ mod tests {
         };
         let packages = private_tempdir()?;
         let image = std::env::var("HARNESS_IMAGE")?;
-        let source = |id: &str, n: &str, proof: &str| {
+        let source = |id: &str, n: &str, eq: &str, proof: &str| {
             format!(
-                "private def splitArg : Nat := {n}\n\
-                 theorem shared.eq_def : ∃ x : Nat, x = x := ⟨{proof}, rfl⟩\n\
+                "private def splitNat : Nat := {n}\n\
+                 private def splitArg : Nat := splitNat\n\
+                 private theorem splitEq : splitArg = splitArg := {eq}\n\
+                 theorem shared.eq_def : ∃ x : Nat, x = x := ⟨{proof}, splitEq⟩\n\
                  theorem {id} : ∃ x : Nat, x = x := shared.eq_def\n"
             )
             .into_bytes()
         };
-        for (n, proof, ok) in [
-            ("0", "splitArg", true),
-            ("1", "splitArg", false),
-            ("0", "splitArg + 0", false),
+        for (n, eq, proof, ok) in [
+            ("0", "rfl", "splitArg", true),
+            ("1", "rfl", "splitArg", false),
+            ("0", "Eq.refl _", "splitArg", false),
+            ("0", "rfl", "splitArg + 0", false),
         ] {
             let package = Package {
                 sources: BTreeMap::from([
-                    ("left".into(), source("left", "0", "splitArg")),
-                    ("right".into(), source("right", n, proof)),
+                    ("left".into(), source("left", "0", "rfl", "splitArg")),
+                    ("right".into(), source("right", n, eq, proof)),
                 ]),
                 targets: ["left", "right"].map(|s| (s.into(), vec![s.into()])).into(),
             };
@@ -955,6 +958,58 @@ mod tests {
                 );
             }
         }
+        Ok(())
+    }
+
+    // Lean proves the equation of the overlapping pattern from a private
+    // equation of the matcher, which mentions a private helper of its own.
+    #[tokio::test]
+    #[ignore = "requires a Docker dev image in HARNESS_IMAGE"]
+    async fn workers_may_unfold_the_same_definition() -> Result<()> {
+        let plan = Plan {
+            revision: "a".repeat(40),
+            profile: Default::default(),
+            tasks: vec![],
+            coverage: vec![],
+        };
+        let worker = |id: &str, n: &str| {
+            format!(
+                "import Proofs.Accepted.«base»\n\
+                 theorem {id} (l : List Nat) (h : l ≠ []) : endsAt {n} (0 :: l) = endsAt {n} l := by\n  \
+                 simp [endsAt, h]\n"
+            )
+            .into_bytes()
+        };
+        let base = "def endsAt (t : Nat) : List Nat → Prop\n  \
+                    | [] => False\n  | [x] => x = t\n  | _ :: rest => endsAt t rest\n\
+                    theorem base : endsAt 0 [0] := rfl\n";
+        let package = Package {
+            sources: BTreeMap::from([
+                ("base".into(), base.into()),
+                ("left".into(), worker("left", "1")),
+                ("right".into(), worker("right", "2")),
+            ]),
+            targets: ["base", "left", "right"]
+                .map(|s| (s.into(), vec![s.into()]))
+                .into(),
+        };
+        let packages = private_tempdir()?;
+        let dir = private_tempdir()?;
+        let image = std::env::var("HARNESS_IMAGE")?;
+        let spec = spec(
+            packages.path().to_owned(),
+            &image,
+            dir.path(),
+            Library::Core,
+        );
+        let (observed, _) = package
+            .check(&plan, &spec, dir.path(), Policy::Strict, &[])
+            .await?;
+        let copies = observed
+            .declarations
+            .iter()
+            .filter(|d| d.name == "endsAt.eq_3");
+        assert_eq!(copies.count(), 2);
         Ok(())
     }
 }

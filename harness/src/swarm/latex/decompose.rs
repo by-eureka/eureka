@@ -169,7 +169,7 @@ impl Planner<'_> {
                 "additionalProperties": false,
                 "properties": {
                     "id": {"type":"string", "pattern":"^[A-Za-z0-9_-]{1,80}$"},
-                    "theorem": {"type":"string", "description":"Fully qualified theorem name"},
+                    "theorem": {"type":"string", "description":"One fully qualified theorem name"},
                     "lean": {"type":"string", "description":"Lean file declaring this theorem. \
                         Use by sorry for a worker to prove it or give a complete proof using its imports."},
                     "imports": {"type":"array", "items":{"type":"string"}, "description":"Prerequisite task IDs"},
@@ -250,6 +250,12 @@ impl Planner<'_> {
                 !lemma.lean.trim().is_empty(),
                 "empty Lean file for {}",
                 lemma.id
+            );
+            ensure!(
+                !lemma.theorem.contains([',', ';', ' ']),
+                "{:?} does not name one theorem. Each lemma file names exactly one. \
+                 Give shared definitions a short fact you can prove and name that.",
+                lemma.theorem
             );
             ensure!(
                 names.insert(lemma.theorem.clone()),
@@ -664,6 +670,7 @@ mod tests {
             ("id", json!("../escape")),
             ("id", json!("root")),
             ("theorem", json!("Swarm.proposal")),
+            ("theorem", json!("Aux.Sphere, Aux.LensSpace")),
             ("lean", json!(" ")),
             ("imports", json!(["root"])),
             ("imports", json!(["step"])),

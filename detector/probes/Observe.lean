@@ -18,18 +18,24 @@ private def observedBody (info : ConstantInfo) (e : Expr) : String :=
   else
     kernelText e
 
--- Equation proofs can mention a private match splitter generated in each
--- importer. Rename a reference only after comparing both definitions.
-private def matchPrivateDef (env : Environment) (src dst : ModuleIdx) (e : Expr) : Option Expr := do
+-- Equation proofs can mention private helpers generated in each importer: a
+-- match splitter, its case analysis, its own equations. Rename a reference only
+-- after comparing both declarations, down through the helpers they mention.
+private partial def matchPrivate (env : Environment) (src dst : ModuleIdx) (e : Expr) : Option Expr := do
   let .const n us := e | failure
   let localName ← privateToUserName? n
   guard (mkPrivateNameCore env.header.moduleNames[src.toNat]! localName == n)
   let m := mkPrivateNameCore env.header.moduleNames[dst.toNat]! localName
   guard (env.getModuleIdxFor? n == some src && env.getModuleIdxFor? m == some dst)
-  let some (.defnInfo a) := env.find? n | failure
-  let some (.defnInfo b) := env.find? m | failure
-  guard (a.safety == .safe && b.safety == .safe && a.hints == b.hints)
-  guard (a.levelParams == b.levelParams && a.type.equal b.type && a.value.equal b.value)
+  let same (a b : Expr) := (a.replace (matchPrivate env src dst)).equal b
+  let equal : Bool := match env.find? n, env.find? m with
+    | some (.defnInfo a), some (.defnInfo b) =>
+      a.safety == .safe && b.safety == .safe && a.hints == b.hints
+        && a.levelParams == b.levelParams && same a.type b.type && same a.value b.value
+    | some (.thmInfo a), some (.thmInfo b) =>
+      a.levelParams == b.levelParams && same a.type b.type && same a.value b.value
+    | _, _ => false
+  guard equal
   return .const m us
 
 -- Keep raw proof hashes and dependency edges for every copy. A shared
@@ -47,7 +53,7 @@ private def sharedProof? (env : Environment) (copies : Std.HashMap Name (Array C
   let data := env.header.moduleData[first.toNat]!
   let .thmInfo ref ← data.constants[(← data.constNames.idxOf? t.name)]? | failure
   guard (t.levelParams == ref.levelParams && t.type.equal ref.type)
-  let body := if owner == first then t.value else t.value.replace (matchPrivateDef env owner first)
+  let body := if owner == first then t.value else t.value.replace (matchPrivate env owner first)
   guard (body.equal ref.value)
   return name.toString (escape := false)
 
