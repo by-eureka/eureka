@@ -22,6 +22,8 @@ pub struct LeanVerifier {
     pub timeout: Duration,
     /// Trusted prebuilt dependencies, mounted read-only inside the fresh root.
     pub deps: Option<PathBuf>,
+    /// The proof goes into a swarm release, so its audit rules apply already.
+    pub for_release: bool,
 }
 
 #[derive(Deserialize)]
@@ -255,6 +257,7 @@ impl LeanVerifier {
             separate_reference: template.join("proof-files.json").is_file(),
             timeout: Duration::from_secs(1800),
             deps: None,
+            for_release: false,
         })
     }
     /// Build the reference with the *original* imports, even when a challenge
@@ -404,6 +407,16 @@ impl Verifier for LeanVerifier {
     }
 
     fn verify(&self, input: &Verification<'_>) -> Result<String, VerifyError> {
+        if self.for_release {
+            let text = std::fs::read_to_string(input.root().join(input.target().as_path()))?;
+            if let Some((line, declaration)) = refused_declaration(&text) {
+                return Err(VerifyError::Rejected(format!(
+                    "{}:{line}: `{declaration}`\nThe release audit refuses partial and unsafe \
+                     declarations, even unused helpers. Delete it or define it without them.",
+                    input.target()
+                )));
+            }
+        }
         let path = std::env::var("PATH").unwrap_or_default();
         let mut command = Command::new(&self.systemd_run);
         command
@@ -458,6 +471,38 @@ impl Verifier for LeanVerifier {
             &self.solution_module,
         )
     }
+}
+
+/// The comparator accepts a file with an unused `partial def`, but the audit of the
+/// finished proof does not, and no worker is left then to remove it. A line of a comment
+/// that reads like such a declaration counts too. A worker can reword it.
+fn refused_declaration(text: &str) -> Option<(usize, &str)> {
+    text.lines().zip(1..).find_map(|(line, number)| {
+        let mut rest = line.trim();
+        while let Some((_, after)) = rest.strip_prefix("@[").and_then(|r| r.split_once(']')) {
+            rest = after.trim_start();
+        }
+        let mut words = rest.split_whitespace().skip_while(|word| {
+            ["private", "protected", "public", "noncomputable", "nonrec"].contains(word)
+        });
+        (matches!(words.next(), Some("partial" | "unsafe"))
+            && matches!(
+                words.next(),
+                Some(
+                    "def"
+                        | "abbrev"
+                        | "instance"
+                        | "theorem"
+                        | "lemma"
+                        | "opaque"
+                        | "inductive"
+                        | "structure"
+                        | "class"
+                        | "axiom"
+                )
+            ))
+        .then_some((number, line.trim()))
+    })
 }
 
 // A nonzero exit alone doesn't mean the proof is wrong. Only output we recognize
@@ -539,6 +584,26 @@ mod tests {
             "garbage",
         ] {
             assert!(!supported_version(text));
+        }
+    }
+
+    #[test]
+    fn a_release_refuses_partial_and_unsafe_declarations() {
+        for line in [
+            "partial def search (n : Nat) : Nat := search (n + 1)",
+            "@[simp, inline] private partial def go := 1",
+            "  noncomputable unsafe instance : Inhabited Nat := ⟨0⟩",
+        ] {
+            let text = format!("import Mathlib\n\n{line}\ntheorem t : True := trivial\n");
+            assert_eq!(refused_declaration(&text), Some((3, line.trim())));
+        }
+        for text in [
+            "-- partial def is not allowed here",
+            "partial sums converge",
+            "def f (n : Nat) : Nat := n\npartial_fixpoint",
+            "theorem partial_def : True := trivial",
+        ] {
+            assert_eq!(refused_declaration(text), None);
         }
     }
 

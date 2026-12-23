@@ -93,6 +93,9 @@ struct Cli {
     /// Continue text-only replies until submit/finish or the turn limit; encourage persistence.
     #[arg(long)]
     dont_give_up: bool,
+    /// Set for swarm tasks, whose proofs have to pass the release audit later.
+    #[arg(skip)]
+    for_release: bool,
 }
 
 #[derive(clap::Args, Clone, Debug)]
@@ -298,6 +301,7 @@ async fn run_worker(
     runtime::validate_packages(&template, &packages)?;
     let mut verifier = verify::LeanVerifier::from_template(&template)?;
     verifier.deps = Some(packages.clone());
+    verifier.for_release = cli.for_release;
     let (primary, additional) =
         proof_files::scope(&template, cli.target.as_deref(), &verifier.challenge_path())?;
     let multi = !additional.is_empty();

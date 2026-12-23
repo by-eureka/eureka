@@ -447,6 +447,33 @@ fn multi_file_rust_pool_exports_a_reference_without_a_proof_manifest() {
 }
 
 #[test]
+fn a_swarm_proof_with_a_partial_helper_is_rejected_before_the_comparator_runs() {
+    use worktrees::{Error, RelPath};
+    let p = Project::new();
+    let mut v = process_verifier(&p);
+    v.for_release = true;
+    fs::write(p.dir.path().join("tool bin/mode"), "accept").unwrap();
+    let options = worktrees::Options::default();
+    let pool = Pool::create(p.root(), p.dir.path(), options, std::sync::Arc::new(v)).unwrap();
+    let task = pool
+        .task(RelPath::new("Proofs/Solution.lean").unwrap())
+        .unwrap();
+    let proof = "theorem goal : True := trivial\n";
+    let verify = |name: &str, text: &str| {
+        let mut attempt = task.attempt(name).unwrap();
+        attempt.write(text.as_bytes()).unwrap();
+        attempt.freeze().unwrap().verify()
+    };
+    let helper = "partial def search (n : Nat) : Nat := search (n + 1)";
+    let Err(Error::Rejected(report)) = verify("helper", &format!("{proof}\n{helper}\n")) else {
+        panic!("expected a rejection")
+    };
+    assert!(report.starts_with(&format!("Proofs/Solution.lean:3: `{helper}`")));
+    assert!(!p.dir.path().join("tool bin/invocations").exists());
+    assert!(verify("clean", proof).is_ok());
+}
+
+#[test]
 fn frozen_sources_and_the_trusted_reference_reach_the_comparator_as_separate_inputs() {
     use worktrees::{Error, RelPath};
     for (multiple, with_deps) in [(false, false), (true, false), (true, true)] {
