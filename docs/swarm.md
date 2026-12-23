@@ -89,6 +89,8 @@ Full mode exits unsuccessfully if any question is unfinished. Keep the whole run
 
 A question that runs out of attempts waits until the slowest one has finished, and the GPUs may have little to do in the meantime. Add `--rounds 100` to start its next round at once, as if you had repeated the command for that question. It continues until the question is verified, its `--proof-tokens` are spent or `--seconds` run out. Three rounds in a row of less than ten minutes also end it, because they usually have a cause that another round will not fix.
 
+One swarm rarely keeps more than one or two requests per question going, whatever you set `--jobs` to. Add `--seeds 4` to give each question four independent tries, each with its own translation, plan and proofs. The first verified answer ends the others. In our runs separate tries solved different questions: four of them proved 2, 3, 1 and 4 of the same 22 questions, five in total. Each try has its own `--proof-tokens`, and its files go to `p001`, `p001s2` and so on.
+
 ### Check the answer against the question
 
 A proof can reveal a translation error. For example, suppose the proof of a universal statement works because its hypotheses contradict each other. Does the source describe an empty class, or did a translated definition rule out the intended examples?
