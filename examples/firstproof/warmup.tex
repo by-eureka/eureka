@@ -3,7 +3,26 @@
 \usepackage[margin=1in]{geometry}
 \usepackage{amsmath,amssymb,amsthm}
 \newtheorem{theorem}{Theorem}
+\newtheorem{lemma}[theorem]{Lemma}
+\theoremstyle{definition}
+\newtheorem{definition}[theorem]{Definition}
+\theoremstyle{remark}
+\newtheorem{remark}[theorem]{Remark}
 \begin{document}
+% A title uses sizes and math fonts that the body never touches.
+\title{A Sum of Squares \textit{and} \textbf{Bounds} on \(\mathbb{R}^n_{k_1}\) for \(\alpha\le\sum_i\mathcal{A}_i\)}
+\author{Anonymous \and \textit{A.} \textbf{B.}}
+\date{January 1}
+\maketitle
+\begin{abstract}
+A \textbf{bold}, \emph{italic}, \textsc{small}, \textsf{sans} and \texttt{typed} abstract with
+\(\sum_{i=1}^n x_i^2\ge\mathbb{E}[X]_{\mathbf{v}}\) and \(\mathfrak{g}\subseteq\mathcal{F}\).
+\end{abstract}
+\tableofcontents
+\section{Numbered \(\mathbb{Z}^n_i\): \textit{statement} of \texttt{A}}
+\subsection{Numbered \(\alpha_i^2\) and \emph{emphasis}}
+\subsubsection{Numbered \(\mathcal{A}_i\)}
+\paragraph{Case \(k=1\).}
 \section*{A sum of squares}
 \begin{theorem}
 Let \(x_1,\ldots,x_n\in\mathbb{R}\), where \(n\in\mathbb{N}\). Then
@@ -31,11 +50,36 @@ between the right and left sides.
 \]
 \newcommand{\sample}{%
   \textsc{Sample} \texttt{A} \textsf{B} \textbf{C} \textit{D}
-  \(1+\mathbf v_i+\mathbb E[X^2]+\sum_i x_i\)\par}
-{\small\sample}
-{\footnotesize\sample}
-{\large\sample}
-{\Large\bfseries\sample}
+  \(1+\mathbf v_i+\mathbb E[X^2]+\sum_i x_i\)
+  % Each alphabet in text, script and scriptscript style at the current size.
+  \(x_{i_j}+1_{2_3}+\mathcal{A}_{\mathcal{B}_{\mathcal{C}}}+\mathbf{a}_{\mathbf{b}_{\mathbf{c}}}
+  +\mathbb{E}_{\mathbb{F}_{\mathbb{G}}}+\mathfrak{g}_{\mathfrak{h}_{\mathfrak{k}}}
+  +\mathsf{T}_{\mathsf{S}_{\mathsf{R}}}+\mathit{ab}_{\mathit{c}_{\mathit{d}}}+\mathtt{a}_{\mathtt{b}_{\mathtt{c}}}
+  +\boldsymbol{\alpha}_{\boldsymbol{\beta}_{\boldsymbol{\gamma}}}+\boldsymbol{\nabla}_{\boldsymbol{\nabla}_{\boldsymbol{\nabla}}}
+  +\lesssim_{\lesssim_{\lesssim}}\nmid_{\nmid_{\nmid}}\to_{\to_{\to}}
+  \bigl(\Bigl(\biggl(\Biggl(\sqrt{\textstyle\int\bigoplus x}\Biggr)\biggr)\Bigr)\bigr)\)\par}
+\newcommand{\samples}{\sample{\bfseries\sample}{\itshape\sample}{\bfseries\itshape\sample}{\slshape\sample}{\boldmath\sample}}
+{\tiny\samples}
+{\scriptsize\samples}
+{\footnotesize\samples}
+{\small\samples}
+\samples
+{\large\samples}
+{\Large\samples}
+{\LARGE\samples}
+{\huge\samples}
+{\Huge\samples}
+\begin{definition}A \emph{definition} with \(\mathbb{F}_q\) \cite{key}.\end{definition}
+\begin{lemma}[Named \(L^2\) bound]\label{l}An italic statement with 1, 2 and \textup{(i)}.\end{lemma}
+\begin{remark}See Lemma~\ref{l} and \eqref{e}.\end{remark}
+\begin{enumerate}\item[(i)] One \begin{itemize}\item Two \begin{itemize}\item Three\end{itemize}\end{itemize}\end{enumerate}
+\begin{equation}\label{e}\tag{\(*\)}
+  \iint_D\oint\prod_{j}\bigcup_k\bigoplus_l\Bigl(\frac{\partial f}{\partial x}\Bigr)\,\widehat{ABC}\,\widetilde{xyz}\,\overline{D}
+  \;\lesssim\;\nmid\;\ltimes\;\rightsquigarrow\;\hookrightarrow\;\mapsto\;\longrightarrow\;\asymp\;\bot\;\dagger\;\ell\;\hbar\;\Re\;\aleph\;\nabla
+\end{equation}
+\begin{align*}\begin{pmatrix}a&b\\c&d\end{pmatrix}&=\begin{cases}1&x>0\\0&\text{else}\end{cases}\quad\left\lfloor\frac{\frac{a}{b}}{\frac{c}{d}}\right\rfloor\left\langle\begin{matrix}1\\2\\3\\4\\5\end{matrix}\right\rangle\end{align*}
+\begin{tabular}{|l|r|}\hline a & \textbf{b}\\\hline\end{tabular}
+\begin{quote}``Quoted'' text --- with -- dashes, H\"older, \'Etale, \o, \ss, \S1 and \P.\end{quote}
 \par\textbf{\textit{Notation}}\footnote{A footnote with \(\alpha_1=0\).}
 \newcommand{\indices}{\(P_{\text{in}}^{\text{out}}(X_{\alpha_{\text{min}}})\)}
 \indices\quad\emph{\indices}\quad\textbf{\indices}
@@ -52,4 +96,7 @@ between the right and left sides.
 \begin{verbatim}
 No input from a model is used during setup.
 \end{verbatim}
+\begin{thebibliography}{9}
+\bibitem{key} A. Author, \emph{Title}, \textbf{12} (2026), 1--20.
+\end{thebibliography}
 \end{document}
