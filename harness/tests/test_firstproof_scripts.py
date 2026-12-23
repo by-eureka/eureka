@@ -309,11 +309,11 @@ class Run(Scripts):
         self.env |= {'ONESHOT': '2', 'ONESHOT_JOBS': '1'}
         return ['--base-url', f'http://127.0.0.1:{server.server_port}/v1', '--api-key-file', self.key, '--model', 'flash-x']
 
-    def test_a_plain_answer_needs_three_referees_and_yields_to_a_lean_proof(self):
+    def test_a_plain_answer_needs_eight_referees_and_yields_to_a_lean_proof(self):
         self.prepare(model=False)
         plain = BLANK.replace('No solution claimed.', r'A proof with {question} and \unknown \unknown')
         # The first question passes. The second loses its first sample to one vote and its second to another.
-        endpoint = self.chat(plain, ['accept', 'accept', 'accept', 'accept', 'reject', 'partial'])
+        endpoint = self.chat(plain, ['accept'] * 9 + ['reject', 'partial'])
         result = self.run_script(*endpoint, MODE='crash')
         self.assertEqual(result.returncode, 1, result.stderr)
         repaired = plain.replace(r'\unknown', 'A repaired proof.')  # one error per round
@@ -322,7 +322,7 @@ class Run(Scripts):
         self.assertIn('1 of 2 questions answered', result.stdout)
         self.assertIn(', 1 of them without a Lean proof', result.stdout)
         self.assertEqual([kind for kind, _, _ in self.prompts],
-                         ['write', *['repair'] * 2, *['referee'] * 3, 'write', *['repair'] * 2, *['referee'] * 2,
+                         ['write', *['repair'] * 2, *['referee'] * 8, 'write', *['repair'] * 2, *['referee'] * 2,
                           'write', *['repair'] * 2, 'referee'])
         self.assertEqual({(kind, effort) for kind, effort, _ in self.prompts},
                          {('write', 'max'), ('repair', 'low'), ('referee', 'low')})

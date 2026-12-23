@@ -8,7 +8,7 @@
 the swarm as --references.
 
 "answer" is for questions the swarm cannot prove. Each sample is one reply that has to hold a whole article. It is
-accepted only if it compiles offline, has at most 20 pages, and three separate referee sessions in a row accept it.
+accepted only if it compiles offline, has at most 20 pages, and eight separate referee sessions in a row accept it.
 The first vote against it ends the sample. Lean checks none of this. OUT/accepted gets the first accepted article of
 each question, which also ends its sampling. With --notes DIR the author and the referees also get the notes.
 
@@ -214,7 +214,7 @@ def main():
     parser.add_argument('--base-url', required=True)
     parser.add_argument('--model', required=True)
     parser.add_argument('--samples', type=int, default=8)
-    parser.add_argument('--votes', type=int, default=3)
+    parser.add_argument('--votes', type=int, default=8)
     parser.add_argument('--jobs', type=int, default=8)
     parser.add_argument('--effort', default='max')
     parser.add_argument('--referee-effort', default='low')

@@ -90,16 +90,20 @@ Some questions never get a Lean proof in time. Set `ONESHOT` to also ask the mod
 DEFINITIONS=1 ONESHOT=8 scripts/firstproof-run.sh questions answers
 ~~~
 
-These requests run next to the proof search. [One prompt](../examples/firstproof/oneshot.md) asks for the article. It has to compile offline within 20 pages, and the model gets up to five chances to repair it. Then three separate sessions [referee it](../examples/firstproof/referee.md). One vote against it ends that attempt. With `DEFINITIONS=1` the author and the referees also see the definition notes. The first article with three votes becomes the answer, and the swarm keeps working on the question. A Lean proof replaces it.
+These requests run next to the proof search. [One prompt](../examples/firstproof/oneshot.md) asks for the article. It has to compile offline within 20 pages, and the model gets up to five chances to repair it. Then eight separate sessions [referee it](../examples/firstproof/referee.md). One vote against it ends that attempt. With `DEFINITIONS=1` the author and the referees also see the definition notes. The first article with eight votes becomes the answer, and the swarm keeps working on the question. A Lean proof replaces it.
 
-**Lean checks none of this, so it is off by default.** I tried it with Flash 1214, and a model judged every article against the authors' solutions. The referees had the definition notes.
+**Lean checks none of this, so it is off by default.** I tried it with Flash 1214, and a model judged every article against the authors' solutions. The referees had the definition notes, and three votes were enough to pass.
 
 | Articles | Right ones accepted | Wrong ones accepted |
 | --- | ---: | ---: |
 | 53 for 22 recent questions | 7 of 12 | 0 of 41 |
 | 32 for the ten Batch 3 questions | none were right | 0 of 32 |
 
-The seven cover five questions. Without the notes, the referees accepted three wrong articles on one Batch 3 question. All three used a definition that leaves out a condition, and the referees shared the mistake. I added the rule on counterexamples after seeing that, so expect a somewhat higher error rate on new questions. Use `ONESHOT` together with `DEFINITIONS=1`. The log says which answers are in plain language, and `answers.work/oneshot/` holds every article and vote.
+The seven cover five questions. Without the notes, the referees accepted three wrong articles on one Batch 3 question. All three used a definition that leaves out a condition, and the referees shared the mistake. I added the rule on counterexamples after seeing that.
+
+Three votes turned out to be too few. The next run on Batch 3 published a wrong article on another question. It relies on an open conjecture, and all three referees believed it. So I asked for ten votes on each of 15 right articles and on six wrong ones that at least one referee had accepted at some point. Nine of the right ones passed all ten. The wrong ones got seven, five, two and three times none. With eight votes, six of the eight questions that had a right article keep one, and the article that slipped through would pass about one time in 17.
+
+These are small numbers and the wrong articles are the ones I happened to see, so expect some errors on new questions. Use `ONESHOT` together with `DEFINITIONS=1`. The log says which answers are in plain language, and `answers.work/oneshot/` holds every article and vote.
 
 ## Questions for the operator
 
