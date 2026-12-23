@@ -619,18 +619,25 @@ impl Batch {
             });
         }
         // A theorem can match the question and still not answer it. Find out before proving it.
-        if self.review_proof {
-            let trigger = review::Trigger::Statement;
-            if let Err(e) = claim
-                .reconsider(dir, &[], trigger, stop.child_token())
+        if self.review_proof
+            && let Err(e) = claim
+                .reconsider(dir, &[], review::Trigger::Statement, stop.child_token())
                 .await
-            {
-                let dispute = e.downcast::<review::Dispute>()?;
-                files.decision = dispute.decision;
-                return Ok(Outcome::Reviewed {
-                    verdict: dispute.verdict,
-                    review: files,
-                });
+        {
+            match e.downcast::<review::Dispute>() {
+                Ok(dispute) => {
+                    files.decision = dispute.decision;
+                    return Ok(Outcome::Reviewed {
+                        verdict: dispute.verdict,
+                        review: files,
+                    });
+                }
+                Err(e) if stop.is_cancelled() => return Err(e),
+                // The finished proof still gets its own review before release.
+                Err(e) => eprintln!(
+                    "{}: proving a statement whose last reader did not finish: {e:#}",
+                    target.id
+                ),
             }
         }
 
