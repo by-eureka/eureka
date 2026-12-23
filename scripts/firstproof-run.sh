@@ -14,7 +14,8 @@
 #   RESERVE_SECONDS   end of the budget kept for late audits and articles (default 3600)
 #   READY_SECONDS     longest wait for the model server, within the budget (default 5400)
 #   JOBS              Lean workers at once (default: 2 CPUs and 14 GiB each, at most 64)
-#   PROOF_TOKENS      output allowance per question (default 20000000)
+#   SEEDS             independent tries per question at once (default: 4, or 1 with an endpoint)
+#   PROOF_TOKENS      output allowance per try (default 20000000)
 #   MAX_OUTPUT_TOKENS per reply, reasoning included (default 131072)
 #   EFFORT            worker reasoning effort (default max). Empty omits the field, and the local Flash
 #                     server then answers without thinking
@@ -261,7 +262,9 @@ search_end=$((deadline - ${RESERVE_SECONDS:-3600}))
 last_end=$((deadline - 900)) # ten minutes to drain, five to stop the server
 jobs=${JOBS:-$(awk -v cpus="$(nproc)" '/^MemTotal/ {
     n = int($2 / 1048576 / 14); m = int(cpus / 2); if (m < n) n = m; if (n > 64) n = 64; if (n < 1) n = 1; print n }' /proc/meminfo)}
-[ "$jobs" -ge ${#names[@]} ] || echo "warning: $jobs workers for ${#names[@]} questions, so some must wait for a slot" >&2
+seeds=${SEEDS:-$([ -n "$hosted" ] && echo 1 || echo 4)}
+tries=$((${#names[@]} * seeds))
+[ "$jobs" -ge "$tries" ] || echo "warning: $jobs workers for $tries tries, so some must wait for a slot" >&2
 
 # These follow "Let one deployment do the planning and proving" in examples/firstproof/strategy.md.
 reply=${MAX_OUTPUT_TOKENS:-131072}
@@ -271,13 +274,13 @@ jq -n --arg model "$model" --arg effort "${PLANNER_EFFORT:-max}" --argjson reply
     > "$work/planner.json"
 swarm=(swarm latex --input "$work/questions" --run "$run" --packages "$PACKAGES" --image "$BEAM_IMAGE"
     --wire-api chat --base-url "$base_url" --api-key-file "$key_file" --model "$model" --logprobs=false
-    --effort "${EFFORT-max}" --max-output-tokens "$reply" --max-turns 200 --attempts 5 --rounds 1000 --jobs "$jobs"
+    --effort "${EFFORT-max}" --max-output-tokens "$reply" --max-turns 200 --attempts 5 --rounds 1000 --seeds "$seeds" --jobs "$jobs"
     --proof-tokens "${PROOF_TOKENS:-20000000}" --math-planner "$work/planner.json"
     --decompose 32 --review-lemmas --challenge-stalled --review-proof)
 cd "$ROOT" # the harness finds the Beam skill from here
 
 if [ -n "$dry" ]; then
-    echo "${#names[@]} questions, $jobs workers, model $model at $base_url"
+    echo "${#names[@]} questions, $seeds tries each, $jobs workers, model $model at $base_url"
     echo "proof search for $((search_end - clock)) s, late articles for $((last_end - search_end)) s, all stopped by $((deadline - clock)) s"
     printf '%q ' "$HARNESS" "${swarm[@]}"
     echo

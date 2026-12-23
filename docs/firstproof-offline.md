@@ -70,7 +70,7 @@ scripts/firstproof-run.sh --base-url https://api.deepseek.com --api-key-file ~/.
 
 The workers and the strategist ask for maximum reasoning effort. If an endpoint rejects `max`, set `EFFORT` and `PLANNER_EFFORT`. An empty `EFFORT` omits the field, and DeepSeek V4.1 Flash on SGLang then answers without thinking. Check `reasoning_tokens` in a trace before a long run.
 
-Each question may use 20 million output tokens, which a local server is unlikely to reach in a day. With a paid endpoint, set `PROOF_TOKENS` to what you want to spend per question.
+The local server works on four independent tries per question at once, because one try leaves most of the GPUs idle and different tries solve different questions. With an endpoint the default is one. Set `SEEDS` to change it. Each try may use 20 million output tokens, which a local server is unlikely to reach in a day. With a paid endpoint, set `PROOF_TOKENS` to what you want to spend per try.
 
 The harness reads the key file before each request. The scripts never print or copy the key. Pass the file rather than the key itself.
 
@@ -80,7 +80,7 @@ The harness reads the key file before each request. The scripts never print or c
 
 The clock starts with the script and includes loading the model. Proof search stops an hour before the end. The last hour finishes the audits and articles of late proofs, and open questions can use what is left. The script stops everything a few minutes early. If the machine restarts, repeat the command. It resumes the saved proofs under the original deadline. For a fresh start use a new answer directory.
 
-The exit status is 0 if at least one pass finished, even with abstentions. Look in `answers.work/` for `harness.log`, `server.log` and the [evidence for each question](swarm.md#start-from-latex). Keep that directory private. The header of [firstproof-run.sh](../scripts/firstproof-run.sh) lists the settings. Give each question a worker slot, about 2 CPUs and 14 GiB of memory. With fewer slots than questions, the last ones may never start.
+The exit status is 0 if at least one pass finished, even with abstentions. Look in `answers.work/` for `harness.log`, `server.log` and the [evidence for each question](swarm.md#start-from-latex). Keep that directory private. The header of [firstproof-run.sh](../scripts/firstproof-run.sh) lists the settings. Give each try a worker slot, about 2 CPUs and 14 GiB of memory. With fewer slots than tries, the last ones may never start. Every question gets its first try before any gets a second.
 
 ## Look up definitions first
 

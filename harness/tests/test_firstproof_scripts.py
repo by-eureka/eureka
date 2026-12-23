@@ -193,6 +193,7 @@ class Run(Scripts):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assert_answers(a='An article.\n')
         self.assertIn('1 of 2 questions answered', result.stdout)
+        self.assertEqual({args[args.index('--seeds') + 1] for args in self.passes()}, {'4'})
         self.assertEqual({line.split(' ', 2)[1]: Path(line.split(' ', 2)[2]).name for line in self.calls('mode 7')},
                          {'700': 'server'})
         self.assertEqual({line.split()[1] for line in self.calls('mode 6')}, {'600'})
@@ -381,7 +382,7 @@ class Run(Scripts):
         self.assertEqual(self.calls('docker run'), [])
         args = self.passes()[0]
         for flag, value in [('--base-url', 'https://models.example/v1'), ('--api-key-file', str(self.key)),
-                            ('--model', 'flash-x'), ('--wire-api', 'chat'), ('--effort', 'max')]:
+                            ('--model', 'flash-x'), ('--wire-api', 'chat'), ('--effort', 'max'), ('--seeds', '1')]:
             self.assertEqual(args[args.index(flag) + 1], value)
         self.assertEqual(json.loads((self.work / 'planner.json').read_text())['model'], 'flash-x')
         texts = [result.stdout, result.stderr, self.log.read_text()]
