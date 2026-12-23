@@ -87,6 +87,8 @@ If the model server goes away, each request waits up to 20 minutes for it to ans
 
 Full mode exits unsuccessfully if any question is unfinished. Keep the whole run private. A retry rebuilds `results.json` as each question finishes. It reuses matching decisions and checked work, then replays the final audit. Previous exports stay in their release directories. `--attempts` limits rounds per phase per invocation. Reading a locked translation costs no attempt, so a restart after a gap can generate a new proposal. `--seconds` sets the budget from the first start in this directory, including time between invocations. Cancellation stops dispatch and lets active work drain. Use a new run if you change the source, statement or plan.
 
+A question that runs out of attempts waits until the slowest one has finished, and the GPUs may have little to do in the meantime. Add `--rounds 100` to start its next round at once, as if you had repeated the command for that question. It continues until the question is verified, its `--proof-tokens` are spent or `--seconds` run out. Three rounds in a row of less than ten minutes also end it, because they usually have a cause that another round will not fix.
+
 ### Check the answer against the question
 
 A proof can reveal a translation error. For example, suppose the proof of a universal statement works because its hypotheses contradict each other. Does the source describe an empty class, or did a translated definition rule out the intended examples?

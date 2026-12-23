@@ -87,6 +87,10 @@ pub struct Batch {
     /// Attempts per question in each phase. A failed draft resumes from its saved Lean.
     #[arg(long, default_value_t = 2, value_parser = clap::value_parser!(u8).range(1..))]
     attempts: u8,
+    /// Rounds of --attempts per question. An unfinished question starts its next round at once,
+    /// as repeating the command would, instead of waiting for the slowest one.
+    #[arg(long, value_name = "N", default_value_t = 1, value_parser = clap::value_parser!(u16).range(1..), conflicts_with = "review_only")]
+    rounds: u16,
     /// Whole-batch time budget, including earlier invocations in this directory.
     #[arg(long, default_value_t = 86400, value_parser = clap::value_parser!(u64).range(1..))]
     seconds: u64,
@@ -333,19 +337,19 @@ impl Batch {
                 "plan revision differs from the supplied LaTeX"
             );
             let target = Target::lock(repo, &self.run.join("locked"), plan, id.clone())?;
+            let history = ReviewHistory::default();
             let outcome = self
-                .solve_locked(
-                    repo,
-                    &self.run,
-                    &target,
-                    &ReviewHistory::default(),
-                    &slots,
-                    stop.child_token(),
-                )
-                .await
-                .unwrap_or_else(|e| Outcome::Error {
-                    detail: format!("{e:#}"),
-                });
+                .rounds(&id, &stop, || {
+                    self.solve_locked(
+                        repo,
+                        &self.run,
+                        &target,
+                        &history,
+                        &slots,
+                        stop.child_token(),
+                    )
+                })
+                .await;
             results.insert(id, outcome);
             checkpoint(&report, &results)?;
         } else {
@@ -367,13 +371,12 @@ impl Batch {
                 .map(|p| {
                     let stop = stop.child_token();
                     async move {
-                        let result = self.solve(repo, &p, slots, stop).await;
-                        (
-                            p.name,
-                            result.unwrap_or_else(|e| Outcome::Error {
-                                detail: format!("{e:#}"),
-                            }),
-                        )
+                        let outcome = self
+                            .rounds(&p.id, &stop, || {
+                                self.solve(repo, &p, slots, stop.child_token())
+                            })
+                            .await;
+                        (p.name, outcome)
                     }
                 })
                 .buffer_unordered(slots.active);
@@ -409,6 +412,42 @@ impl Batch {
             report.display()
         );
         Ok(())
+    }
+
+    /// Go through the saved work of one question again while the others keep running.
+    /// Rounds that all end at once have a cause that another round will not fix.
+    async fn rounds<F: Future<Output = Result<Outcome>>>(
+        &self,
+        id: &str,
+        stop: &CancellationToken,
+        solve: impl Fn() -> F,
+    ) -> Outcome {
+        const SHORT: Duration = Duration::from_secs(600);
+        let mut short = 0;
+        let mut round = 1;
+        loop {
+            let began = tokio::time::Instant::now();
+            let outcome = solve().await.unwrap_or_else(|e| Outcome::Error {
+                detail: format!("{e:#}"),
+            });
+            short = if began.elapsed() < SHORT {
+                short + 1
+            } else {
+                0
+            };
+            let ended = matches!(
+                outcome,
+                Outcome::Verified { .. } | Outcome::ProofLimit { .. }
+            );
+            if ended || round == self.rounds || short == 3 || stop.is_cancelled() {
+                return outcome;
+            }
+            eprintln!(
+                "{id}: round {round} ended with {}",
+                serde_json::to_string(&outcome).unwrap_or_default()
+            );
+            round += 1;
+        }
     }
 
     async fn solve(
@@ -740,6 +779,47 @@ mod tests {
             let slots = batch.slots(questions);
             assert_eq!(slots.active, expected);
             assert_eq!(slots.active + slots.spare.available_permits(), 6);
+        }
+        Ok(())
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_unfinished_question_starts_its_next_round_at_once() -> Result<()> {
+        let args = ["latex", "--packages", "lib", "--input", "q", "--run", "out"];
+        let once = Batch::try_parse_from(args)?;
+        let many = Batch::try_parse_from([&args[..], &["--rounds", "9"]].concat())?;
+        let stop = CancellationToken::new();
+        let cancelled = CancellationToken::new();
+        cancelled.cancel();
+        let limit = || Outcome::ProofLimit {
+            review: ReviewFiles {
+                decision: PathBuf::new(),
+                translator_findings: None,
+                strategy_findings: vec![],
+            },
+            ledger: PathBuf::new(),
+        };
+        // (batch, stop, minutes per round, round that spends the budget, expected rounds)
+        for (batch, stop, minutes, spent, expected) in [
+            (&once, &stop, 60, 0, 1),
+            (&many, &stop, 60, 0, 9),
+            (&many, &stop, 60, 4, 4),
+            (&many, &stop, 1, 0, 3),
+            (&many, &cancelled, 60, 0, 1),
+        ] {
+            let count = std::cell::Cell::new(0);
+            batch
+                .rounds("p001", stop, || {
+                    count.set(count.get() + 1);
+                    let last = count.get() == spent;
+                    async move {
+                        tokio::time::sleep(Duration::from_secs(60 * minutes)).await;
+                        ensure!(last, "unproved");
+                        Ok(limit())
+                    }
+                })
+                .await;
+            assert_eq!(count.get(), expected);
         }
         Ok(())
     }
