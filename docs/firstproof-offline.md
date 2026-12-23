@@ -68,6 +68,8 @@ scripts/firstproof-run.sh --base-url https://api.deepseek.com --api-key-file ~/.
 
 The workers and the strategist ask for maximum reasoning effort. If an endpoint rejects `max`, set `EFFORT` and `PLANNER_EFFORT`. An empty `EFFORT` omits the field, and DeepSeek V4.1 Flash on SGLang then answers without thinking. Check `reasoning_tokens` in a trace before a long run.
 
+Each question may use 20 million output tokens, which a local server is unlikely to reach in a day. With a paid endpoint, set `PROOF_TOKENS` to what you want to spend per question.
+
 The harness reads the key file before each request. The scripts never print or copy the key. Pass the file rather than the key itself.
 
 ## Read the answers
