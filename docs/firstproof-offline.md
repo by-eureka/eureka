@@ -90,16 +90,16 @@ Some questions never get a Lean proof in time. Set `ONESHOT` to also ask the mod
 DEFINITIONS=1 ONESHOT=8 scripts/firstproof-run.sh questions answers
 ~~~
 
-These requests run next to the proof search. [One prompt](../examples/firstproof/oneshot.md) asks for the article. It has to compile offline within 20 pages, and the model gets up to five chances to repair it. Then three separate sessions [referee it](../examples/firstproof/referee.md). One vote against it ends that attempt. The first article with three votes becomes the answer, and the swarm keeps working on the question. A Lean proof replaces it.
+These requests run next to the proof search. [One prompt](../examples/firstproof/oneshot.md) asks for the article. It has to compile offline within 20 pages, and the model gets up to five chances to repair it. Then three separate sessions [referee it](../examples/firstproof/referee.md). One vote against it ends that attempt. With `DEFINITIONS=1` the author and the referees also see the definition notes. The first article with three votes becomes the answer, and the swarm keeps working on the question. A Lean proof replaces it.
 
-**Lean checks none of this, so it is off by default.** I tried the referee on articles by Flash 1214 from an earlier prompt. A model judged them against the authors' solutions.
+**Lean checks none of this, so it is off by default.** I tried it with Flash 1214, and a model judged every article against the authors' solutions. The referees had the definition notes.
 
 | Articles | Right ones accepted | Wrong ones accepted |
 | --- | ---: | ---: |
-| 88 for 22 recent questions | 12 of 13 | 1 of 75 |
-| 40 for the ten Batch 3 questions | none were right | 1 of 40 |
+| 53 for 22 recent questions | 7 of 12 | 0 of 41 |
+| 32 for the ten Batch 3 questions | none were right | 0 of 32 |
 
-It pays only if the model can solve some of the questions. On a batch like the third it can cost a point and win none. The log says which answers are in plain language, and `answers.work/oneshot/` holds every article and vote.
+The seven cover five questions. Without the notes, the referees accepted three wrong articles on one Batch 3 question. All three used a definition that leaves out a condition, and the referees shared the mistake. I added the rule on counterexamples after seeing that, so expect a somewhat higher error rate on new questions. Use `ONESHOT` together with `DEFINITIONS=1`. The log says which answers are in plain language, and `answers.work/oneshot/` holds every article and vote.
 
 ## Questions for the operator
 

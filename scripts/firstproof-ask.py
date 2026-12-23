@@ -10,7 +10,7 @@ the swarm as --references.
 "answer" is for questions the swarm cannot prove. Each sample is one reply that has to hold a whole article. It is
 accepted only if it compiles offline, has at most 20 pages, and three separate referee sessions in a row accept it.
 The first vote against it ends the sample. Lean checks none of this. OUT/accepted gets the first accepted article of
-each question, which also ends its sampling.
+each question, which also ends its sampling. With --notes DIR the author and the referees also get the notes.
 
 Repeat the command to resume. It keeps every finished reply and vote.
 """
@@ -165,13 +165,21 @@ def accepts(vote):
     return bool(verdict) and verdict[1].lower() == 'accept'
 
 
+def with_notes(args, name, question):
+    """The question, and its definition notes if there are any."""
+    notes = args.notes / f'{Path(name).stem}.md' if args.notes else None
+    if not notes or not notes.exists():
+        return question.strip()
+    return f'{question.strip()}\n\n% Definition notes. They are not part of the question.\n\n{notes.read_text().strip()}'
+
+
 def answer(args, model, name, number):
     accepted = args.out / 'accepted' / name
     if accepted.exists():
         return
-    question = (args.questions / name).read_text()
+    question = with_notes(args, name, (args.questions / name).read_text())
     work = args.out / 'samples' / name / f'{number:02d}'
-    tex = article(model.reply(work / 'reply.md', fill((PROMPTS / 'oneshot.md').read_text(), question=question.strip(),
+    tex = article(model.reply(work / 'reply.md', fill((PROMPTS / 'oneshot.md').read_text(), question=question,
                                                       preamble=PREAMBLE), args.effort, args.max_output_tokens))
     if not tex:
         return say(name, number, 'no article')
@@ -186,7 +194,7 @@ def answer(args, model, name, number):
         tex = article(model.reply(work / f'repair-{attempt}.md', fill(REPAIR, preamble=PREAMBLE, log=log, article=tex),
                                   args.referee_effort, args.max_output_tokens))
     save(work / 'main.tex', tex)
-    prompt = fill((PROMPTS / 'referee.md').read_text(), question=question.strip(), article=tex.strip())
+    prompt = fill((PROMPTS / 'referee.md').read_text(), question=question, article=tex.strip())
     for vote in range(args.votes):
         if accepted.exists():
             return
@@ -202,6 +210,7 @@ def main():
     parser.add_argument('action', choices=['define', 'answer'])
     for flag in ['--questions', '--out', '--api-key-file']:
         parser.add_argument(flag, type=Path, required=True)
+    parser.add_argument('--notes', type=Path)
     parser.add_argument('--base-url', required=True)
     parser.add_argument('--model', required=True)
     parser.add_argument('--samples', type=int, default=8)

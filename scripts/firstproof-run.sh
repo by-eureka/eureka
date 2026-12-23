@@ -147,7 +147,7 @@ ask() { # ACTION OUT [OPTION...]
 # Ask for whole articles next to the proof search. It waits out a server that restarts.
 start_helper() {
     [ "${ONESHOT:-0}" -gt 0 ] && [ -z "$helper" ] || return 0
-    ask answer "$work/oneshot" --samples "$ONESHOT" --jobs "${ONESHOT_JOBS:-8}" >> "$work/oneshot.log" 2>&1 &
+    ask answer "$work/oneshot" --notes "$work/definitions" --samples "$ONESHOT" --jobs "${ONESHOT_JOBS:-8}" >> "$work/oneshot.log" 2>&1 &
     helper=$!
 }
 
@@ -303,9 +303,9 @@ while [ -n "$(unanswered)" ]; do
     count=4
     if [ -n "$hosted" ] || serve "$end"; then
         count=1
-        start_helper
         [ -n "$defined" ] || define_terms
         defined=1
+        start_helper
         pass "$end" || true
         [ $(($(now) - began)) -lt 900 ] || short=0 count=0
     fi

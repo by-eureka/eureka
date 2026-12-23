@@ -280,7 +280,7 @@ class Run(Scripts):
     def chat(self, article, verdicts):
         """A Chat endpoint that writes ARTICLE, repairs it on request, and gives one verdict per referee session."""
         test = self
-        self.prompts = []
+        self.prompts, self.verdicts = [], verdicts
 
         class Chat(http.server.BaseHTTPRequestHandler):
             def do_POST(self):
@@ -340,10 +340,14 @@ class Run(Scripts):
     def test_definition_notes_are_written_once_and_then_stay_the_same(self):
         self.prepare(model=False)
         endpoint = self.chat(BLANK, [])
-        self.env |= {'ONESHOT': '0', 'DEFINITIONS': '1'}
+        self.env |= {'ONESHOT': '1', 'DEFINITIONS': '1'}
+        self.verdicts.extend(['reject'] * 2)
         for _ in range(2):
             self.assertEqual(self.run_script(*endpoint, MODE='crash').returncode, 1)
-        self.assertEqual([kind for kind, _, _ in self.prompts], ['define'] * 2)
+        self.assertEqual([kind for kind, _, _ in self.prompts], ['define'] * 2 + ['write', 'referee'] * 2)
+        # The author and the referee of the first question see its note.
+        self.assertEqual(['A widget is a gadget.' in prompt for _, _, prompt in self.prompts],
+                         [False, False, True, True, False, False])
         notes = self.work / 'definitions'
         # The empty reply for the second question leaves no note.
         self.assertEqual({p.name: p.read_text() for p in notes.glob('*.md')}, {'a.md': 'A widget is a gadget.\n'})
@@ -353,6 +357,7 @@ class Run(Scripts):
         # A run that began without notes keeps its input.
         self.answers, self.work = self.root / 'others', self.root / 'other-work'
         self.env['WORK'] = str(self.work)
+        self.env['ONESHOT'] = '0'
         self.run_script(*endpoint, MODE='late', BUDGET_SECONDS='7200', DEFINITIONS='0')
         self.log.write_text('')
         self.prompts.clear()
