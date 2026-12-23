@@ -587,6 +587,39 @@ async fn a_statement_that_would_not_answer_the_question_is_not_proved() -> Resul
 
 #[tokio::test]
 #[ignore = "requires development Docker image, detector and HARNESS_PACKAGES"]
+async fn only_a_gap_stops_a_statement_before_its_proof() -> Result<()> {
+    // One reader cannot decide. The other never files a report.
+    for (undecided, note) in [
+        (
+            vec![reviews("inconclusive").pop().unwrap()],
+            "may not answer the question",
+        ),
+        (vec![clipped(), clipped(), clipped()], "did not finish"),
+    ] {
+        let dir = tempfile::tempdir()?;
+        let repo = dir.path();
+        setup(repo)?;
+        let work = repo.join("work");
+        let mut replies = reviews("faithful");
+        replies.extend(undecided);
+        replies.push(proof(SOLUTION));
+        replies.extend(reviews("faithful").pop());
+        let calls = replies.len();
+        let model = Model::new(replies, false).await;
+        let url = model.client.config.base_url.clone();
+        let out = run_with(repo, &work, &url, &["--review-proof"]).await?;
+        assert!(out.status.success());
+        assert!(String::from_utf8(out.stderr)?.contains(note));
+        assert_eq!(model.finish().await.len(), calls);
+        assert!(!work.join("review/objection.json").exists());
+        assert_eq!(result(&work)?["status"], "verified");
+        assert!(result(&work)?["proof_review"].is_string());
+    }
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires development Docker image, detector and HARNESS_PACKAGES"]
 async fn check_a_stalled_provers_source_observation_before_replanning() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let repo = dir.path();
