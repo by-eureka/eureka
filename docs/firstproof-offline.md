@@ -1,0 +1,124 @@
+# Answer First Proof questions on another machine
+
+Use these scripts to hand the [LaTeX swarm](swarm.md#start-from-latex) to someone else. They take a directory of questions and leave one LaTeX document per question within 24 hours. A prepared machine can run without internet access.
+
+## Check the machine
+
+You need x86-64 Linux, a systemd user session and about 700 GB of disk for the default weights and images. I based the packages on Ubuntu 24.04. Install these once as root, along with Docker. A local model also needs the NVIDIA driver and the NVIDIA Container Toolkit. Its server keeps the 189 GiB of Engram tables in host memory, on top of the 14 GiB for each worker.
+
+~~~bash
+apt-get install -y bubblewrap build-essential curl git jq poppler-utils python3-venv util-linux
+sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+usermod -aG docker "$RUNNER"
+loginctl enable-linger "$RUNNER"
+~~~
+
+The `sysctl` line lifts an Ubuntu restriction that stops Bubblewrap. The other programs come from the prepare step.
+
+| Part of the swarm | What it needs from the host |
+| --- | --- |
+| Lean workers, planners, experiments, statement packets and the release audit | Docker. Each uses its own container without a network |
+| The independent check of every proof | A systemd user session, Bubblewrap with unprivileged user namespaces, and the Lean toolchain on the host |
+| Article compilation | Bubblewrap, `prlimit` and `pdfinfo` |
+| A local model | Docker with GPU access |
+
+A plain `docker run` container usually has no systemd session, no Docker daemon and no user namespaces. The swarm cannot verify a proof there. Use the host or a virtual machine.
+
+## Prepare with internet access
+
+~~~bash
+git clone --recurse-submodules https://github.com/by-eureka/eureka.git
+cd eureka
+scripts/firstproof-prepare.sh
+~~~
+
+This fetches pinned toolchains, Mathlib, Tectonic, the SGLang image and the model weights into `runs/firstproof`. It builds the harness, the Lean image and the library index. Set `STATE` to use another disk. If something fails, repeat the command. It keeps the finished downloads. Read `manifest.json` for the versions.
+
+To use another model, set `MODEL_REPO` and the full commit ID in `MODEL_REVISION`. A different architecture also needs its own `SGLANG_ARGS`. See [the defaults](../scripts/firstproof-env.sh).
+
+The defaults put the Engram tables of DeepSeek V4.1 Flash in host memory. With them on eight 80 GB GPUs, the prompt cache holds just 1.9 million tokens. Twenty provers then push each other's prompts out, and the server reads them again on every turn. Without them it holds 17.4 million. I compared two runs of the same questions for 20 minutes each during proof search. Output went from 318 to 1,249 tokens per second and cache hits from 11% to 98%. The slower run was further along, so part of the gap may come from longer prompts.
+
+The server answers up to 96 requests at once. On eight H100s 49 requests of a proof search came to 2,700 tokens per second, and the 32 that I allowed before to about 1,750. Each reply gets slower but the machine writes more. On eight H200s 96 requests for articles gave 4,500 tokens per second and 32 gave 2,280.
+
+SGLang compiles GPU kernels the first time it serves a model. On eight H100s this took about 10 of the 15 to 17 minutes before the first reply. If prepare finds the GPUs, it starts the server once and keeps the kernels in `server-cache/`. Prepare on the machine that will run the model, or one with the same GPUs. Otherwise the first run pays this cost out of its 24 hours.
+
+For a machine without internet access, copy the whole checkout including the state directory. Keep the ownership with the user who will run it. Then check the copy.
+
+~~~bash
+cd runs/firstproof
+sha256sum --quiet --check SHA256SUMS models/*.sha256
+~~~
+
+## Run
+
+Put one UTF-8 question in each `.tex` file. Check the machine first, then start the run in a session that survives a disconnect.
+
+~~~bash
+scripts/firstproof-run.sh --dry-run questions answers
+scripts/firstproof-run.sh questions answers
+~~~
+
+The script serves the model on `127.0.0.1` with a new key in a private file. It stops the server and deletes the key on exit.
+
+To call a hosted model instead, prepare with `--hosted`. This leaves out the weights and the server, and the run needs no GPU. The endpoint must support Chat Completions with tools.
+
+~~~bash
+scripts/firstproof-prepare.sh --hosted
+scripts/firstproof-run.sh --base-url https://api.deepseek.com --api-key-file ~/.deepseek-key \
+  --model deepseek-flash questions answers
+~~~
+
+The workers and the strategist ask for maximum reasoning effort. If an endpoint rejects `max`, set `EFFORT` and `PLANNER_EFFORT`. An empty `EFFORT` omits the field, and DeepSeek V4.1 Flash on SGLang then answers without thinking. Check `reasoning_tokens` in a trace before a long run.
+
+The local server works on four independent tries per question at once, because one try leaves most of the GPUs idle and different tries solve different questions. With an endpoint the default is one. Set `SEEDS` to change it. Each try may use 20 million output tokens, which a local server is unlikely to reach in a day. With a paid endpoint, set `PROOF_TOKENS` to what you want to spend per try.
+
+The harness reads the key file before each request. The scripts never print or copy the key. Pass the file rather than the key itself.
+
+## Read the answers
+
+`answers/` holds one document per question, under the same filename, from the first seconds of the run. Each starts as “No solution claimed.” An article replaces it once the proof passes the independent audit, a check that it answers the question, both article reviews and the limit of 20 pages. The harness publishes its own edition only when a batch ends in good order. The script collects each article as its question finishes, so a crash or a kill leaves the others in place.
+
+The clock starts with the script and includes loading the model. Proof search stops an hour before the end. The last hour finishes the audits and articles of late proofs, and open questions can use what is left. The script stops everything a few minutes early. If the model server crashes, Docker restarts it and the search waits up to 20 minutes for it. If the machine restarts, repeat the command. It resumes the saved proofs under the original deadline. For a fresh start use a new answer directory.
+
+The exit status is 0 if at least one pass finished, even with abstentions. Look in `answers.work/` for `harness.log`, `server.log` and the [evidence for each question](swarm.md#start-from-latex). Keep that directory private. The header of [firstproof-run.sh](../scripts/firstproof-run.sh) lists the settings. Give each try a worker slot, about 2 CPUs and 14 GiB of memory. With fewer slots than tries, the last ones may never start. Every question gets its first try before any gets a second.
+
+## Look up definitions first
+
+Set `DEFINITIONS=1` to begin with [one request per question](../examples/firstproof/definitions.md) for the exact definitions behind its terms. The replies become the [reference notes](swarm.md#start-from-latex) of the run. The first pass waits for them, at most 45 minutes. I reviewed the statements of the ten Batch 3 questions twice with notes and twice without, and a model judged the approved ones against the published solutions. Without notes, 12 of 17 were wrong. With notes, 6 of 12 were, and three of those reviews had not finished. The number of right ones stayed about the same.
+
+## Answer in plain language too
+
+Some questions never get a Lean proof in time. Set `ONESHOT` to also ask the model for whole articles, for example eight per question.
+
+~~~bash
+DEFINITIONS=1 ONESHOT=8 scripts/firstproof-run.sh questions answers
+~~~
+
+These requests run next to the proof search. [One prompt](../examples/firstproof/oneshot.md) asks for the article. It has to compile offline within 20 pages, and the model gets up to five chances to repair it. Then eight separate sessions [referee it](../examples/firstproof/referee.md). One vote against it ends that attempt. An article with eight votes then goes to two [critics](../examples/firstproof/critic.md). Each is told that an expert found a fatal error in it and looks for that error at full effort. If one reports an error, three more sessions [judge the claim](../examples/firstproof/claim.md), and two of them are enough to turn the article down. With `DEFINITIONS=1` the author and all readers also see the definition notes. The first article that survives becomes the answer, and the swarm keeps working on the question. A Lean proof replaces it.
+
+At most 24 of these attempts run at once (`ONESHOT_JOBS`). In two rehearsals the proof search filled the server for about nine hours and then left more and more of it idle. So after two hours, further attempts start whenever the local server has fewer than 64 requests.
+
+**Lean checks none of this, so it is off by default.** I tried it with Flash 1214, and a model judged the articles against the authors' solutions. With 32 articles for each of 22 recent questions and eight votes, the referees turned down 478 of 479 wrong articles and accepted 11 of 23 right ones. That published nine answers, eight right and one wrong. With only three votes, a run on the ten Batch 3 questions had published a wrong article that relies on an open conjecture.
+
+Then four critics read each of 37 articles that at least one referee had accepted in some run:
+
+| Articles | Critics that reported an error | Checkers that called it fatal |
+| --- | ---: | ---: |
+| 24 right ones | 2 of 83 | 0 of 5 |
+| 13 wrong ones | 13 of 38 | 6 of 6 |
+
+The critics find the error in both wrong articles above. They miss others. In two rehearsals a wrong article on a third question was published both times, because it uses a false theorem that the model believes. None of the critics objected to it.
+
+Some of the wrong articles use a definition that leaves out a condition. Without the definition notes, the referees accepted three of those on one Batch 3 question. I added the rule on counterexamples after seeing that.
+
+These are small numbers and the wrong articles are the ones I happened to see, so expect some errors on new questions. Use `ONESHOT` together with `DEFINITIONS=1`. The log says which answers are in plain language, and `answers.work/oneshot/` holds every article and vote.
+
+## Questions for the operator
+
+* Does the run get its own machine, or a container? Are Docker, a systemd user session and unprivileged user namespaces available?
+* Is there a GPU, and which one? The defaults expect eight with at least 80 GB each. Or should the run call a hosted endpoint with a key?
+* Is there internet access during the run, or only before it? Can the state directory stay on the same machine?
+* Do the 24 hours include the prepare step?
+* Are the questions separate `.tex` files or one JSON file, and which filenames should the answers have?
+
+The [tests](../harness/tests/test_firstproof_scripts.py) use stub programs. They cover the deadline, the abstentions and the handling of keys. I also rehearsed all three steps on a fresh Ubuntu machine with eight H100s and DeepSeek V4.1 Flash 1214. Prepare took 40 minutes. A run on the ten Batch 3 questions with a two-hour budget stopped 13 minutes early and left ten abstentions. No article was published there, and the machine kept its internet access. Rehearse on the target hardware before relying on a run.

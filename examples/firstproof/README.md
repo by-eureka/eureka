@@ -35,6 +35,8 @@ cat runs/public/bench/b2-06.tex
 
 To regenerate from a local cache, use `runs/copy --offline runs/public` as the arguments after `--`. Pass a single file to the [LaTeX workflow](../../docs/swarm.md#start-from-latex) to try a fresh translation. Allow for different choices of definitions and statements on each run.
 
+To answer a whole directory of questions with one command, use the [offline First Proof scripts](../../docs/firstproof-offline.md).
+
 ## Prove a decomposition
 
 To test what Flash can discover starting from the same theorem, [compare proof strategies](strategy.md). Each `question.json` keeps the reviewed statement and omits the intermediate results and hints.
