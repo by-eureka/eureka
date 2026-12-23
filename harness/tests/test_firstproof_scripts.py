@@ -192,6 +192,7 @@ class Run(Scripts):
         self.assertIn(f"--publish 127.0.0.1:{self.env['PORT']}:30000 ", launch)
         self.assertIn(f'--volume {self.state}/server-cache:/root/.cache ', launch)
         self.assertNotIn('--network', launch)
+        self.assertIn('--engram-config {"placement":"cpu"} ', launch)
         self.assertIn('"thinking_mode":"thinking"}', launch)
         self.assertEqual(self.calls('docker')[-3:-2], ['docker ps -aq --filter label=harness.run'])
         self.assertIn('docker rm -f eureka-firstproof-sglang', self.log.read_text().split('run --detach')[1])

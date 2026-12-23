@@ -41,8 +41,10 @@ pause() {
 }
 
 # The local model server. Set private to a directory for its key and log before starting it.
+# The Engram tables go to host memory. On 80 GB GPUs they leave too little room for the prompt cache, and then the
+# server spends most of its time on reading the same long prompts again.
 GPUS=${GPUS:-8} PORT=${PORT:-30000} READY_SECONDS=${READY_SECONDS:-5400}
-SGLANG_ARGS=${SGLANG_ARGS:---tp $GPUS --ep-size $GPUS --context-length 524288 --mem-fraction-static 0.86 --max-running-requests 32 --chunked-prefill-size 4096 --reasoning-parser deepseek-v41 --tool-call-parser deepseekv41 --trust-remote-code --default-chat-template-kwargs '{"reasoning_effort":100,"thinking_mode":"thinking"}'}
+SGLANG_ARGS=${SGLANG_ARGS:---tp $GPUS --ep-size $GPUS --context-length 524288 --mem-fraction-static 0.86 --max-running-requests 32 --chunked-prefill-size 4096 --reasoning-parser deepseek-v41 --tool-call-parser deepseekv41 --trust-remote-code --engram-config '{"placement":"cpu"}' --default-chat-template-kwargs '{"reasoning_effort":100,"thinking_mode":"thinking"}'}
 server=eureka-firstproof-sglang local_name=deepseek-flash local_url=http://127.0.0.1:$PORT/v1
 serving=''
 
