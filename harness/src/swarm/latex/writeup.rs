@@ -63,6 +63,10 @@ const CLAIMS: &str = "Check what the article advertises against what it proves. 
     words and the mathematical reason. Skip stylistic matters. Return ready without comment \
     if the claims agree, or abstain if you cannot tell.";
 
+/// A finished proof should not lose its article to a run of typos. TeX stops at the
+/// first one, so its repairs have their own limit apart from the referees' rounds.
+const TEX_REPAIRS: u8 = 10;
+
 /// Only problems with the text go back to the author. A missing font,
 /// for example, needs a local fix and a replay.
 #[derive(Debug, thiserror::Error)]
@@ -206,12 +210,15 @@ impl Desk<'_> {
         }
     }
 
-    async fn check(&self, tex: String, tex_sha256: String) -> Result<Writeup> {
+    async fn compile(&self, tex: String) -> Result<tex::Document> {
         let build = tempfile::Builder::new()
             .prefix("build-")
             .tempdir_in(&self.root)?
             .keep();
-        let document = tex::compile(tex, &build).await?;
+        tex::compile(tex, &build).await
+    }
+
+    async fn check(&self, document: tex::Document, tex_sha256: String) -> Result<Writeup> {
         // The article must stand on its own. A referee who saw the Lean
         // proof overlooked an incorrect expansion in the tree argument.
         let prompt = json!({"question":self.packet["question"], "article":document.tex});
@@ -252,7 +259,8 @@ impl Writeup {
         let mut feedback = Value::Null;
         let mut earlier = Vec::new();
         let mut seen = std::collections::BTreeSet::new();
-        for attempt in 1..=attempts {
+        let (mut rounds, mut repairs) = (0, 0);
+        loop {
             ensure!(!desk.stop.is_cancelled(), "writeup interrupted");
             let body = desk.draft(feedback).await?;
             let tex = tex::article(&body)?;
@@ -261,12 +269,19 @@ impl Writeup {
                 seen.insert(tex_sha256.clone()),
                 "resubmitted a rejected draft"
             );
-            let reason = match desk.check(tex, tex_sha256).await {
-                Ok(draft) => return Ok(draft),
-                Err(e) if e.is::<Correction>() => e.to_string(),
-                Err(e) => return Err(e),
+            let (error, spent, limit) = match desk.compile(tex).await {
+                Ok(document) => match desk.check(document, tex_sha256).await {
+                    Ok(draft) => return Ok(draft),
+                    Err(e) => (e, &mut rounds, attempts),
+                },
+                Err(e) => (e, &mut repairs, TEX_REPAIRS),
             };
-            ensure!(attempt < attempts, "{reason}");
+            if !error.is::<Correction>() {
+                return Err(error);
+            }
+            let reason = error.to_string();
+            *spent += 1;
+            ensure!(*spent < limit, "{reason}");
             feedback = json!({"body":body,"feedback":reason});
             // A fresh referee can miss an unresolved problem. Only the
             // author sees the earlier reports, including after a restart.
@@ -275,7 +290,6 @@ impl Writeup {
             }
             earlier.push(reason);
         }
-        anyhow::bail!("no writeup attempts")
     }
 }
 
