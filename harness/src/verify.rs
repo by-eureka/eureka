@@ -507,7 +507,7 @@ fn refused_declaration(text: &str) -> Option<(usize, &str)> {
 
 // A nonzero exit alone doesn't mean the proof is wrong. Only output we recognize
 // as a rejection counts as one. Anything else (a crash, a PANIC, setup trouble)
-// is an operational failure, which search.rs retries once.
+// is an operational failure, which search.rs retries.
 fn classify(
     success: bool,
     stdout: &str,

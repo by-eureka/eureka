@@ -764,15 +764,29 @@ impl Harness {
 }
 
 /// Retry only operational verifier failures, once, using the identical saved bytes
-/// in another fresh trusted tree. Both reports survive regardless of the verdict.
+/// in another fresh trusted tree. Every report survives regardless of the verdict.
+/// A sandbox that binds the root fails if Docker removes one of its own mounts at that
+/// moment. Nothing was checked then, and with many containers starting it can happen
+/// several times in a row.
 pub async fn verify_candidate(frozen: Frozen, dir: &Path) -> Result<Verified, Error> {
     let path = dir.join("verification.txt");
     let mut reports = String::new();
-    let result = verify_and_record(frozen.clone(), &path, &mut reports, 1).await?;
-    if matches!(result, Err(Error::VerifierFailed(_))) {
-        verify_and_record(frozen, &path, &mut reports, 2).await?
-    } else {
-        result
+    let mut round = 1;
+    loop {
+        let result = verify_and_record(frozen.clone(), &path, &mut reports, round).await?;
+        let rounds = match &result {
+            Err(Error::VerifierFailed(error))
+                if error.to_string().contains("Unable to apply mount flags") =>
+            {
+                6
+            }
+            Err(Error::VerifierFailed(_)) => 2,
+            _ => return result,
+        };
+        if round >= rounds {
+            return result;
+        }
+        round += 1;
     }
 }
 
