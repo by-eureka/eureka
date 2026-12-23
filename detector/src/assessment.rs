@@ -1,5 +1,5 @@
 //! Separate a reader's account of the Lean statement from a source review.
-use super::audit::Statement;
+use super::audit::{Rejection, Statement};
 use anyhow::{Context, Result, ensure};
 use clap::Parser;
 use harness::campaign::{
@@ -173,7 +173,16 @@ pub(crate) fn source_context(
 
 impl Prepare {
     pub async fn run(self) -> Result<()> {
-        let (Statement { blind, mut compact }, context) = self.target.extract(false).await?;
+        let extracted = self.target.extract(false).await;
+        // Lean ran and refused the draft. Its author can repair that, unlike a failed setup.
+        if let Err(error) = &extracted
+            && let Some(rejection) = error.downcast_ref::<Rejection>()
+        {
+            let temp = StagedDir::new(&self.output)?;
+            checkpoint(&temp.path().join("rejection.json"), &rejection.to_string())?;
+            temp.publish()?;
+        }
+        let (Statement { blind, mut compact }, context) = extracted?;
         // Keep the existing statement packets byte-stable on resume.
         let predicates = compact
             .as_object_mut()

@@ -59,6 +59,8 @@ Check the quantifier order, the exact hypotheses, and both directions of any equ
 
 An `inconclusive` review gives a translator one chance to cover both readings if a translation attempt remains. For example, a single construction may work whether or not a dimension can vary. The translator and comparison reviewer see the earlier objection. The two independent readers still get only their own side. If that draft still receives an adverse review, translation stops even on restart. A supplied plan never changes. Review-only mode succeeds if all the questions have decisions, including adverse ones. Use the paths in `results.json` to see the selected translations.
 
+A draft can compile in the worker's project and still fail the independent check, for example if the theorem ends up named `Swarm.Swarm.proposal` or the question is written as a `def` instead of a theorem. The next translator gets that draft with the checker's output, within the same `--attempts`. A failed setup, such as a missing image, still ends the question with `error`.
+
 When `translator_findings` appears in `results.json`, read it alongside the decision. The readers never receive these notes. The proof planner gets them as unverified observations and the root prover can inspect `concern.json`. In one run a translator proposed a binomial formula for a counting problem and gave a small counterexample to its own answer. The source review accepted the scope of the question. Only a proof would establish the proposed formula.
 
 For an algorithm, follow one step through its helper definitions. Check what quantity the theorem bounds and where the computation incurs that cost. In a test about computing `2n` by repeated addition, a reviewer accepted a step that copied the loop index into a counter. It also rejected a valid helper that updated `(value, count)` to `(value + 2, count + 1)`. Doubling the work inside a step would leave the copied index unchanged. This kind of check needs the definitions in `review/packet/blind.json`, even when the final formula looks right. Lean checks that formula under the stated cost model.
@@ -73,7 +75,7 @@ jq -r 'to_entries[] | [.key, .value.status, (.value.project // .value.detail // 
 
 | Status | What to inspect |
 | --- | --- |
-| `untranslated` | The draft report and the last saved Lean file |
+| `untranslated` | The draft report and the last saved Lean file. `review/refusal.txt` holds the checker's output if it refused the draft |
 | `reviewed` | The verdict and findings in the decision. No proof is certified |
 | `refuted` | The checked negation of the translator's proposed answer. The question is still open in this run |
 | `unproved` | The proof report, failed attempts and blocked dependencies |

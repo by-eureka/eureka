@@ -364,6 +364,19 @@ impl ReviewHistory {
     }
 }
 
+/// Lean refused a draft before anyone could read it, for example because the
+/// theorem has another name. The translator can repair that.
+#[derive(Debug)]
+pub(super) struct Refusal(pub String);
+
+impl std::fmt::Display for Refusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "the checker refused the statement: {}", self.0)
+    }
+}
+
+impl std::error::Error for Refusal {}
+
 /// Run just the detector. No model credentials are needed to inspect Lean.
 fn detector_command(action: &str, runtime: &WorkerOptions) -> Result<Command> {
     let mut command = Command::new(detector::executable()?);
@@ -413,14 +426,19 @@ impl Claim<'_> {
         let _turn = slots.statement_check(packet.try_exists()?, stop).await?;
         let fresh = tempfile::tempdir_in(root)?;
         let output = fresh.path().join("packet");
-        checked(
+        let prepared = checked(
             self.command("prepare")?
                 .arg("--image")
                 .arg(&self.runtime.image)
                 .arg("--output")
                 .arg(&output),
         )
-        .await?;
+        .await;
+        let rejection = output.join("rejection.json");
+        if prepared.is_err() && rejection.try_exists()? {
+            bail!(Refusal(read(&rejection)?));
+        }
+        prepared?;
         for name in [
             "blind.json",
             "compact.json",

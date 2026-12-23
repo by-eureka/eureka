@@ -112,7 +112,7 @@ fn publish(path: &Path, bytes: &[u8]) -> Result<()> {
 /// Only sandbox diagnostics and declaration checks can be returned to a
 /// planner. Host setup failures and filesystem errors stay with the operator.
 #[derive(Debug)]
-struct Rejection(String);
+pub(crate) struct Rejection(String);
 
 impl std::fmt::Display for Rejection {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {

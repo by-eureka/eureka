@@ -19,7 +19,7 @@ use harness::campaign::{
 };
 use harness::storage::pin;
 use input::Inputs;
-use review::{Claim, ReviewHistory};
+use review::{Claim, Refusal, ReviewHistory};
 use serde::Serialize;
 use std::{
     collections::BTreeMap,
@@ -452,9 +452,37 @@ impl Batch {
                 }
                 continue;
             };
-            let outcome = self
-                .solve_locked(repo, &dir, &target, &history, slots, stop.child_token())
-                .await?;
+            // The next draft is pinned to this text, so a restart must read the same one.
+            let refusal = dir.join("review/refusal.txt");
+            let checked = if refusal.try_exists()? {
+                Err(Refusal(fs::read_to_string(&refusal)?).into())
+            } else {
+                self.solve_locked(repo, &dir, &target, &history, slots, stop.child_token())
+                    .await
+            };
+            let outcome = match checked {
+                Err(e) if e.is::<Refusal>() => {
+                    let Refusal(log) = e.downcast()?;
+                    pin(&refusal, log.as_bytes())?;
+                    if remaining == 0 {
+                        return Ok(Outcome::Untranslated {
+                            report: dir.join("draft/report.json"),
+                        });
+                    }
+                    eprintln!(
+                        "{}: the checker refused this draft, translating again",
+                        problem.id
+                    );
+                    feedback = Some(Feedback {
+                        lean,
+                        notes: target.notes,
+                        objection: Objection::Refused(log),
+                    });
+                    revision += 1;
+                    continue;
+                }
+                other => other?,
+            };
             if remaining == 0 {
                 return Ok(outcome);
             }
