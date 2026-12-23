@@ -492,8 +492,9 @@ fn classify(
         .lines()
         .rfind(|line| line.starts_with("Building ") || line.starts_with("Exporting "))
         .is_some_and(|line| line == format!("Building {solution_module}"))
-        && text.contains(".lean:")
-        && text.contains("error:");
+        && text
+            .lines()
+            .any(|line| line.contains(".lean:") && line.contains("error:"));
     if !text.contains("PANIC") && (rejection || solution_build_error) {
         Err(VerifyError::Rejected(report))
     } else {
@@ -560,6 +561,13 @@ mod tests {
                 "Building Proofs.Solution\nExporting Proofs.Challenge",
                 "Proofs/Challenge.lean:1:1: error: trusted export failed",
             ),
+            // Docker removed a temporary mount while the sandbox was copying them.
+            (
+                "Building Proofs.Challenge\nBuilding Proofs.Solution",
+                "warning: Proofs/Challenge.lean:1:8: declaration uses `sorry`\n\
+                 bwrap: Can't bind mount /oldroot/ on /newroot/\n\
+                 error: Child exited with 1",
+            ),
         ] {
             assert!(matches!(
                 classify(false, stdout, stderr, stderr.into()),
@@ -577,6 +585,11 @@ mod tests {
                 Err(VerifyError::Rejected(_))
             ));
         }
+        let text = "error: Proofs/Solution.lean:3:2: unsolved goals\nerror: Child exited with 1";
+        assert!(matches!(
+            classify(false, "Building Proofs.Solution", text, text.into()),
+            Err(VerifyError::Rejected(_))
+        ));
         assert!(classify(true, "Your solution is okay!", "", "ok".into()).is_ok());
         assert!(classify(true, "", "", "missing verdict".into()).is_err());
         assert!(matches!(
