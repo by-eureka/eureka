@@ -29,7 +29,7 @@ use std::{
     time::Duration,
 };
 use target::{Feedback, Objection, Problem, Refutation, Target};
-use tokio::sync::{Mutex, MutexGuard, Semaphore};
+use tokio::sync::{Semaphore, SemaphorePermit};
 use tokio_util::sync::CancellationToken;
 use writeup::{Edition, Writeup};
 
@@ -176,24 +176,25 @@ impl Outcome {
 struct Slots {
     active: usize,
     spare: Semaphore,
-    recheck: Mutex<()>,
+    recheck: Semaphore,
 }
 
 impl Slots {
     // At restart every saved question can reach the kernel at once, each
-    // loading its own Mathlib environment. Stagger these rechecks only.
+    // loading its own Mathlib environment. Allow one for every eight workers.
     async fn statement_check(
         &self,
         resuming: bool,
         stop: &CancellationToken,
-    ) -> Result<Option<MutexGuard<'_, ()>>> {
+    ) -> Result<Option<SemaphorePermit<'_>>> {
         if !resuming {
             return Ok(None);
         }
-        stop.run_until_cancelled(self.recheck.lock())
+        let turn = stop
+            .run_until_cancelled(self.recheck.acquire())
             .await
-            .map(Some)
-            .context("statement recheck cancelled")
+            .context("statement recheck cancelled")?;
+        Ok(Some(turn?))
     }
 }
 
@@ -214,7 +215,7 @@ impl Batch {
         Slots {
             active,
             spare: Semaphore::new(jobs - active),
-            recheck: Mutex::new(()),
+            recheck: Semaphore::new((jobs / 8).max(1)),
         }
     }
 
@@ -863,7 +864,7 @@ mod tests {
         let slots = Slots {
             active: 3,
             spare: Semaphore::new(0),
-            recheck: Mutex::new(()),
+            recheck: Semaphore::new(1),
         };
         let stop = CancellationToken::new();
         let first = slots.statement_check(true, &stop).await?;
