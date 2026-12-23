@@ -29,7 +29,7 @@ use std::{
     time::Duration,
 };
 use target::{Feedback, Objection, Problem, Refutation, Target};
-use tokio::sync::{Mutex, MutexGuard, Semaphore};
+use tokio::sync::{Semaphore, SemaphorePermit};
 use tokio_util::sync::CancellationToken;
 use writeup::{Edition, Writeup};
 
@@ -91,6 +91,10 @@ pub struct Batch {
     /// as repeating the command would, instead of waiting for the slowest one.
     #[arg(long, value_name = "N", default_value_t = 1, value_parser = clap::value_parser!(u16).range(1..), conflicts_with = "review_only")]
     rounds: u16,
+    /// Independent tries per question. Each has its own translation, proofs and --proof-tokens.
+    /// The first verified answer ends the others.
+    #[arg(long, value_name = "N", default_value_t = 1, value_parser = clap::value_parser!(u8).range(1..), conflicts_with_all = ["review_only", "plan"])]
+    seeds: u8,
     /// Whole-batch time budget, including earlier invocations in this directory.
     #[arg(long, default_value_t = 86400, value_parser = clap::value_parser!(u64).range(1..))]
     seconds: u64,
@@ -157,27 +161,40 @@ enum Outcome {
     },
 }
 
+impl Outcome {
+    fn answered(&self) -> bool {
+        matches!(
+            self,
+            Outcome::Verified {
+                writeup: None | Some(Writeup::Draft { .. }),
+                ..
+            }
+        )
+    }
+}
+
 struct Slots {
     active: usize,
     spare: Semaphore,
-    recheck: Mutex<()>,
+    recheck: Semaphore,
 }
 
 impl Slots {
     // At restart every saved question can reach the kernel at once, each
-    // loading its own Mathlib environment. Stagger these rechecks only.
+    // loading its own Mathlib environment. Allow one for every eight workers.
     async fn statement_check(
         &self,
         resuming: bool,
         stop: &CancellationToken,
-    ) -> Result<Option<MutexGuard<'_, ()>>> {
+    ) -> Result<Option<SemaphorePermit<'_>>> {
         if !resuming {
             return Ok(None);
         }
-        stop.run_until_cancelled(self.recheck.lock())
+        let turn = stop
+            .run_until_cancelled(self.recheck.acquire())
             .await
-            .map(Some)
-            .context("statement recheck cancelled")
+            .context("statement recheck cancelled")?;
+        Ok(Some(turn?))
     }
 }
 
@@ -198,7 +215,7 @@ impl Batch {
         Slots {
             active,
             spare: Semaphore::new(jobs - active),
-            recheck: Mutex::new(()),
+            recheck: Semaphore::new((jobs / 8).max(1)),
         }
     }
 
@@ -322,7 +339,7 @@ impl Batch {
         // Reserve one slot per active question. Readers and proof tasks
         // borrow from the same pool without blocking the other questions.
         let questions = match (&self.plan, &inputs) {
-            (None, Some(inputs)) => inputs.questions.len(),
+            (None, Some(inputs)) => inputs.questions.len() * usize::from(self.seeds),
             _ => 1,
         };
         let slots = self.slots(questions);
@@ -354,28 +371,42 @@ impl Batch {
             checkpoint(&report, &results)?;
         } else {
             let inputs = inputs.context("missing LaTeX input")?;
-            let cases = inputs
+            let groups: BTreeMap<_, _> = inputs
                 .questions
-                .into_iter()
-                .enumerate()
-                .map(|(i, (name, references))| Problem {
-                    references,
-                    revision: inputs.revision.clone(),
-                    library: self.library,
-                    name,
-                    id: format!("p{:03}", i + 1),
-                });
+                .keys()
+                .map(|name| (name.clone(), stop.child_token()))
+                .collect();
+            let cases = (1..=self.seeds).flat_map(|seed| {
+                let inputs = &inputs;
+                inputs
+                    .questions
+                    .iter()
+                    .enumerate()
+                    .map(move |(i, (name, references))| Problem {
+                        references: references.clone(),
+                        revision: inputs.revision.clone(),
+                        library: self.library,
+                        name: name.clone(),
+                        id: match seed {
+                            1 => format!("p{:03}", i + 1),
+                            _ => format!("p{:03}s{seed}", i + 1),
+                        },
+                    })
+            });
             let slots = &slots;
             let mut running = stream::iter(cases)
                 .take_while(|_| std::future::ready(!stop.is_cancelled()))
                 .map(|p| {
-                    let stop = stop.child_token();
+                    let stop = groups[&p.name].clone();
                     async move {
                         let outcome = self
                             .rounds(&p.id, &stop, || {
                                 self.solve(repo, &p, slots, stop.child_token())
                             })
                             .await;
+                        if outcome.answered() {
+                            stop.cancel();
+                        }
                         (p.name, outcome)
                     }
                 })
@@ -386,7 +417,14 @@ impl Batch {
                 if remaining < slots.active {
                     slots.spare.add_permits(1);
                 }
-                results.insert(name, outcome);
+                // A sibling that was stopped or failed must not hide an answer.
+                let hidden = !outcome.answered()
+                    && results
+                        .get(&name)
+                        .is_some_and(|r| matches!(r, Outcome::Verified { .. }));
+                if !hidden {
+                    results.insert(name, outcome);
+                }
                 if let Err(error) = checkpoint(&report, &results) {
                     stop.cancel();
                     while running.next().await.is_some() {}
@@ -400,14 +438,9 @@ impl Batch {
         }
         ensure!(!stop.is_cancelled(), "batch interrupted");
         ensure!(
-            results.values().all(|r| matches!(
-                r,
-                Outcome::Verified {
-                    writeup: None | Some(Writeup::Draft { .. }),
-                    ..
-                }
-            ) || self.review_only
-                && matches!(r, Outcome::Reviewed { .. })),
+            results
+                .values()
+                .all(|r| r.answered() || self.review_only && matches!(r, Outcome::Reviewed { .. })),
             "one or more problems unfinished, see {}",
             report.display()
         );
@@ -831,7 +864,7 @@ mod tests {
         let slots = Slots {
             active: 3,
             spare: Semaphore::new(0),
-            recheck: Mutex::new(()),
+            recheck: Semaphore::new(1),
         };
         let stop = CancellationToken::new();
         let first = slots.statement_check(true, &stop).await?;

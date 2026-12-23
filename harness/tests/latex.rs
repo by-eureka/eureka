@@ -2122,6 +2122,52 @@ async fn a_draft_the_checker_refuses_goes_back_to_translation() -> Result<()> {
 
 #[tokio::test]
 #[ignore = "requires development Docker image, detector and HARNESS_PACKAGES"]
+async fn another_seed_can_answer_and_then_no_further_one_starts() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let source = dir.path().join("q.tex");
+    fs::write(&source, "Is zero equal to one in the natural numbers?")?;
+    let work = dir.path().join("work");
+    let statement = "theorem Swarm.proposal : (0 : Nat) ≠ 1 := by sorry\n";
+    let answer = statement.replace("sorry", "decide");
+    let mut replies = vec![];
+    for text in [&answer.replace("≠ 1", "≠ 2"), &answer] {
+        replies.extend(reviewed(
+            statement,
+            "Is zero equal to one?",
+            "Zero differs from one.",
+            "faithful",
+            "The answer is negative.",
+        ));
+        replies.push(proof(text));
+    }
+    let model = Model::new(replies, false).await;
+    let out = batch(&work, &model.client.config.base_url)?
+        .args(["--library", "core", "--input"])
+        .arg(&source)
+        .args(["--jobs", "1", "--attempts", "1", "--seeds", "3"])
+        .output()
+        .await?;
+    ensure!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let calls = model.finish().await;
+    assert_eq!(calls.len(), 10);
+    // The second try has its own name and sees nothing of the first.
+    let second = calls[5]["input"].to_string().replace("p001s2", "p001");
+    assert_eq!(calls[0]["input"].to_string(), second);
+    let results: Value = serde_json::from_slice(&fs::read(work.join("results.json"))?)?;
+    assert_eq!(results["q.tex"]["status"], "verified");
+    assert_eq!(results["q.tex"]["sha256"], digest(answer.as_bytes()));
+    assert!(work.join("p001/translation-1/proof").is_dir());
+    assert!(work.join("p001s2/translation-1/proof").is_dir());
+    assert!(!work.join("p001s3").exists());
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires development Docker image, detector and HARNESS_PACKAGES"]
 async fn a_counterexample_to_an_answer_goes_back_to_translation() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let source = dir.path().join("q.tex");
