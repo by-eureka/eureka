@@ -90,7 +90,7 @@ Some questions never get a Lean proof in time. Set `ONESHOT` to also ask the mod
 DEFINITIONS=1 ONESHOT=8 scripts/firstproof-run.sh questions answers
 ~~~
 
-These requests run next to the proof search. [One prompt](../examples/firstproof/oneshot.md) asks for the article. It has to compile offline within 20 pages, and the model gets one chance to repair it. Then three separate sessions [referee it](../examples/firstproof/referee.md). One vote against it ends that attempt. The first article with three votes becomes the answer, and the swarm keeps working on the question. A Lean proof replaces it.
+These requests run next to the proof search. [One prompt](../examples/firstproof/oneshot.md) asks for the article. It has to compile offline within 20 pages, and the model gets up to five chances to repair it. Then three separate sessions [referee it](../examples/firstproof/referee.md). One vote against it ends that attempt. The first article with three votes becomes the answer, and the swarm keeps working on the question. A Lean proof replaces it.
 
 **Lean checks none of this, so it is off by default.** I tried the referee on articles by Flash 1214 from an earlier prompt. A model judged them against the authors' solutions.
 

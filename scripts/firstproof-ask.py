@@ -31,6 +31,7 @@ import urllib.request
 PROMPTS = Path(__file__).resolve().parents[1] / 'examples/firstproof'
 BLANK = (PROMPTS / 'blank.tex').read_text()
 PREAMBLE = BLANK[:BLANK.index('No solution claimed.')].strip()
+REPAIRS = 5
 REPAIR = '''This LaTeX document fails an offline check. Fix only what the log reports. Change no mathematics, load no \
 packages beyond the ones in the preamble below, and stay within 20 pages. Reply with the whole document and nothing else.
 
@@ -174,13 +175,16 @@ def answer(args, model, name, number):
                                                       preamble=PREAMBLE), args.effort, args.max_output_tokens))
     if not tex:
         return say(name, number, 'no article')
-    log = problem(tex)
-    if log:
-        save(work / 'compile.log', log)
-        tex = article(model.reply(work / 'repair.md', fill(REPAIR, preamble=PREAMBLE, log=log, article=tex),
-                                  args.referee_effort, args.max_output_tokens))
-        if not tex or problem(tex):
+    # TeX stops at the first error, so a document with several needs a repair for each.
+    for attempt in range(REPAIRS + 1):
+        log = problem(tex) if tex else 'The reply holds no document.'
+        if not log:
+            break
+        save(work / f'compile-{attempt}.log', log)
+        if not tex or attempt == REPAIRS:
             return say(name, number, 'does not compile')
+        tex = article(model.reply(work / f'repair-{attempt}.md', fill(REPAIR, preamble=PREAMBLE, log=log, article=tex),
+                                  args.referee_effort, args.max_output_tokens))
     save(work / 'main.tex', tex)
     prompt = fill((PROMPTS / 'referee.md').read_text(), question=question.strip(), article=tex.strip())
     for vote in range(args.votes):

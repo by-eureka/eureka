@@ -289,7 +289,8 @@ class Run(Scripts):
                 kind = ('referee' if '<submission>' in prompt else 'repair' if '<log>' in prompt
                         else 'define' if '<question>' in prompt else 'write')
                 test.prompts.append((kind, body['reasoning_effort'], prompt))
-                reply = {'write': f'```latex\n{article}```', 'repair': article.replace(r'\unknown', 'A repaired proof.'),
+                reply = {'write': f'```latex\n{article}```', 'repair': prompt.partition('<document>\n')[2].partition('\n</document>')[0].replace(
+                             r'\unknown', 'A repaired proof.', 1),
                          'define': '' if 'b c.tex' in prompt else 'A widget is a gadget.'}.get(kind)
                 if reply is None:
                     reply = f'VERDICT: {verdicts.pop(0)}\nReasons.'
@@ -310,24 +311,24 @@ class Run(Scripts):
 
     def test_a_plain_answer_needs_three_referees_and_yields_to_a_lean_proof(self):
         self.prepare(model=False)
-        plain = BLANK.replace('No solution claimed.', r'A proof with {question} and \unknown')
+        plain = BLANK.replace('No solution claimed.', r'A proof with {question} and \unknown \unknown')
         # The first question passes. The second loses its first sample to one vote and its second to another.
         endpoint = self.chat(plain, ['accept', 'accept', 'accept', 'accept', 'reject', 'partial'])
         result = self.run_script(*endpoint, MODE='crash')
         self.assertEqual(result.returncode, 1, result.stderr)
-        repaired = plain.replace(r'\unknown', 'A repaired proof.')
+        repaired = plain.replace(r'\unknown', 'A repaired proof.')  # one error per round
         self.assert_answers(a=repaired)
         self.assertIn('answered a.tex in plain language, without a Lean proof', result.stdout)
         self.assertIn('1 of 2 questions answered', result.stdout)
         self.assertIn(', 1 of them without a Lean proof', result.stdout)
         self.assertEqual([kind for kind, _, _ in self.prompts],
-                         ['write', 'repair', *['referee'] * 3, 'write', 'repair', *['referee'] * 2,
-                          'write', 'repair', 'referee'])
+                         ['write', *['repair'] * 2, *['referee'] * 3, 'write', *['repair'] * 2, *['referee'] * 2,
+                          'write', *['repair'] * 2, 'referee'])
         self.assertEqual({(kind, effort) for kind, effort, _ in self.prompts},
                          {('write', 'max'), ('repair', 'low'), ('referee', 'low')})
         self.assertIn('Question a.tex?', self.prompts[0][2])
         self.assertIn(r'\begin{document}', self.prompts[0][2])
-        self.assertIn(repaired.strip(), self.prompts[2][2])
+        self.assertIn(repaired.strip(), self.prompts[3][2])
         texts = [result.stdout, result.stderr, *(p.read_text() for p in self.work.rglob('*') if p.is_file())]
         self.assertFalse(any('sk-hosted-secret' in text for text in texts))
         # The question stayed open for the swarm, and a rerun asks the model nothing twice.
