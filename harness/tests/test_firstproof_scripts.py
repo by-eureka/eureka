@@ -16,6 +16,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
 RUN = ROOT / 'scripts/firstproof-run.sh'
+ASK = ROOT / 'scripts/firstproof-ask.py'
 PREPARE = ROOT / 'scripts/firstproof-prepare.sh'
 BLANK = (ROOT / 'examples/firstproof/blank.tex').read_text()
 
@@ -287,9 +288,17 @@ class Run(Scripts):
         """A Chat endpoint that writes ARTICLE, repairs it on request, and gives one verdict per referee session.
         A critic finds nothing unless self.claims says what it reports and what the checkers make of it."""
         test = self
-        self.prompts, self.verdicts, self.claims = [], verdicts, []
+        self.prompts, self.verdicts, self.claims, self.running, self.peak = [], verdicts, [], None, 0
+        open_requests = set()
 
         class Chat(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                known = self.path == '/v1/loads' and test.running is not None
+                self.send_response(200 if known else 404)
+                self.end_headers()
+                if known:
+                    self.wfile.write(json.dumps({'loads': [{'num_running_reqs': test.running, 'num_waiting_reqs': 1}]}).encode())
+
             def do_POST(self):
                 body = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
                 prompt = body['messages'][0]['content']
@@ -297,6 +306,11 @@ class Run(Scripts):
                         else 'referee' if '<submission>' in prompt else 'repair' if '<log>' in prompt
                         else 'define' if '<question>' in prompt else 'write')
                 test.prompts.append((kind, body['reasoning_effort'], prompt))
+                if test.running is not None:
+                    open_requests.add(self)
+                    time.sleep(1)
+                    test.peak = max(test.peak, len(open_requests))
+                    open_requests.discard(self)
                 reply = {'write': f'```latex\n{article}```', 'repair': prompt.partition('<document>\n')[2].partition('\n</document>')[0].replace(
                              r'\unknown', 'A repaired proof.', 1),
                          'define': '' if 'b c.tex' in prompt else 'A widget is a gadget.'}.get(kind)
@@ -349,6 +363,16 @@ class Run(Scripts):
         self.assertEqual(self.run_script(*endpoint, MODE='answer').returncode, 0)
         self.assertEqual(self.prompts, [])
         self.assert_answers(a='An article.\n')
+
+    def test_extra_articles_wait_for_room_on_the_server(self):
+        endpoint = self.chat('no document', [])
+        for running, after, peak in [(63, 0, 1), (62, 0, 2), (62, 60, 1)]:
+            self.running, self.peak = running, 0
+            out = self.root / f'out-{running}-{after}'
+            subprocess.run([sys.executable, '-I', ASK, 'answer', '--questions', self.questions, '--out', out, *endpoint,
+                            '--samples', '2', '--jobs', '1', '--extra-after', str(after)], check=True, capture_output=True)
+            self.assertEqual(self.peak, peak)
+            self.assertEqual(len(list(out.glob('samples/*/*/reply.md'))), 4)
 
     def test_a_confirmed_error_turns_down_an_article_that_every_referee_accepted(self):
         self.prepare(model=False)

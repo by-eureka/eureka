@@ -12,12 +12,14 @@ accepted only if it compiles offline, has at most 20 pages, and eight separate r
 The first vote against it ends the sample. Then two critics are told that it contains a fatal error and look for it.
 Three checkers judge what a critic reports, and two of them are enough to turn the article down. Lean checks none of
 this. OUT/accepted gets the first accepted article of each question, which also ends its sampling. With --notes DIR the
-author and the readers also get the notes.
+author and the readers also get the notes. At most --jobs samples run at once. After two hours a local server that has
+fewer than 64 requests gets more of them.
 
 Repeat the command to resume. It keeps every finished reply and vote.
 """
 import argparse
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 import json
 import os
 from pathlib import Path
@@ -25,6 +27,7 @@ import re
 import shutil
 import subprocess
 import tempfile
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -35,6 +38,7 @@ BLANK = (PROMPTS / 'blank.tex').read_text()
 PREAMBLE = BLANK[:BLANK.index('No solution claimed.')].strip()
 REPAIRS = 5
 CRITICS, CHECKERS = 2, 3
+ROOM, EXTRA = 64, 40
 REPAIR = '''This LaTeX document fails an offline check. Fix only what the log reports. Change no mathematics, load no \
 packages beyond the ones in the preamble below, and stay within 20 pages. Reply with the whole document and nothing else.
 
@@ -79,8 +83,18 @@ def say(*words):
 class Model:
     def __init__(self, args):
         self.args = args
-        local = urllib.parse.urlsplit(args.base_url).hostname in ('127.0.0.1', 'localhost')
-        self.open = urllib.request.build_opener(*[urllib.request.ProxyHandler({})] * local).open
+        self.local = urllib.parse.urlsplit(args.base_url).hostname in ('127.0.0.1', 'localhost')
+        self.open = urllib.request.build_opener(*[urllib.request.ProxyHandler({})] * self.local).open
+
+    def load(self):
+        """How many requests the local server has, or None if it does not say."""
+        url = urllib.parse.urljoin(self.args.base_url, '/v1/loads')
+        key = self.args.api_key_file.read_text().strip()
+        try:
+            with self.open(urllib.request.Request(url, headers={'Authorization': f'Bearer {key}'}), timeout=10) as reply:
+                return sum(gpu['num_running_reqs'] + gpu['num_waiting_reqs'] for gpu in json.load(reply)['loads'])
+        except (OSError, ValueError, KeyError, TypeError):
+            return None
 
     def request(self, prompt, effort, tokens):
         body = {'model': self.args.model, 'stream': True, 'max_tokens': tokens,
@@ -119,6 +133,36 @@ class Model:
             except (OSError, ValueError):
                 time.sleep(wait)  # a server that restarts needs minutes, and the caller holds the deadline
         return path.read_text()
+
+
+class Slots:
+    """Room for --jobs samples. The proof search is busiest in its first hours and later leaves much of a local server
+    idle. More samples start then, at most one a minute, because each needs a moment to show up in the load."""
+
+    def __init__(self, args, model):
+        self.free, self.model = args.jobs, model
+        self.change, self.next_look = threading.Condition(), time.monotonic() + args.extra_after
+
+    def room(self):
+        if not self.model.local or time.monotonic() < self.next_look:
+            return False
+        load = self.model.load()
+        room = load is not None and load < ROOM
+        self.next_look = time.monotonic() + (60 if room else 30)
+        return room
+
+    @contextmanager
+    def one(self):
+        with self.change:
+            while not (steady := self.free > 0) and not self.room():
+                self.change.wait(10)
+            self.free -= steady
+        try:
+            yield
+        finally:
+            with self.change:
+                self.free += steady
+                self.change.notify()
 
 
 def define(args, model, name, _):
@@ -235,14 +279,21 @@ def main():
     parser.add_argument('--referee-effort', default='low')
     parser.add_argument('--max-output-tokens', type=int, default=262144)
     parser.add_argument('--retry-seconds', type=float, default=30)
+    parser.add_argument('--extra-after', type=float, default=7200)
     args = parser.parse_args()
     args.votes = max(args.votes, 1)
     action, samples = (define, 1) if args.action == 'define' else (answer, args.samples)
     names = sorted(path.name for path in args.questions.glob('*.tex'))
     model = Model(args)
+    slots = Slots(args, model)
+
+    def sample(name, number):
+        with slots.one():
+            action(args, model, name, number)
+
     # One sample of every question comes before the second of any.
-    with ThreadPoolExecutor(args.jobs) as pool:
-        runs = [pool.submit(action, args, model, name, number) for number in range(samples) for name in names]
+    with ThreadPoolExecutor(args.jobs + EXTRA) as pool:
+        runs = [pool.submit(sample, name, number) for number in range(samples) for name in names]
         for run in runs:
             if run.exception():
                 say('failed:', repr(run.exception()))
