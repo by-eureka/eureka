@@ -208,6 +208,13 @@ impl Planner<'_> {
         check_import("solution", &sketch.solution)?;
         for lemma in &sketch.lemmas {
             check_import(&lemma.id, &lemma.lean)?;
+            // Only here: a run saved before this check must still open its plan.
+            ensure!(
+                !lemma.theorem.contains([',', ';', ' ']),
+                "{:?} does not name one theorem. Each lemma file names exactly one. \
+                 Give shared definitions a short fact you can prove and name that.",
+                lemma.theorem
+            );
         }
         if !sketch.lemmas.is_empty() {
             self.expand(sketch)?;
@@ -250,12 +257,6 @@ impl Planner<'_> {
                 !lemma.lean.trim().is_empty(),
                 "empty Lean file for {}",
                 lemma.id
-            );
-            ensure!(
-                !lemma.theorem.contains([',', ';', ' ']),
-                "{:?} does not name one theorem. Each lemma file names exactly one. \
-                 Give shared definitions a short fact you can prove and name that.",
-                lemma.theorem
             );
             ensure!(
                 names.insert(lemma.theorem.clone()),
@@ -683,6 +684,10 @@ mod tests {
                     .is_err()
             );
         }
+        let mut saved = lemma.clone();
+        saved["theorem"] = json!("Aux.Sphere, Aux.LensSpace");
+        let saved = json!({"lemmas":[saved,dependent],"solution":solution});
+        planner.expand(&serde_json::from_value(saved)?)?;
         for reply in [
             json!({"lemmas":[]}),
             json!({"lemmas":[],"solution":solution}),
