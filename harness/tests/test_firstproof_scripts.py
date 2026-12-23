@@ -41,6 +41,13 @@ case "$*" in
     cp*) mkdir -p "$3/mathlib" ;;
 esac
 '''
+# The TeX sandbox: three pages, unless the document uses an unknown macro.
+BWRAP = r'''#!/bin/bash
+for arg; do
+    if [[ $arg == */main.tex && -f $arg ]] && grep -q 'unknown' "$arg"; then echo '! Undefined control sequence' >&2; exit 1; fi
+done
+printf '\n=== PDF ===\nPages: 3\n' >&2
+'''
 HARNESS = f'''#!{sys.executable}
 import hashlib, json, os, pathlib, signal, sys, time
 clock = lambda: int(pathlib.Path(os.environ['CLOCK']).read_text())
@@ -97,8 +104,10 @@ class Scripts(unittest.TestCase):
         self.log.touch()
         self.clock.write_text('1000000')
         stubs = self.root / 'stubs'
-        for name in ['bwrap', 'pdfinfo', 'systemd-run', 'lake']:
+        for name in ['pdfinfo', 'systemd-run', 'lake']:
             program(stubs / name)
+        program(stubs / 'bwrap', BWRAP)
+        program(stubs / 'python3', f'#!/bin/sh\nexec {sys.executable} "$@"\n')
         for name in ['date', 'sleep']:
             program(stubs / name, CLOCK)
         program(stubs / 'docker', DOCKER)
@@ -266,6 +275,96 @@ class Run(Scripts):
         self.assertEqual(process.returncode, 143, output)
         self.assertEqual(self.calls('harness stopped'), ['harness stopped'])
         self.assertIn('docker rm -f eureka-firstproof-sglang', self.log.read_text().split('run --detach')[1])
+        self.assert_answers()
+
+    def chat(self, article, verdicts):
+        """A Chat endpoint that writes ARTICLE, repairs it on request, and gives one verdict per referee session."""
+        test = self
+        self.prompts = []
+
+        class Chat(http.server.BaseHTTPRequestHandler):
+            def do_POST(self):
+                body = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+                prompt = body['messages'][0]['content']
+                kind = ('referee' if '<submission>' in prompt else 'repair' if '<log>' in prompt
+                        else 'define' if '<question>' in prompt else 'write')
+                test.prompts.append((kind, body['reasoning_effort'], prompt))
+                reply = {'write': f'```latex\n{article}```', 'repair': article.replace(r'\unknown', 'A repaired proof.'),
+                         'define': '' if 'b c.tex' in prompt else 'A widget is a gadget.'}.get(kind)
+                if reply is None:
+                    reply = f'VERDICT: {verdicts.pop(0)}\nReasons.'
+                self.send_response(200 if self.headers['Authorization'] == 'Bearer sk-hosted-secret' else 401)
+                self.end_headers()
+                event = {'choices': [{'delta': {'content': reply}, 'finish_reason': 'stop'}]}
+                self.wfile.write(f'data: {json.dumps(event)}\n\ndata: [DONE]\n\n'.encode())
+
+            def log_message(self, *_):
+                pass
+
+        server = http.server.ThreadingHTTPServer(('127.0.0.1', 0), Chat)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        self.env |= {'ONESHOT': '2', 'ONESHOT_JOBS': '1'}
+        return ['--base-url', f'http://127.0.0.1:{server.server_port}/v1', '--api-key-file', self.key, '--model', 'flash-x']
+
+    def test_a_plain_answer_needs_three_referees_and_yields_to_a_lean_proof(self):
+        self.prepare(model=False)
+        plain = BLANK.replace('No solution claimed.', r'A proof with {question} and \unknown')
+        # The first question passes. The second loses its first sample to one vote and its second to another.
+        endpoint = self.chat(plain, ['accept', 'accept', 'accept', 'accept', 'reject', 'partial'])
+        result = self.run_script(*endpoint, MODE='crash')
+        self.assertEqual(result.returncode, 1, result.stderr)
+        repaired = plain.replace(r'\unknown', 'A repaired proof.')
+        self.assert_answers(a=repaired)
+        self.assertIn('answered a.tex in plain language, without a Lean proof', result.stdout)
+        self.assertIn('1 of 2 questions answered', result.stdout)
+        self.assertIn(', 1 of them without a Lean proof', result.stdout)
+        self.assertEqual([kind for kind, _, _ in self.prompts],
+                         ['write', 'repair', *['referee'] * 3, 'write', 'repair', *['referee'] * 2,
+                          'write', 'repair', 'referee'])
+        self.assertEqual({(kind, effort) for kind, effort, _ in self.prompts},
+                         {('write', 'max'), ('repair', 'low'), ('referee', 'low')})
+        self.assertIn('Question a.tex?', self.prompts[0][2])
+        self.assertIn(r'\begin{document}', self.prompts[0][2])
+        self.assertIn(repaired.strip(), self.prompts[2][2])
+        texts = [result.stdout, result.stderr, *(p.read_text() for p in self.work.rglob('*') if p.is_file())]
+        self.assertFalse(any('sk-hosted-secret' in text for text in texts))
+        # The question stayed open for the swarm, and a rerun asks the model nothing twice.
+        self.prompts.clear()
+        self.assertEqual(self.run_script(*endpoint, MODE='answer').returncode, 0)
+        self.assertEqual(self.prompts, [])
+        self.assert_answers(a='An article.\n')
+
+    def test_definition_notes_are_written_once_and_then_stay_the_same(self):
+        self.prepare(model=False)
+        endpoint = self.chat(BLANK, [])
+        self.env |= {'ONESHOT': '0', 'DEFINITIONS': '1'}
+        for _ in range(2):
+            self.assertEqual(self.run_script(*endpoint, MODE='crash').returncode, 1)
+        self.assertEqual([kind for kind, _, _ in self.prompts], ['define'] * 2)
+        notes = self.work / 'definitions'
+        # The empty reply for the second question leaves no note.
+        self.assertEqual({p.name: p.read_text() for p in notes.glob('*.md')}, {'a.md': 'A widget is a gadget.\n'})
+        for args in self.passes():
+            self.assertEqual(args.count('--references'), 1)
+            self.assertEqual(args[args.index('--references') + 1], str(notes))
+        # A run that began without notes keeps its input.
+        self.answers, self.work = self.root / 'others', self.root / 'other-work'
+        self.env['WORK'] = str(self.work)
+        self.run_script(*endpoint, MODE='late', BUDGET_SECONDS='7200', DEFINITIONS='0')
+        self.log.write_text('')
+        self.prompts.clear()
+        self.run_script(*endpoint, MODE='crash')
+        self.assertEqual(self.prompts, [])
+        self.assertTrue(all('--references' not in args for args in self.passes()))
+
+    def test_plain_answers_are_off_by_default(self):
+        self.prepare(model=False)
+        endpoint = self.chat(BLANK, [])
+        del self.env['ONESHOT']
+        self.assertNotIn('without a Lean proof', self.run_script(*endpoint, MODE='crash').stdout)
+        self.assertEqual(self.prompts, [])
         self.assert_answers()
 
     def test_an_endpoint_replaces_the_local_server(self):

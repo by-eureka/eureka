@@ -1,0 +1,226 @@
+#!/usr/bin/env python3
+"""Ask the model for whole texts, next to the swarm. firstproof-run.sh calls this for DEFINITIONS=1 and ONESHOT=N.
+
+    firstproof-ask.py define --questions DIR --out DIR --base-url URL --api-key-file FILE --model ID
+    firstproof-ask.py answer --questions DIR --out DIR --base-url URL --api-key-file FILE --model ID --samples N
+
+"define" writes OUT/<question>.md, a note with the exact definitions behind the terms in a question. Pass OUT to
+the swarm as --references.
+
+"answer" is for questions the swarm cannot prove. Each sample is one reply that has to hold a whole article. It is
+accepted only if it compiles offline, has at most 20 pages, and three separate referee sessions in a row accept it.
+The first vote against it ends the sample. Lean checks none of this. OUT/accepted gets the first accepted article of
+each question, which also ends its sampling.
+
+Repeat the command to resume. It keeps every finished reply and vote.
+"""
+import argparse
+from concurrent.futures import ThreadPoolExecutor
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import tempfile
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+
+PROMPTS = Path(__file__).resolve().parents[1] / 'examples/firstproof'
+BLANK = (PROMPTS / 'blank.tex').read_text()
+PREAMBLE = BLANK[:BLANK.index('No solution claimed.')].strip()
+REPAIR = '''This LaTeX document fails an offline check. Fix only what the log reports. Change no mathematics, load no \
+packages beyond the ones in the preamble below, and stay within 20 pages. Reply with the whole document and nothing else.
+
+{preamble}
+
+<log>
+{log}
+</log>
+
+<document>
+{article}
+</document>
+'''
+# The harness compiles its articles in the same sandbox, see harness/src/swarm/latex/writeup/tex.rs.
+BUILD = '''
+/tectonic --untrusted --only-cached --keep-logs -o . /in/main.tex >&2
+/usr/bin/cat main.log >&2
+printf '\\n=== PDF ===\\n' >&2
+/usr/bin/pdfinfo main.pdf >&2
+'''
+SHARED = ['/usr/bin', '/usr/lib', '/usr/lib64', '/lib64', '/usr/share/fontconfig', '/usr/share/fonts', '/etc/fonts',
+          '/etc/ssl/certs/ca-certificates.crt']
+WARNINGS = ['missing character:', 'undefined references', 'undefined citations', 'multiply-defined labels']
+
+
+def fill(template, **parts):
+    """Insert every part in one pass, so that braces inside a question or an article stay as they are."""
+    return re.sub(r'\{(\w+)\}', lambda m: parts.get(m[1], m[0]), template)
+
+
+def save(path, text):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    part = path.with_name(f'.{path.name}.part')
+    part.write_text(text)
+    part.replace(path)
+
+
+def say(*words):
+    print(time.strftime('%FT%TZ', time.gmtime()), *words, flush=True)
+
+
+class Model:
+    def __init__(self, args):
+        self.args = args
+        local = urllib.parse.urlsplit(args.base_url).hostname in ('127.0.0.1', 'localhost')
+        self.open = urllib.request.build_opener(*[urllib.request.ProxyHandler({})] * local).open
+
+    def request(self, prompt, effort, tokens):
+        body = {'model': self.args.model, 'stream': True, 'max_tokens': tokens,
+                'messages': [{'role': 'user', 'content': prompt}]}
+        if effort:
+            body['reasoning_effort'] = effort
+        # The local server gets a new key whenever it starts, so read the file each time.
+        key = self.args.api_key_file.read_text().strip()
+        request = urllib.request.Request(self.args.base_url.rstrip('/') + '/chat/completions', json.dumps(body).encode(),
+                                         {'Authorization': f'Bearer {key}', 'Content-Type': 'application/json'})
+        text, finish = [], None
+        with self.open(request, timeout=3600) as stream:
+            for line in stream:
+                data = line.decode(errors='replace').strip().removeprefix('data:').strip()
+                if not data.startswith('{'):
+                    continue
+                for choice in json.loads(data).get('choices', []):
+                    text.append(choice.get('delta', {}).get('content') or '')
+                    finish = choice.get('finish_reason') or finish
+        if finish is None:
+            raise ConnectionError('the stream ended early')
+        return ''.join(text) if finish == 'stop' else ''
+
+    def reply(self, path, prompt, effort, tokens):
+        """The saved reply, or a new one. Empty if the model ran out of tokens or the request is refused."""
+        wait = self.args.retry_seconds
+        while not path.exists():
+            try:
+                save(path, self.request(prompt, effort, tokens))
+            except urllib.error.HTTPError as error:
+                if error.code in (400, 413, 422):
+                    say(path, f'refused with HTTP {error.code}')
+                    save(path, '')
+                else:
+                    time.sleep(wait)
+            except (OSError, ValueError):
+                time.sleep(wait)  # a server that restarts needs minutes, and the caller holds the deadline
+        return path.read_text()
+
+
+def define(args, model, name, _):
+    prompt = fill((PROMPTS / 'definitions.md').read_text(), question=(args.questions / name).read_text().strip())
+    reply = args.out / 'replies' / name
+    text = model.reply(reply, prompt, args.effort, args.max_output_tokens).strip()
+    if text:
+        save(args.out / f'{Path(name).stem}.md', text + '\n')
+    say(name, f'{len(text)} characters of definitions')
+
+
+def article(reply):
+    start, end = reply.find('\\documentclass'), reply.rfind('\\end{document}')
+    return reply[start:end] + '\\end{document}\n' if 0 <= start < end else ''
+
+
+def problem(tex):
+    """What is wrong with the document, or an empty string. The text comes from a model, so it compiles in a sandbox."""
+    with tempfile.TemporaryDirectory() as temp:
+        source = Path(temp, 'main.tex')
+        source.write_text(tex)
+        command = ['prlimit', '--cpu=20', '--as=1610612736', '--fsize=33554432', '--', 'bwrap', '--new-session',
+                   '--unshare-all', '--die-with-parent', '--clearenv', '--setenv', 'HOME', '/home/check',
+                   '--setenv', 'PATH', '/usr/bin', '--setenv', 'LC_ALL', 'C', '--symlink', 'usr/lib', '/lib']
+        for path in SHARED:
+            command += ['--ro-bind-try', path, path]
+        cache = Path(os.environ.get('XDG_CACHE_HOME') or Path.home() / '.cache', 'tectonic').resolve()
+        command += ['--dev', '/dev', '--ro-bind', str(cache), '/home/check/.cache/tectonic',
+                    '--ro-bind', str(Path(shutil.which('tectonic')).resolve()), '/tectonic',
+                    '--ro-bind', str(source), '/in/main.tex', '--size', '100663296', '--tmpfs', '/tmp',
+                    '--chdir', '/tmp', '--', '/usr/bin/sh', '-ec', BUILD]
+        try:
+            done = subprocess.run(command, stdin=subprocess.DEVNULL, capture_output=True, timeout=35)
+        except subprocess.TimeoutExpired:
+            return 'The document took too long to compile.'
+    log = done.stderr.decode(errors='replace')
+    if done.returncode:
+        return log[-4000:] or 'The document does not compile.'
+    pages = re.findall(r'^Pages:\s*(\d+)', log.rpartition('=== PDF ===')[2], re.M)
+    if len(pages) != 1 or not 1 <= int(pages[0]) <= 20:
+        return f'Expected 1 to 20 pages, got {" ".join(pages) or "none"}.'
+    return '\n'.join(line for line in log.splitlines() if any(w in line.lower() for w in WARNINGS))[:4000]
+
+
+def accepts(vote):
+    verdict = re.search(r'^\W*VERDICT:\W*(\w+)', vote, re.I | re.M)
+    return bool(verdict) and verdict[1].lower() == 'accept'
+
+
+def answer(args, model, name, number):
+    accepted = args.out / 'accepted' / name
+    if accepted.exists():
+        return
+    question = (args.questions / name).read_text()
+    work = args.out / 'samples' / name / f'{number:02d}'
+    tex = article(model.reply(work / 'reply.md', fill((PROMPTS / 'oneshot.md').read_text(), question=question.strip(),
+                                                      preamble=PREAMBLE), args.effort, args.max_output_tokens))
+    if not tex:
+        return say(name, number, 'no article')
+    log = problem(tex)
+    if log:
+        save(work / 'compile.log', log)
+        tex = article(model.reply(work / 'repair.md', fill(REPAIR, preamble=PREAMBLE, log=log, article=tex),
+                                  args.referee_effort, args.max_output_tokens))
+        if not tex or problem(tex):
+            return say(name, number, 'does not compile')
+    save(work / 'main.tex', tex)
+    prompt = fill((PROMPTS / 'referee.md').read_text(), question=question.strip(), article=tex.strip())
+    for vote in range(args.votes):
+        if accepted.exists():
+            return
+        if not accepts(model.reply(work / f'vote-{vote}.md', prompt, args.referee_effort, args.max_output_tokens)):
+            return say(name, number, f'turned down by referee {vote + 1}')
+    if not accepted.exists():
+        save(accepted, tex)
+        say(name, number, 'accepted')
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument('action', choices=['define', 'answer'])
+    for flag in ['--questions', '--out', '--api-key-file']:
+        parser.add_argument(flag, type=Path, required=True)
+    parser.add_argument('--base-url', required=True)
+    parser.add_argument('--model', required=True)
+    parser.add_argument('--samples', type=int, default=8)
+    parser.add_argument('--votes', type=int, default=3)
+    parser.add_argument('--jobs', type=int, default=8)
+    parser.add_argument('--effort', default='max')
+    parser.add_argument('--referee-effort', default='low')
+    parser.add_argument('--max-output-tokens', type=int, default=262144)
+    parser.add_argument('--retry-seconds', type=float, default=30)
+    args = parser.parse_args()
+    args.votes = max(args.votes, 1)
+    action, samples = (define, 1) if args.action == 'define' else (answer, args.samples)
+    names = sorted(path.name for path in args.questions.glob('*.tex'))
+    model = Model(args)
+    # One sample of every question comes before the second of any.
+    with ThreadPoolExecutor(args.jobs) as pool:
+        runs = [pool.submit(action, args, model, name, number) for number in range(samples) for name in names]
+        for run in runs:
+            if run.exception():
+                say('failed:', repr(run.exception()))
+    if action is answer:
+        say(len(list((args.out / 'accepted').glob('*.tex'))), 'of', len(names), 'questions have an accepted article')
+
+
+if __name__ == '__main__':
+    main()

@@ -19,6 +19,9 @@
 #   EFFORT            worker reasoning effort (default max). Empty omits the field, and the local Flash
 #                     server then answers without thinking
 #   PLANNER_EFFORT    strategist reasoning effort (default max)
+#   DEFINITIONS       1 asks the model for the exact definitions behind each question first (default 0)
+#   ONESHOT           plain-language attempts per question, for the ones without a Lean proof (default 0, off)
+#   ONESHOT_JOBS      requests at once for those (default 8)
 #   GPUS, PORT        for the local server (default 8 and 30000)
 #   SGLANG_ARGS       replaces the model flags in firstproof-env.sh, split on spaces
 set -euo pipefail
@@ -81,20 +84,27 @@ for name in "${names[@]}"; do
     [ -e "$answers/$name" ] || put "$blank" "$name"
 done
 
-run=$work/run
-child=''
+run=$work/run plain=$work/oneshot/accepted
+child='' helper='' defined=''
 
+# Questions without a Lean proof. A plain-language answer leaves its question open.
 unanswered() {
     local name
     for name in "${names[@]}"; do
-        ! cmp -s "$blank" "$answers/$name" || echo "$name"
+        ! cmp -s "$blank" "$answers/$name" && ! cmp -s "$plain/$name" "$answers/$name" || echo "$name"
     done
 }
 
 # results.json lists each question as it finishes. Copy an article only if its bytes match the
-# digest recorded after the audit, the page check and both reviews.
+# digest recorded after the audit, the page check and both reviews. It also replaces a plain-language answer.
 collect() {
     local digest name file
+    for name in "${names[@]}"; do
+        if [ -s "$plain/$name" ] && cmp -s "$blank" "$answers/$name"; then
+            put "$plain/$name" "$name"
+            say "answered $name in plain language, without a Lean proof"
+        fi
+    done
     [ -s "$run/results.json" ] || return 0
     jq -r 'to_entries[] | select(.value.status == "verified" and .value.writeup.status == "draft")
            | [.value.writeup.tex_sha256, .key] | @tsv' "$run/results.json" |
@@ -129,6 +139,38 @@ stop_harness() { # GRACE_SECONDS
     kill -KILL "$child" 2>/dev/null || true
 }
 
+ask() { # ACTION OUT [OPTION...]
+    exec setpriv --pdeathsig TERM python3 -I "$ROOT/scripts/firstproof-ask.py" "$1" --out "$2" "${@:3}" \
+        --questions "$work/questions" --base-url "$base_url" --api-key-file "$key_file" --model "$model" 9>&-
+}
+
+# Ask for whole articles next to the proof search. It waits out a server that restarts.
+start_helper() {
+    [ "${ONESHOT:-0}" -gt 0 ] && [ -z "$helper" ] || return 0
+    ask answer "$work/oneshot" --samples "$ONESHOT" --jobs "${ONESHOT_JOBS:-8}" >> "$work/oneshot.log" 2>&1 &
+    helper=$!
+}
+
+# The notes belong to the pinned input, so the first pass waits for them, at most 45 minutes. Later ones reuse them.
+define_terms() {
+    local pid waited=0 note
+    if [ "${DEFINITIONS:-0}" -gt 0 ] && [ ! -e "$work/defined" ] && [ ! -e "$run" ]; then
+        ask define "$work/definitions" --jobs 32 >> "$work/definitions.log" 2>&1 &
+        pid=$!
+        while kill -0 "$pid" 2>/dev/null && [ "$waited" -lt 2700 ]; do
+            pause 10
+            waited=$((waited + 10))
+        done
+        kill "$pid" 2>/dev/null || true
+        wait "$pid" || true
+    fi
+    touch "$work/defined"
+    for note in "$work"/definitions/*.md; do
+        swarm+=(--references "$work/definitions")
+        break
+    done
+}
+
 # Run or resume the swarm until END. It cancels itself then and may need a while to drain.
 pass() { # END
     local end=$1 first pid
@@ -154,16 +196,21 @@ finish() {
     trap '' INT TERM HUP
     set +e
     collect
+    [ -z "$helper" ] || kill "$helper" 2>/dev/null
     stop_server
     stop_harness 60
     collect
     sweep
-    say "$((${#names[@]} - $(unanswered | wc -l))) of ${#names[@]} questions answered in $answers"
+    local open=0 name note=''
+    for name in "${names[@]}"; do ! cmp -s "$blank" "$answers/$name" || open=$((open + 1)); done
+    [ "${ONESHOT:-0}" -eq 0 ] || note=", $(($(unanswered | wc -l) - open)) of them without a Lean proof"
+    say "$((${#names[@]} - open)) of ${#names[@]} questions answered in $answers$note"
     exit "$status"
 }
 
 [ -s "$STATE/manifest.json" ] || die "$STATE is not prepared; run scripts/firstproof-prepare.sh first"
 need docker jq git curl prlimit pdfinfo tectonic setpriv flock
+[ "${ONESHOT:-0}" -eq 0 ] && [ "${DEFINITIONS:-0}" -eq 0 ] || need python3
 need_harness
 docker info >/dev/null || die "cannot use Docker as $(id -un)"
 systemd-run --user --wait --pipe --quiet true ||
@@ -256,12 +303,19 @@ while [ -n "$(unanswered)" ]; do
     count=4
     if [ -n "$hosted" ] || serve "$end"; then
         count=1
+        start_helper
+        [ -n "$defined" ] || define_terms
+        defined=1
         pass "$end" || true
         [ $(($(now) - began)) -lt 900 ] || short=0 count=0
     fi
     short=$((short + count))
     [ "$short" -lt 12 ] || break
     [ "$count" -eq 0 ] || [ "$(now)" -ge "$end" ] || { say "that pass ended early, see $work/harness.log"; pause $((60 * short)); }
+done
+while [ -n "$helper" ] && kill -0 "$helper" 2>/dev/null && [ -n "$(unanswered)" ] && [ "$(now)" -lt "$last_end" ]; do
+    pause 30
+    collect || true
 done
 editions=("$work"/editions/*/manifest.json)
 [ ${#editions[@]} -gt 0 ] || [ -z "$(unanswered)" ] || die "no pass finished, see $work/harness.log"

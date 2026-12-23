@@ -78,6 +78,29 @@ The clock starts with the script and includes loading the model. Proof search st
 
 The exit status is 0 if at least one pass finished, even with abstentions. Look in `answers.work/` for `harness.log`, `server.log` and the [evidence for each question](swarm.md#start-from-latex). Keep that directory private. The header of [firstproof-run.sh](../scripts/firstproof-run.sh) lists the settings. Give each question a worker slot, about 2 CPUs and 14 GiB of memory. With fewer slots than questions, the last ones may never start.
 
+## Look up definitions first
+
+Set `DEFINITIONS=1` to begin with [one request per question](../examples/firstproof/definitions.md) for the exact definitions behind its terms. The replies become the [reference notes](swarm.md#start-from-latex) of the run. The first pass waits for them, at most 45 minutes. I reviewed the statements of the ten Batch 3 questions twice with notes and twice without, and a model judged the approved ones against the published solutions. Without notes, 12 of 17 were wrong. With notes, 6 of 12 were, and three of those reviews had not finished. The number of right ones stayed about the same.
+
+## Answer in plain language too
+
+Some questions never get a Lean proof in time. Set `ONESHOT` to also ask the model for whole articles, for example eight per question.
+
+~~~bash
+DEFINITIONS=1 ONESHOT=8 scripts/firstproof-run.sh questions answers
+~~~
+
+These requests run next to the proof search. [One prompt](../examples/firstproof/oneshot.md) asks for the article. It has to compile offline within 20 pages, and the model gets one chance to repair it. Then three separate sessions [referee it](../examples/firstproof/referee.md). One vote against it ends that attempt. The first article with three votes becomes the answer, and the swarm keeps working on the question. A Lean proof replaces it.
+
+**Lean checks none of this, so it is off by default.** I tried the referee on articles by Flash 1214 from an earlier prompt. A model judged them against the authors' solutions.
+
+| Articles | Right ones accepted | Wrong ones accepted |
+| --- | ---: | ---: |
+| 88 for 22 recent questions | 12 of 13 | 1 of 75 |
+| 40 for the ten Batch 3 questions | none were right | 1 of 40 |
+
+It pays only if the model can solve some of the questions. On a batch like the third it can cost a point and win none. The log says which answers are in plain language, and `answers.work/oneshot/` holds every article and vote.
+
 ## Questions for the operator
 
 * Does the run get its own machine, or a container? Are Docker, a systemd user session and unprivileged user namespaces available?
