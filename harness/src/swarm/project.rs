@@ -44,6 +44,7 @@ impl Cli {
             verify_only: None,
             refute: None,
             dont_give_up: true,
+            for_release: true,
         })
     }
 }

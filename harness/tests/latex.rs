@@ -852,6 +852,32 @@ async fn a_second_round_in_the_same_run_resumes_the_rejected_draft() -> Result<(
 
 #[tokio::test]
 #[ignore = "requires development Docker image, detector and HARNESS_PACKAGES"]
+async fn a_leftover_partial_helper_goes_back_to_the_worker() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let repo = dir.path();
+    setup(repo)?;
+    let work = repo.join("work");
+    let helper = "private partial def search (n : Nat) : Nat := search (n + 1)";
+    let mut replies = reviews("faithful");
+    replies.push(proof(&format!("{helper}\n\n{SOLUTION}")));
+    replies.push(Reply::Items(vec![call(
+        "read_file",
+        "log",
+        json!({"path":"verifier.txt","start_byte":0}),
+    )]));
+    replies.push(proof(SOLUTION));
+    let model = Model::new(replies, false).await;
+    let url = model.client.config.base_url.clone();
+    let out = run_with(repo, &work, &url, &["--rounds", "2"]).await?;
+    assert!(out.status.success());
+    let calls = model.finish().await;
+    assert!(calls[5]["input"].to_string().contains(helper));
+    assert_eq!(result(&work)?["sha256"], digest(SOLUTION.as_bytes()));
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires development Docker image, detector and HARNESS_PACKAGES"]
 async fn a_proof_error_can_be_repaired_in_beam_before_starting_the_lemmas() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let repo = dir.path();
