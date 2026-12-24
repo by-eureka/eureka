@@ -1,0 +1,35 @@
+# Eureka for First Proof Batch 4
+
+One container answers all problems in `/data/input/input.json`. It looks for Lean proofs and, next to them, for whole articles in plain language that eight referees and two critics have to accept. A problem without an accepted answer gets "No solution claimed."
+
+~~~bash
+docker build -t submitter-run .
+docker run --rm -v "$PWD/input.json:/data/input/input.json:ro" -v "$PWD/output:/data/output" \
+  --env-file secrets.env submitter-run
+~~~
+
+`secrets.env` needs one line, `API_KEY=...`, with an OpenRouter key.
+
+## Models
+
+One open-weight model does every step: definition notes, translation to Lean, planning, proving, articles, refereeing, critics and repairs. No other model is called, not even as a fallback.
+
+| | |
+| --- | --- |
+| Model | DeepSeek-V4.1-Flash-1214 |
+| Weights | [deepseek-ai/DeepSeek-V4.1-Flash-1214](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1214), MIT license, not fine-tuned |
+| Provider | OpenRouter, pinned to one host with fallbacks off: `PROVIDER` |
+| API identifier | `deepseek/deepseek-v4.1-flash-1214` |
+
+Lean 4 with Mathlib checks the formal proofs. That needs no model.
+
+## Output
+
+| File in `/data/output` | Content |
+| --- | --- |
+| `<id>.tex` | the answer, at most 20 pages |
+| `tokens.jsonl` | one line per model call: step, model, provider, input, cached, output and reasoning tokens |
+| `progress.json` | rewritten every minute |
+| `run.log` | what happened when |
+
+The run stops by itself after 23.5 hours. [docs/first-proof.md](docs/first-proof.md) explains the design and how model-written code is isolated.
