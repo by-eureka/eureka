@@ -8,6 +8,8 @@ Use every term of the question in its standard sense. If definition notes follow
 
 If the question asks you to prove a statement, the statement is true, and a refutation can only rest on an error or on a definition that was not meant. If the question asks for a value, an example, or a yes or no, state that answer first. Structure the proof with precise lemmas and theorem statements.
 
+Give a source for every result that you use without a proof: the authors or a standard textbook, as far as you are sure of them. Do not invent a title, a year or a theorem number. The article is printed as it stands, so leave no trace of drafting in it, such as a broken formula, a question to yourself, or a statement next to its corrected version.
+
 Reply with one LaTeX document and nothing else. It has at most 20 pages, names no author, and starts with exactly these lines. Load no other packages. Define any macros after them.
 
 {preamble}

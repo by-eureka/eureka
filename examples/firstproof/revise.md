@@ -11,6 +11,8 @@ The answer to this question is not in the literature. No published theorem settl
 
 Use every term of the question in its standard sense. If definition notes follow the question, check each definition against them. A counterexample has to satisfy the strongest version, or it only exploits a loophole.
 
+Give a source for every result that you use without a proof: the authors or a standard textbook, as far as you are sure of them. Do not invent a title, a year or a theorem number. The article is printed as it stands, so leave no trace of drafting in it, such as a broken formula, a question to yourself, or a statement next to its corrected version.
+
 Reply with one LaTeX document and nothing else. Do not mention the report or the earlier version. The article has at most 20 pages, names no author, and starts with exactly these lines. Load no other packages. Define any macros after them.
 
 {preamble}
