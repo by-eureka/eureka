@@ -10,16 +10,18 @@ the swarm as --references.
 
 "papers" writes OUT/<question>.md, theorems and definitions from arXiv papers that a proof may cite. The model chooses the
 searches, the papers and the passages. A passage that is not word for word in the source of its paper is thrown away.
-With --before YYYYMMDD it finds only what was on arXiv by that day.
+With --before YYYYMMDD it finds only what was on arXiv by that day. --arxiv-index names the output of arxiv-index.py.
 
 "answer" is for questions the swarm cannot prove. Each sample is one reply that has to hold a whole article. It is
-accepted only if it compiles offline, has at most 20 pages, and eight separate referee sessions in a row accept it.
-One vote against it is enough. Then two critics are told that it contains a fatal error and look for it. Three checkers
-judge what a critic reports, and two of them are enough to turn the article down. With --revisions N the author gets
-that report and writes a better article, up to N times, and each version goes through all of these checks. Lean checks
-none of this. OUT/accepted gets the first accepted article of each question, which also ends its sampling. With --notes
-DIR and --papers DIR the author and the readers also get the definitions and the published results. At most --jobs samples run at once. After two hours a local server that has
-fewer than 64 requests gets more of them.
+accepted only if it compiles offline, has at most 20 pages, and eight separate referee sessions in a row accept it. One
+vote against it is enough. With --papers DIR the results that it cites are then looked up on arXiv, and a published
+statement that contradicts the cited one turns it down. Then two critics are told that it contains a fatal error and
+look for it. Three checkers judge what a critic reports, and two of them are enough to turn the article down. With
+--revisions N the author gets that report and writes a better article, up to N times, and each version goes through all
+of these checks. Lean checks none of this. OUT/accepted gets the first accepted article of each question, which also
+ends its sampling. With --notes DIR and --papers DIR the author and the readers also get the definitions and the
+published results. At most --jobs samples run at once. After two hours a local server that has fewer than 64 requests
+gets more of them.
 
 Repeat the command to resume. It keeps every finished reply and vote.
 """
@@ -49,6 +51,7 @@ REPAIRS = 5
 CRITICS, CHECKERS = 2, 3
 ROOM, EXTRA = 64, 40
 ROUNDS, SEARCHES, RESULTS, PICKS, QUOTES, ROOM_FOR_QUOTES = 2, 8, 8, 6, 8, 60_000
+CITED, SOURCES = 5, 4
 REPAIR = '''This LaTeX document fails an offline check. Fix only what the log reports. Change no mathematics, load no \
 packages beyond the ones in the preamble below, and stay within 20 pages. Reply with the whole document and nothing else.
 
@@ -203,21 +206,15 @@ def papers(args, model, name, _):
         reply = model.reply(work / f'search-{turn}.md', fill((PROMPTS / 'search.md').read_text(), question=question,
                                                             count=str(SEARCHES), found=earlier),
                             args.referee_effort, args.max_output_tokens)
-        queries = [line.strip('`-* ') for line in reply.splitlines() if ':' in line][:SEARCHES]
+        queries = [line for line in reply.splitlines() if line.strip()][:SEARCHES]
         found = [paper for query in queries for paper in args.arxiv.search(query, RESULTS)]
         fresh = {number: paper for paper in found if (number := unversioned(paper['id'])) not in listed}
         asked, listed = asked + queries, listed | fresh
         if not fresh:
             continue
-        shown = '\n\n'.join(f"{p['id']} ({p['date']}) {p['title']}\n{p['authors'][:200]}\n{p['abstract'][:1500]}"
-                            for p in fresh.values())
-        reply = model.reply(work / f'pick-{turn}.md', fill((PROMPTS / 'pick.md').read_text(), question=question,
-                                                          count=str(PICKS), papers=shown),
-                            args.referee_effort, args.max_output_tokens)
-        numbers = dict.fromkeys(map(unversioned, re.findall(r'[\w.\-/]+', reply)))
-        picked = [number for number in numbers if number in fresh][:PICKS]
+        picked = pick(args, model, work / f'pick-{turn}.md', fresh, PICKS, question)
         with ThreadPoolExecutor(PICKS) as pool:
-            sections += [part for part in pool.map(lambda n: passages(args, model, work, question, fresh[n]), picked) if part]
+            sections += filter(None, pool.map(lambda p: passages(args, model, work, p, 'quote.md', question=question), picked))
     text, count = '', 0
     for title, body in sections:
         if len(text) + len(body) <= ROOM_FOR_QUOTES:
@@ -227,13 +224,23 @@ def papers(args, model, name, _):
     say(name, f'{len(asked)} searches, {len(listed)} papers listed, passages from {count}')
 
 
-def passages(args, model, work, question, paper):
-    """What a proof can cite from one paper, or None."""
+def pick(args, model, path, papers, count, question):
+    """The papers that the model wants to read. The keys of PAPERS are arXiv numbers without a version."""
+    shown = '\n\n'.join(f"{p['id']} ({p['date']}) {p['title']}\n{p['authors'][:200]}\n{p['abstract'][:1500]}"
+                        for p in papers.values())
+    reply = model.reply(path, fill((PROMPTS / 'pick.md').read_text(), question=question, count=str(count), papers=shown),
+                        args.referee_effort, args.max_output_tokens)
+    numbers = dict.fromkeys(map(unversioned, re.findall(r'[\w.\-/]+', reply)))
+    return [papers[number] for number in numbers if number in papers][:count]
+
+
+def passages(args, model, work, paper, template, **parts):
+    """What the model copies from one paper, or None."""
     source = args.arxiv.source(paper['id'])
     if not source:
         return None
     reply = model.reply(work / f"{paper['id'].replace('/', '-')}.md",
-                        fill((PROMPTS / 'quote.md').read_text(), question=question, count=str(QUOTES), paper=source),
+                        fill((PROMPTS / template).read_text(), paper=source, count=str(QUOTES), **parts),
                         args.referee_effort, args.max_output_tokens)
     solid = firstproof_papers.squeeze(source)
     quotes = [(name, text.strip()) for name, text in re.findall(r'<quote name="([^"\n]*)">(.*?)</quote>', reply, re.S)
@@ -322,6 +329,8 @@ def objection(args, model, work, accepted, parts):
         reply = model.reply(work / f'vote-{vote}.md', prompt, args.referee_effort, args.max_output_tokens)
         if not says(reply, 'VERDICT', 'accept'):
             return f'referee {vote + 1}', reply
+    if args.papers and not accepted.exists() and (report := misquoted(args, model, work, parts)):
+        return 'its sources', report
     for critic in range(CRITICS):
         if accepted.exists():
             break
@@ -335,6 +344,42 @@ def objection(args, model, work, accepted, parts):
         if sum(fatal) * 2 > CHECKERS:
             return f'critic {critic + 1}', claim
     return '', ''
+
+
+def misquoted(args, model, work, parts):
+    """The report on a cited result that published papers state differently, or an empty string. Papers that nobody
+    finds prove nothing, so only a citation that they contradict counts."""
+    reply = model.reply(work / 'cited.md', fill((PROMPTS / 'cited.md').read_text(), count=str(CITED), **parts),
+                        args.referee_effort, args.max_output_tokens)
+
+    def trace(numbered):
+        number, (name, body) = numbered
+        folder = work / f'cited-{number}'
+        statement = re.search(r'<statement>(.*?)</statement>', body, re.S)
+        if not statement:
+            return ''
+        cited = f'{name}\n{statement[1].strip()}'
+        found = {unversioned(paper['id']): paper for query in re.findall(r'<search>(.*?)</search>', body, re.S)[:3]
+                 for paper in args.arxiv.search(query, RESULTS)}
+        if not found:
+            return ''
+        picked = pick(args, model, folder / 'pick.md', found, SOURCES,
+                      f'What exactly does this known result say, and is this version of it right?\n\n{cited}')
+        with ThreadPoolExecutor(SOURCES) as pool:
+            sections = [*filter(None, pool.map(lambda p: passages(args, model, folder, p, 'trace.md', cited=cited), picked))]
+        if not sections:
+            return ''
+        prompt = fill((PROMPTS / 'compare.md').read_text(), cited=cited,
+                      passages='\n\n'.join(f'## {title}\n\n{body}' for title, body in sections))
+        with ThreadPoolExecutor(CHECKERS) as pool:
+            votes = pool.map(lambda k: model.reply(folder / f'compare-{k}.md', prompt, args.effort, args.max_output_tokens),
+                             range(CHECKERS))
+        wrong = [vote for vote in votes if says(vote, 'CITATION', 'wrong')]
+        return f'The article misquotes a published result.\n\n{cited}\n\n{wrong[0].strip()}' if len(wrong) * 2 > CHECKERS else ''
+
+    results = re.findall(r'<result name="([^"\n]*)">(.*?)</result>', reply, re.S)[:CITED]
+    with ThreadPoolExecutor(CITED) as pool:
+        return next(filter(None, pool.map(trace, enumerate(results))), '')
 
 
 def answer(args, model, name, number):
@@ -371,6 +416,7 @@ def main():
     parser.add_argument('--notes', type=Path)
     parser.add_argument('--papers', type=Path)
     parser.add_argument('--before', default='')
+    parser.add_argument('--arxiv-index', type=Path)
     parser.add_argument('--base-url', required=True)
     parser.add_argument('--model', required=True)
     parser.add_argument('--samples', type=int, default=8)
@@ -386,7 +432,9 @@ def main():
     args.votes = max(args.votes, 1)
     action = {'define': define, 'papers': papers, 'answer': answer}[args.action]
     samples = args.samples if action is answer else 1
-    args.arxiv = firstproof_papers.Arxiv(args.out / 'arxiv', args.before)
+    # The searches for a question end after three hours. Looking up the citations of a finished article is worth it any time.
+    args.arxiv = firstproof_papers.Arxiv(args.out / 'arxiv', args.before,
+                                          3 * 3600 if action is papers else float('inf'), args.arxiv_index)
     names = sorted(path.name for path in args.questions.glob('*.tex'))
     model = Model(args)
     slots = Slots(args, model)

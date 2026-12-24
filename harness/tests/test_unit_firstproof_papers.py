@@ -1,8 +1,13 @@
 """Quote published results from arXiv, with a stub of the site and of the model. No network."""
 import gzip
+import hashlib
 import importlib.util
 import io
+import json
+import os
 from pathlib import Path
+import sqlite3
+import subprocess
 import sys
 import tarfile
 import tempfile
@@ -33,6 +38,14 @@ ENTRY = '''<entry><id>http://arxiv.org/abs/{id}</id><published>{published}T00:00
   series</title><summary>We compute it.</summary><author><name>A. Author</name></author></entry>'''
 
 
+def has_fts5():
+    try:
+        sqlite3.connect(':memory:').execute('CREATE VIRTUAL TABLE t USING fts5(a)')
+        return True
+    except sqlite3.OperationalError:
+        return False
+
+
 def archive(files):
     buffer = io.BytesIO()
     with tarfile.open(fileobj=buffer, mode='w:gz') as tar:
@@ -48,7 +61,8 @@ class Papers(unittest.TestCase):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         self.path, self.asked, self.site = Path(folder.name), [], {}
-        for patch in (mock.patch.object(arxiv, 'PAUSE', 0), mock.patch('urllib.request.urlopen', self.open)):
+        for patch in (mock.patch.object(arxiv, 'PAUSE', 0), mock.patch('urllib.request.urlopen', self.open),
+                      mock.patch.object(tempfile, 'tempdir', folder.name)):
             patch.start()
             self.addCleanup(patch.stop)
 
@@ -68,10 +82,32 @@ class Papers(unittest.TestCase):
     def test_a_date_limits_the_search_and_the_version(self):
         self.site['/api/query'] = self.feed(('2301.00001v3', '2023-01-01', '2026-06-01'), ('math/0101001v2', '2001-01-01', '2002-01-01'))
         site = arxiv.Arxiv(self.path, '20260430')
-        self.assertEqual([p['id'] for p in site.search('ti:series', 5)], ['2301.00001v1', 'math/0101001v2'])
-        self.assertIn('(ti:series) AND submittedDate:[199001010000 TO 202604302359]', self.asked[0])
-        self.assertEqual(site.search('ti:series', 5)[0]['title'], 'On series')
+        self.assertEqual([p['id'] for p in site.search('the series', 5)], ['2301.00001v1', 'math/0101001v2'])
+        self.assertIn('(all:series) AND submittedDate:[199001010000 TO 202604302359]', self.asked[0])
+        self.assertEqual(site.search('the series', 5)[0]['title'], 'On series')
         self.assertEqual(len(self.asked), 1)
+
+    @unittest.skipUnless(has_fts5(), 'this SQLite has no FTS5')
+    def test_the_index_ranks_by_rare_words_and_knows_each_version(self):
+        def paper(number, title, created, categories='math.CO', authors='A. Rhoades'):
+            return json.dumps({'id': number, 'title': title, 'authors': authors, 'abstract': 'On\n  rings.', 'categories': categories,
+                               'versions': [{'version': f'v{k}', 'created': date} for k, date in enumerate(created, 1)]}) + '\n'
+        first, later = 'Mon, 2 Jan 2023 19:18:42 GMT', 'Fri, 1 May 2026 00:00:00 GMT'
+        dump = ''.join([paper('2301.00001', 'Hilbert series\n of a ring', [first, later]), paper('2605.00001', 'Hilbert series', [later]),
+                        paper('math/0101001', 'Coinvariants of rings', [first], authors='B. C'),
+                        paper('2301.00002', 'Hilbert series of galaxies', [first], 'astro-ph.GA')]).encode()
+        index = self.path / 'arxiv.db'
+        command = [sys.executable, '-I', str(ROOT / 'scripts/arxiv-index.py'), '--output', str(index), '--sha256']
+        self.assertIn('checksum', subprocess.run([*command, 'x'], input=dump, capture_output=True).stderr.decode())
+        self.assertFalse(index.exists())
+        subprocess.run([*command, hashlib.sha256(dump).hexdigest()], input=dump, check=True, capture_output=True)
+        search = arxiv.Arxiv(self.path, '20260430', index=index).search
+        self.assertEqual([p['id'] for p in search('the "Hilbert series" of rings, Rhoades (2023)', 5)], ['2301.00001v1', 'math/0101001v1'])
+        self.assertEqual(search('coinvariant', 5), [{'id': 'math/0101001v1', 'date': '2023-01-02', 'title': 'Coinvariants of rings',
+                                                     'abstract': 'On rings.', 'authors': 'B. C'}])
+        self.assertEqual({p['id'] for p in arxiv.Arxiv(self.path, index=index).search('hilbert', 5)}, {'2301.00001v2', '2605.00001v1'})
+        self.assertEqual((search('of the', 5), search('") OR title: *', 5)), ([], []))
+        self.assertEqual(self.asked, [])
 
     def test_the_source_is_one_text_without_comments(self):
         site = arxiv.Arxiv(self.path)
@@ -86,22 +122,26 @@ class Papers(unittest.TestCase):
         self.assertIn(r'\begin{document}', site.source('2'))
         self.assertIn('Text.', site.source('5'))
         self.assertEqual([site.source(number) for number in '346'], ['', '', ''])
-        self.assertEqual(sorted(p.name for p in self.path.rglob('*') if p.is_file()), [f'{n}.json' for n in '123456'])
+        self.assertEqual(sorted(p.name for p in self.path.rglob('*.*') if p.suffix != '.lock'), [f'{n}.json' for n in '123456'])
         with mock.patch.object(arxiv, 'LARGEST', 200):
             self.assertEqual(arxiv.unpack(archive({'a.tex': 'x' * 150, 'b.tex': 'y' * 150})), {'a.tex': 'x' * 150})
 
     def test_a_busy_site_gets_longer_pauses_and_no_failure_is_kept(self):
         self.site[''] = urllib.error.HTTPError('', 429, 'busy', {}, None)
         pauses = []
-        with mock.patch.object(arxiv, 'PAUSE', 3), mock.patch('time.sleep', pauses.append), mock.patch('time.monotonic', lambda: 0.0):
+        with mock.patch.object(arxiv, 'PAUSE', 3), mock.patch('time.sleep', pauses.append), mock.patch('time.time', lambda: 1e9):
             site = arxiv.Arxiv(self.path)
-            self.assertEqual(site.search('all:x', 5), [])
+            site.shared.touch()
+            os.utime(site.shared, (0, 0))
+            self.assertEqual(site.search('x', 5), [])
             self.assertEqual(pauses, [0, 6, 12, 24, 48, 60])
             self.site = {'/api/query': self.feed(('2301.00001v1', '2023-01-01', '2023-01-01'))}
-            self.assertEqual(len(site.search('all:x', 5)), 1)
-            site.search('all:y', 5)
-            self.assertEqual(pauses[6:], [60, 3])
-        self.assertEqual(len(list(self.path.rglob('*.json'))), 2)
+            self.assertEqual(len(site.search('x', 5)), 1)
+            site.search('y', 5)
+            # Another process keeps to the same pauses.
+            arxiv.Arxiv(self.path / 'other').search('y', 5)
+            self.assertEqual(pauses[6:], [60, 3, 3])
+        self.assertEqual(len(list(self.path.rglob('*.json'))), 3)
 
     def test_nothing_is_asked_after_the_deadline(self):
         self.assertEqual(arxiv.Arxiv(self.path, seconds=0).source('1'), '')
@@ -120,7 +160,7 @@ class Papers(unittest.TestCase):
             if '<paper>' in prompt:
                 return ('<quote name="Theorem 1">\n\\begin{theorem}\nThe series  $\\Hilb$ is a polynomial.\n\\end{theorem}\n</quote>\n'
                         '<quote name="Theorem 2">\nThe series $\\Hilb$ is a monomial.\n</quote>')
-            return '2301.00001\narXiv:2301.00002v1\n9999.99999' if '<papers>' in prompt else '- ti:series\n\nall:polynomial'
+            return '2301.00001\narXiv:2301.00002v1\n9999.99999' if '<papers>' in prompt else 'a series\n\npolynomial Hilbert'
         args = types.SimpleNamespace(questions=questions, out=self.path / 'out', notes=None, papers=None, effort='max',
                                      referee_effort='low', max_output_tokens=9, arxiv=arxiv.Arxiv(self.path / 'out/arxiv'),
                                      base_url='http://127.0.0.1:1/v1', retry_seconds=0)
@@ -136,6 +176,29 @@ class Papers(unittest.TestCase):
         self.assertIn('arXiv:2301.00001v1', prompts[-1])
         args.papers = args.out
         self.assertIn('Published results, copied word for word', ask.with_notes(args, 'a.tex', 'Is it a polynomial?'))
+
+    def test_a_citation_that_its_paper_contradicts_turns_the_article_down(self):
+        self.site['/api/query'] = self.feed(('2301.00001v1', '2023-01-01', '2023-01-01'))
+        self.site['/e-print/2301.00001v1'] = archive({'paper.tex': MAIN, 'sections/main.tex': SECTION})
+        cited = '<result name="Theorem of A">\n<statement>The series is a monomial.</statement>\n<search>series polynomial</search>\n</result>'
+        quote = '<quote name="Theorem 1">\nThe series $\\Hilb$ is a polynomial.\n</quote>'
+        for verdicts, cites, quotes, expected in ((['wrong', 'right', 'wrong'], cited, quote, True), (['wrong', 'right', 'unclear'], cited, quote, False),
+                                                  ([], cited, 'NONE', False), ([], 'NONE', quote, False)):
+            left = list(verdicts)
+
+            def request(_, prompt, effort, tokens, step):
+                if '<passages>' in prompt:
+                    self.assertIn('is a polynomial', prompt)
+                    self.assertIn('is a monomial', prompt)
+                    return f'CITATION: {left.pop()}\nIt says polynomial.'
+                return quotes if '<paper>' in prompt else '2301.00001' if '<papers>' in prompt else cites
+            work = Path(tempfile.mkdtemp())
+            args = types.SimpleNamespace(out=work, effort='max', referee_effort='low', max_output_tokens=9, arxiv=arxiv.Arxiv(work / 'arxiv'),
+                                         base_url='http://127.0.0.1:1/v1', retry_seconds=0)
+            with mock.patch.object(ask.Model, 'request', request):
+                report = ask.misquoted(args, ask.Model(args), work, {'question': 'Is it a polynomial?', 'article': 'By A it is a monomial.'})
+            self.assertEqual(('misquotes' in report, 'It says polynomial.' in report), (expected, expected))
+            self.assertEqual(left, [])
 
 
 if __name__ == '__main__':

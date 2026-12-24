@@ -5,7 +5,7 @@ Think about how one would prove or refute the statement, and which published the
 - the main tools of each approach you can think of, in the exact form that is needed,
 - particular papers that you remember. Search for these by author and one or two words of the title.
 
-Reply with at most {count} searches, the most useful first, one per line and nothing else. Use the syntax of the arXiv API: `ti:`, `au:`, `abs:` or `all:` before a word or a "quoted phrase", joined with AND, OR and ANDNOT. Two or three terms work best, because every term has to occur. Do not search for the question itself.
+Reply with at most {count} searches, the most useful first, one per line and nothing else. A search is three to eight plain words, with names of authors if you know them. It finds the papers whose title, authors and abstract have the most of these words, and rare words count most. Use the words that the authors of such a paper would use. Do not search for the question itself.
 
 <question>
 {question}

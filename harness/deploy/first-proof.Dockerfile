@@ -89,6 +89,17 @@ COPY --from=harness /src/harness/target/release/harness /usr/local/bin/harness
 RUN harness swarm index --source /project/.lake/packages/mathlib/Mathlib \
     --exclude FirstProof --exclude 1stProof --output /tmp/catalog.db
 
+# Titles, authors and abstracts of the mathematical papers on arXiv, for the search for published results.
+FROM ubuntu:24.04 AS arxiv
+ARG ARXIV_REV=b71860cec1050ac05c0f0b096d631d5238d846cb
+ARG ARXIV_SHA256=b5086d3697578b80599fd6309f3e6f863aa71be44a3748a6c16a6f16f01aed8f
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl python3 && rm -rf /var/lib/apt/lists/*
+COPY scripts/arxiv-index.py /tmp/
+# Without the index the run searches on arXiv itself, so a failed download does not fail the build.
+RUN curl --fail --silent --show-error --location --retry 3 \
+      "https://huggingface.co/datasets/labofsahil/arXiv-metadata-Dataset/resolve/${ARXIV_REV}/arxiv-metadata.json" | \
+    python3 -I /tmp/arxiv-index.py --sha256 "$ARXIV_SHA256" --output /tmp/arxiv.db || { echo 'NO ARXIV INDEX'; : > /tmp/arxiv.db; }
+
 FROM ubuntu:24.04
 ARG TECTONIC_VERSION=0.17.0
 ARG TECTONIC_SHA256=8533d07f9ccbd7a65824b9e0459041bca34af1eb33daba48f59215593753a3b7
@@ -106,6 +117,7 @@ COPY --from=mathlib /opt/elan /opt/elan
 # Root owns every dependency, and attempts can only read them.
 COPY --from=mathlib --chown=0:0 /project/.lake/packages /project/.lake/packages
 COPY --from=index --chown=0:0 /tmp/catalog.db /opt/eureka/catalog.db
+COPY --from=arxiv --chown=0:0 /tmp/arxiv.db /opt/eureka/arxiv.db
 COPY --from=harness /src/harness/target/release/harness /src/harness/target/release/eureka-detector /usr/local/bin/
 # The same program under both names, where our TeX step looks for it too. It refuses to run on a kernel without Landlock.
 COPY --from=harness /src/harness/target/release/confine /usr/bin/bwrap
@@ -125,7 +137,7 @@ RUN mkdir -p "$XDG_CACHE_HOME" /tmp/tex && cd /opt/eureka/examples/firstproof &&
 # The layout that scripts/firstproof-env.sh expects. The model comes from a provider.
 RUN mkdir -p state/target/debug && ln -s /usr/local/bin/harness /usr/local/bin/eureka-detector state/target/debug/ && \
     ln -s /opt/elan state/elan && ln -s /project/.lake/packages state/packages && ln -s "$XDG_CACHE_HOME" state/tex-cache && \
-    mv catalog.db state/ && echo '{"model": null}' > state/manifest.json
+    mv catalog.db state/ && ln -s /opt/eureka/arxiv.db state/arxiv.db && echo '{"model": null}' > state/manifest.json
 ENV STATE=/opt/eureka/state
 ENTRYPOINT ["/usr/bin/tini", "--"]
 CMD ["python3", "-I", "/opt/eureka/scripts/first-proof.py", "/data/input/input.json", "/data/output"]

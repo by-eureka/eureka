@@ -1,12 +1,16 @@
 """Search arXiv and read the TeX source of a paper. firstproof-ask.py quotes theorems from it."""
+import fcntl
 import gzip
 import hashlib
 import http.client
 import io
 import json
+import os
 from pathlib import Path
 import re
+import sqlite3
 import tarfile
+import tempfile
 import threading
 import time
 import urllib.error
@@ -18,6 +22,7 @@ SITE = 'https://export.arxiv.org'
 PAUSE = 3  # seconds between two requests, as arXiv asks of every client
 TRIES, LONGEST_WAIT = 6, 60
 LARGEST, LONGEST = 40 << 20, 400_000  # bytes to download or unpack, characters of a paper to read
+COMMON = set('a an and are as at by for from in into is its of on or over the to under via with'.split())
 ATOM = '{http://www.w3.org/2005/Atom}'
 MACRO = re.compile(r'\\(?:(?:re)?newcommand|providecommand|DeclareMathOperator)\*?\s*\{?\s*(\\[A-Za-z]+)|\\def\s*(\\[A-Za-z]+)')
 
@@ -27,21 +32,25 @@ class Unreachable(Exception):
 
 
 class Arxiv:
-    """Every answer is kept under CACHE, so that a resumed run asks for nothing twice. All callers share one connection
-    at a time and wait together when arXiv is busy. SECONDS after the start every further request fails at once."""
+    """Every answer is kept under CACHE, so that a resumed run asks for nothing twice. All callers on this machine share
+    one connection and wait together when arXiv is busy. SECONDS after the start every further request fails at once.
+    Searches use INDEX, see arxiv-index.py. Without it they ask arXiv, which takes longer and finds less."""
 
-    def __init__(self, cache, before='', seconds=3 * 3600):
-        self.cache, self.before = Path(cache), before
-        self.turn, self.next, self.wait = threading.Lock(), 0.0, PAUSE
-        self.until = time.monotonic() + seconds
+    def __init__(self, cache, before='', seconds=float('inf'), index=None):
+        self.cache, self.before, self.index = Path(cache), before, index
+        self.turn, self.wait, self.until = threading.Lock(), PAUSE, time.monotonic() + seconds
+        # Whoever holds the lock may ask. The file's time says from when on.
+        self.shared = Path(tempfile.gettempdir()) / f'arxiv-{os.getuid()}.lock'
 
     def get(self, address):
         """The body, or nothing if arXiv does not have it."""
         for _ in range(TRIES):
-            with self.turn:
-                if max(self.next, time.monotonic()) >= self.until:
+            with self.turn, open(self.shared, 'a') as shared:
+                fcntl.flock(shared, fcntl.LOCK_EX)
+                pause = min(max(0.0, os.fstat(shared.fileno()).st_mtime - time.time()), LONGEST_WAIT)
+                if time.monotonic() + pause >= self.until:
                     break
-                time.sleep(max(0.0, self.next - time.monotonic()))
+                time.sleep(pause)
                 try:
                     with urllib.request.urlopen(SITE + address, timeout=60) as reply:
                         body = reply.read(LARGEST + 1)
@@ -54,7 +63,7 @@ class Arxiv:
                 except (OSError, http.client.HTTPException):
                     self.wait = min(self.wait * 2, LONGEST_WAIT)
                 finally:
-                    self.next = time.monotonic() + self.wait
+                    os.utime(self.shared, (time.time() + self.wait,) * 2)
         raise Unreachable
 
     def kept(self, name, make, otherwise):
@@ -71,12 +80,34 @@ class Arxiv:
         return json.loads(path.read_text())
 
     def search(self, query, count):
-        """The most relevant papers: number with version, date, title, authors and abstract."""
-        query = ' '.join(query.split())
-        limited = f'({query}) AND submittedDate:[199001010000 TO {self.before}2359]' if self.before else query
+        """The most relevant papers for a few words: number with version, date, title, authors and abstract."""
+        words = [word for word in re.findall(r'"[^"]+"|[^\W_]+', query.lower()) if word not in COMMON]
+        if not words:
+            return []
+        if self.index:
+            return self.indexed(words, count)
+        asked = ' AND '.join(f'all:{word}' for word in words[:3])
+        limited = f'({asked}) AND submittedDate:[199001010000 TO {self.before}2359]' if self.before else asked
         name = f'search/{hashlib.sha256(limited.encode()).hexdigest()[:16]}.json'
         return self.kept(name, lambda: self.entries(self.get('/api/query?' + urllib.parse.urlencode(
             {'search_query': limited, 'max_results': count, 'sortBy': 'relevance'}))), [])
+
+    def indexed(self, words, count):
+        """Papers rank higher the more of the words they have and the rarer these are, above all in title and authors."""
+        base = sqlite3.connect(f'{self.index.resolve().as_uri()}?mode=ro', uri=True)
+        try:
+            found = base.execute('SELECT number, dates, title, abstract, authors FROM papers WHERE papers MATCH ? AND '
+                                 'substr(dates, 1, 8) <= ? ORDER BY bm25(papers, 4, 3, 1) LIMIT ?',
+                                 (' OR '.join(word if word[0] == '"' else f'"{word}"' for word in words),
+                                  self.before or '99999999', count)).fetchall()
+        finally:
+            base.close()
+        papers = []
+        for number, dates, title, abstract, authors in found:
+            version = sum(date <= (self.before or '99999999') for date in dates.split())
+            papers.append({'id': f'{number}v{version}', 'date': f'{dates[:4]}-{dates[4:6]}-{dates[6:8]}', 'title': title,
+                           'abstract': abstract, 'authors': authors})
+        return papers
 
     def entries(self, body):
         try:
