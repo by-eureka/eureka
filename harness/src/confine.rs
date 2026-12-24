@@ -1,0 +1,251 @@
+//! Attempts and checks as separate users, for a container that cannot start containers.
+//!
+//! Each attempt and each check runs under a user of its own. That user cannot touch the others'
+//! files, its memory can be added up, and one signal ends everything it started. The program in
+//! `src/bin/confine.rs` adds the limits on files and sockets.
+use anyhow::{Context, Result};
+use std::collections::BTreeMap;
+use std::io::Error;
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::MetadataExt;
+use std::os::unix::process::CommandExt;
+use std::path::Path;
+use std::process::Command;
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{LazyLock, Mutex};
+use std::time::Duration;
+use std::{fs, thread};
+
+/// The image name that selects local attempts instead of Docker containers.
+pub const LOCAL: &str = "local";
+/// The launcher, under the name that Lake looks up too.
+pub const LAUNCHER: &str = "/usr/bin/bwrap";
+const ATTEMPT_USERS: u32 = 0x2000_0000;
+/// Below this much free memory the largest attempt ends, so that the kernel never has to choose.
+const RESERVE: u64 = 3 << 30;
+static NEXT: AtomicU32 = AtomicU32::new(0);
+/// The live attempts of this process, with their memory limits.
+static ATTEMPTS: LazyLock<Mutex<BTreeMap<u32, u64>>> = LazyLock::new(|| {
+    thread::spawn(watch);
+    Mutex::default()
+});
+
+/// A user no other live attempt has, with its memory watched until `release`.
+pub fn attempt_user(memory: u64) -> u32 {
+    let user = ATTEMPT_USERS
+        + (std::process::id() % 0x1_0000) * 0x1000
+        + NEXT.fetch_add(1, Ordering::Relaxed) % 0x1000;
+    ATTEMPTS.lock().unwrap().insert(user, memory);
+    user
+}
+
+pub fn release(user: u32) -> Result<()> {
+    ATTEMPTS.lock().unwrap().remove(&user);
+    kill_user(user)
+}
+
+fn watch() {
+    loop {
+        thread::sleep(Duration::from_secs(1));
+        let limits = ATTEMPTS.lock().unwrap().clone();
+        if limits.is_empty() {
+            continue;
+        }
+        let (Ok(used), Ok(free)) = (user_memory(), free_memory()) else {
+            continue;
+        };
+        for user in over(&limits, &used, free) {
+            eprintln!(
+                "attempt user {user} stopped at {} MiB, {} MiB free",
+                used[&user] >> 20,
+                free >> 20
+            );
+            if let Err(error) = kill_user(user) {
+                eprintln!("{error:#}");
+            }
+        }
+    }
+}
+
+/// Attempts over their own limit, or the largest one if the machine runs out.
+fn over(limits: &BTreeMap<u32, u64>, used: &BTreeMap<u32, u64>, free: u64) -> Vec<u32> {
+    let size = |user: &u32| used.get(user).copied().unwrap_or(0);
+    let mut over: Vec<u32> = limits
+        .iter()
+        .filter(|(user, limit)| size(user) > **limit)
+        .map(|(user, _)| *user)
+        .collect();
+    if over.is_empty() && free < RESERVE {
+        over.extend(
+            limits
+                .keys()
+                .copied()
+                .max_by_key(size)
+                .filter(|user| size(user) > 0),
+        );
+    }
+    over
+}
+
+/// Of the machine, or of this container if it has a limit of its own and that leaves less.
+fn free_memory() -> Result<u64> {
+    let machine = fs::read_to_string("/proc/meminfo")?
+        .lines()
+        .find_map(|line| kib(line, "MemAvailable:"))
+        .context("no MemAvailable in /proc/meminfo")?;
+    let read = |name| fs::read_to_string(Path::new("/sys/fs/cgroup").join(name)).ok();
+    let container = (|| {
+        headroom(
+            &read("memory.max")?,
+            &read("memory.current")?,
+            &read("memory.stat")?,
+        )
+    })();
+    Ok(container.map_or(machine, |free| free.min(machine)))
+}
+
+/// What a container can still use. The kernel drops cached files when it needs the space.
+fn headroom(max: &str, current: &str, stat: &str) -> Option<u64> {
+    let max: u64 = max.trim().parse().ok()?; // "max" is no limit
+    let cached: u64 = stat
+        .lines()
+        .filter_map(|line| {
+            let (name, size) = line.split_once(' ')?;
+            ["active_file", "inactive_file"]
+                .contains(&name)
+                .then(|| size.parse::<u64>().ok())?
+        })
+        .sum();
+    let used = current.trim().parse::<u64>().ok()?.saturating_sub(cached);
+    Some(max.saturating_sub(used))
+}
+
+fn kib(line: &str, name: &str) -> Option<u64> {
+    let size = line.strip_prefix(name)?.trim().strip_suffix("kB")?;
+    Some(size.trim().parse::<u64>().ok()? << 10)
+}
+
+/// Memory of every user's processes that only ends with them. Mapped files do not count.
+pub fn user_memory() -> Result<BTreeMap<u32, u64>> {
+    let mut total = BTreeMap::new();
+    for entry in fs::read_dir("/proc")?.flatten() {
+        // A process can end between these calls.
+        if entry.file_name().as_bytes()[0].is_ascii_digit()
+            && let Ok(meta) = entry.metadata()
+            && let Ok(status) = fs::read_to_string(entry.path().join("status"))
+        {
+            *total.entry(meta.uid()).or_default() += status
+                .lines()
+                .filter_map(|line| kib(line, "RssAnon:").or_else(|| kib(line, "RssShmem:")))
+                .sum::<u64>();
+        }
+    }
+    Ok(total)
+}
+
+/// A process of this user signals all of its processes in one call, so none can fork away.
+pub fn kill_user(user: u32) -> Result<()> {
+    let mut kill = Command::new("/proc/self/exe");
+    // SAFETY: system calls only, and the child exits before it would run a program.
+    unsafe {
+        kill.pre_exec(move || {
+            become_user(user)?;
+            libc::kill(-1, libc::SIGKILL);
+            libc::_exit(0)
+        });
+    }
+    // The child exits without an exec, which reads as success here.
+    kill.spawn()
+        .with_context(|| format!("stop the processes of user {user}"))?
+        .wait()?;
+    Ok(())
+}
+
+/// Change the owner of a tree without following links out of it.
+pub fn give(path: &Path, user: u32) -> Result<()> {
+    let change = |path: &Path| {
+        std::os::unix::fs::lchown(path, Some(user), Some(user))
+            .with_context(|| format!("change the owner of {}", path.display()))
+    };
+    change(path)?;
+    let mut open = vec![path.to_path_buf()];
+    while let Some(dir) = open.pop() {
+        for entry in fs::read_dir(&dir)? {
+            let entry = entry?;
+            change(&entry.path())?;
+            if entry.file_type()?.is_dir() {
+                open.push(entry.path());
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Let other users pass through the parents of `path`. They still cannot list them.
+pub fn allow_traversal(path: &Path) -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    for dir in path.ancestors().skip(1) {
+        let mode = fs::metadata(dir)?.permissions().mode();
+        if mode & 0o001 == 0 {
+            fs::set_permissions(dir, fs::Permissions::from_mode(mode | 0o001))
+                .with_context(|| format!("open {} for traversal", dir.display()))?;
+        }
+    }
+    Ok(())
+}
+
+pub fn is_root() -> bool {
+    // SAFETY: no arguments and no failure.
+    unsafe { libc::geteuid() == 0 }
+}
+
+pub fn check(result: i32) -> std::io::Result<()> {
+    if result == 0 {
+        Ok(())
+    } else {
+        Err(Error::last_os_error())
+    }
+}
+
+/// For the child side of a fork only: `kill` and the raw user calls act on the caller.
+pub fn become_user(user: u32) -> std::io::Result<()> {
+    // SAFETY: these take plain numbers, and the forked child has one thread.
+    unsafe {
+        check(libc::setgroups(0, std::ptr::null()))?;
+        check(libc::setresgid(user, user, user))?;
+        check(libc::setresuid(user, user, user))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_watchdog_ends_an_attempt_over_its_limit_or_the_largest_one_when_memory_runs_out() {
+        let limits = BTreeMap::from([(1, 10), (2, 10), (3, 10)]);
+        let used = BTreeMap::from([(1, 4), (2, 11), (3, 9), (0, 99)]);
+        assert_eq!(over(&limits, &used, RESERVE), [2]);
+        assert_eq!(over(&limits, &used, 0), [2]);
+        let used = BTreeMap::from([(1, 4), (3, 9), (0, 99)]);
+        assert_eq!(over(&limits, &used, RESERVE), [0; 0]);
+        assert_eq!(over(&limits, &used, 0), [3]);
+        // Nothing to gain from an attempt that holds no memory.
+        assert_eq!(over(&limits, &BTreeMap::from([(0, 99)]), 0), [0; 0]);
+    }
+
+    #[test]
+    fn a_container_limit_counts_without_the_cached_files() {
+        let stat = "anon 50\nfile 30\nactive_file 10\ninactive_file 20\n";
+        assert_eq!(headroom("100\n", "80\n", stat), Some(50));
+        assert_eq!(headroom("100\n", "150\n", stat), Some(0));
+        assert_eq!(headroom("max\n", "80\n", stat), None);
+    }
+
+    #[test]
+    fn memory_is_added_up_per_user() {
+        let me = fs::metadata("/proc/self").unwrap().uid();
+        assert!(user_memory().unwrap()[&me] > 1 << 20);
+        assert!(free_memory().unwrap() > 0);
+    }
+}

@@ -124,9 +124,21 @@ pub async fn controller_tools(
 }
 
 /// Resolve the image to an immutable ID and compare its compiler to the verifier's.
-/// Called once per run. Verification-only runs never start Docker.
+/// Called once per run. Verification-only runs never start Docker. The image `local` is this
+/// machine, which then has the image's compiler at the same path.
 pub async fn validate_image(image: &str, template: &Path) -> Result<String> {
     validate_image_with(image, template, Path::new("docker"), Path::new("elan")).await
+}
+
+fn verifier_compiler(toolchain: &str, elan: &Path) -> Result<Vec<u8>> {
+    let output = Command::new(elan)
+        .args(["run", toolchain, "lean", "--githash"])
+        .output()?;
+    ensure!(
+        output.status.success() && !output.stdout.trim_ascii().is_empty(),
+        "cannot read verifier's Lean compiler identity"
+    );
+    Ok(output.stdout)
 }
 
 async fn validate_image_with(
@@ -136,6 +148,18 @@ async fn validate_image_with(
     elan: &Path,
 ) -> Result<String> {
     ensure!(!image.trim().is_empty(), "missing runtime image name");
+    let toolchain = std::fs::read_to_string(template.join("lean-toolchain"))?;
+    let toolchain = toolchain.trim();
+    if image == crate::confine::LOCAL {
+        let actual = Command::new("/opt/lean/bin/lean")
+            .arg("--githash")
+            .output()?;
+        ensure!(
+            actual.status.success() && actual.stdout == verifier_compiler(toolchain, elan)?,
+            "/opt/lean differs from template {toolchain}"
+        );
+        return Ok(image.to_owned());
+    }
     let output = tokio::process::Command::new(docker)
         .args(["image", "inspect", "--format={{.Id}}", image])
         .output()
@@ -150,14 +174,7 @@ async fn validate_image_with(
         !image_id.is_empty(),
         "runtime image {image} has no image ID"
     );
-    let toolchain = std::fs::read_to_string(template.join("lean-toolchain"))?;
-    let expected = Command::new(elan)
-        .args(["run", toolchain.trim(), "lean", "--githash"])
-        .output()?;
-    ensure!(
-        expected.status.success() && !expected.stdout.trim_ascii().is_empty(),
-        "cannot read verifier's Lean compiler identity"
-    );
+    let expected = verifier_compiler(toolchain, elan)?;
     let actual = tokio::process::Command::new(docker)
         .args([
             "run",
@@ -177,9 +194,8 @@ async fn validate_image_with(
         .output()
         .await?;
     ensure!(
-        actual.status.success() && actual.stdout == expected.stdout,
-        "runtime image compiler differs from template {}; rebuild the image for this toolchain",
-        toolchain.trim()
+        actual.status.success() && actual.stdout == expected,
+        "runtime image compiler differs from template {toolchain}; rebuild the image for this toolchain"
     );
     Ok(image_id)
 }

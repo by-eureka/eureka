@@ -4,9 +4,16 @@
 //! default; an internal Docker network can connect optional retrieval services.
 //! Only the attempt root is writable. Prepared dependencies are mounted read-only.
 //!
+//! With the image `local`, attempts are processes on this machine instead. That is for a host
+//! which is itself a disposable container without Docker, such as First Proof's. Each attempt
+//! then has its own user, and the launcher of [`crate::confine`] gives it no network and no
+//! files but the system, the packages, its project and a home directory. A watchdog bounds its
+//! memory. There is no CPU limit, and /proc shows the other processes.
+//!
 //! Nothing is cleaned up on drop. Callers must `close` the sandbox before
 //! freezing the workspace, and `prune` removes whatever a run left behind.
 
+use crate::confine;
 use anyhow::{Context, Result, bail};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
@@ -43,7 +50,15 @@ pub struct SandboxSpec {
 }
 
 enum Backend {
-    Docker { packages: PathBuf },
+    Docker {
+        packages: PathBuf,
+    },
+    Local {
+        packages: PathBuf,
+        work: PathBuf,
+        home: PathBuf,
+        user: u32,
+    },
     Tapis(crate::tapis::TapisPod),
 }
 
@@ -75,6 +90,9 @@ impl Sandbox {
                 env: vec![],
                 closed: OnceCell::new(),
             });
+        }
+        if spec.image == confine::LOCAL {
+            return Self::create_local(spec, root);
         }
         let root = std::fs::canonicalize(root)?;
         let packages = std::fs::canonicalize(&spec.packages)?;
@@ -127,6 +145,58 @@ impl Sandbox {
             };
         }
         Ok(sandbox)
+    }
+
+    fn create_local(spec: &SandboxSpec, root: &Path) -> Result<Self> {
+        anyhow::ensure!(confine::is_root(), "local attempts need root");
+        let work = std::fs::canonicalize(root)?;
+        let packages = std::fs::canonicalize(&spec.packages)?;
+        let link = work.join(".lake/packages");
+        std::fs::create_dir_all(work.join(".lake"))?;
+        if !link.is_symlink() {
+            // An empty mount point from the template goes. Anything else is an error.
+            if link.is_dir() {
+                std::fs::remove_dir(&link).context("replace .lake/packages with a link")?;
+            }
+            std::os::unix::fs::symlink(&packages, &link)?;
+        }
+        let home = tempfile::Builder::new().prefix("attempt-").tempdir()?;
+        let user = confine::attempt_user(spec.memory_mib << 20);
+        for path in [work.as_path(), home.path()] {
+            let shared = confine::give(path, user).and_then(|()| confine::allow_traversal(path));
+            if let Err(error) = shared {
+                confine::release(user)?;
+                return Err(error);
+            }
+        }
+        let home = home.keep();
+        let mut env = spec.env.clone();
+        for (name, value) in &mut env {
+            if name == "BEAM_SESSION_ROOT" {
+                *value = work.join(".beam").display().to_string();
+            }
+        }
+        env.push(("HOME".into(), home.display().to_string()));
+        env.push(("TMPDIR".into(), home.display().to_string()));
+        Ok(Self {
+            name: format!("local-{user}"),
+            backend: Backend::Local {
+                packages,
+                work,
+                home,
+                user,
+            },
+            env,
+            closed: OnceCell::new(),
+        })
+    }
+
+    /// Where commands see the project: `/work` in a container, its real path locally.
+    pub fn work(&self) -> String {
+        match &self.backend {
+            Backend::Local { work, .. } => work.display().to_string(),
+            _ => WORK.into(),
+        }
     }
 
     /// Run a pod's extra MCP server on the controller with read-only inputs.
@@ -187,12 +257,35 @@ impl Sandbox {
             return pod.command(program, args);
         }
         // Only `env` is passed in, never the host environment.
-        let mut cmd = Command::new("docker");
-        cmd.args(["exec", "-i", "-w", WORK]);
-        for (key, value) in &self.env {
-            cmd.args(["-e", &format!("{key}={value}")]);
-        }
-        cmd.arg(&self.name).arg(program).args(args);
+        let mut cmd = if let Backend::Local {
+            packages,
+            work,
+            home,
+            user,
+        } = &self.backend
+        {
+            let mut cmd = Command::new(confine::LAUNCHER);
+            cmd.args(["--uid", &user.to_string(), "--unshare-all", "--clearenv"])
+                .args(["--ro-bind", "/", "/", "--ro-bind"])
+                .args([packages, packages]);
+            for path in [work, home] {
+                cmd.arg("--bind").args([path, path]);
+            }
+            for (key, value) in &self.env {
+                cmd.args(["--setenv", key, value]);
+            }
+            cmd.arg("--chdir").arg(work).arg("--");
+            cmd
+        } else {
+            let mut cmd = Command::new("docker");
+            cmd.args(["exec", "-i", "-w", WORK]);
+            for (key, value) in &self.env {
+                cmd.args(["-e", &format!("{key}={value}")]);
+            }
+            cmd.arg(&self.name);
+            cmd
+        };
+        cmd.arg(program).args(args);
         cmd.stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -250,7 +343,7 @@ impl Sandbox {
     ) -> Result<Vec<u8>> {
         match &self.backend {
             Backend::Tapis(pod) => pod.file(path.as_str(), limit, None).await,
-            Backend::Docker { packages } => {
+            Backend::Docker { packages } | Backend::Local { packages, .. } => {
                 // The bind mount shadows an empty directory in the host worktree.
                 // Resolve the original mount directly, with the same bounds and
                 // symlink policy as project reads.
@@ -296,6 +389,15 @@ impl Sandbox {
             .get_or_try_init(|| async {
                 if let Backend::Tapis(pod) = &self.backend {
                     return pod.close().await;
+                }
+                if let Backend::Local {
+                    work, home, user, ..
+                } = &self.backend
+                {
+                    // Take the project back, since a later attempt could get the same user.
+                    confine::release(*user)?;
+                    std::fs::remove_dir_all(home)?;
+                    return confine::give(work, 0);
                 }
                 let mut cmd = Command::new("docker");
                 cmd.args(["rm", "-f", &self.name]);

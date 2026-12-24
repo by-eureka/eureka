@@ -524,6 +524,7 @@ dependencies = [
  "clap",
  "eventsource-stream",
  "futures",
+ "libc",
  "percent-encoding",
  "reqwest",
  "rmcp",
