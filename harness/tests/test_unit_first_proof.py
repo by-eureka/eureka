@@ -140,5 +140,31 @@ class DriverTest(unittest.TestCase):
             self.assertEqual((temp / 'w/key').stat().st_mode & 0o777, 0o600)
 
 
+@unittest.skipUnless((ROOT / '.git').exists(), 'needs a Git checkout')
+class ExportTest(unittest.TestCase):
+    def test_the_submission_repository_has_all_that_its_build_copies(self):
+        with tempfile.TemporaryDirectory() as folder:
+            clone, out = Path(folder, 'clone'), Path(folder, 'submission')
+            subprocess.run(['git', 'clone', '--quiet', '--shared', str(ROOT), str(clone)], check=True)
+            command = [str(clone / 'scripts/first-proof-export.sh'), 'host/fp8', str(out)]
+            self.assertIn('wrote', subprocess.run(command, capture_output=True, text=True, check=True).stdout)
+            self.assertEqual({p.name for p in out.iterdir()}, {'Dockerfile', 'hardware.json', 'README.md', '.dockerignore', 'src'})
+            allowed = [line[1:].strip('/') for line in (out / '.dockerignore').read_text().splitlines() if line.startswith('!')]
+            copied = [source for line in (out / 'Dockerfile').read_text().splitlines() if line.startswith('COPY ') and '--from=' not in line
+                      for source in line.split()[1:-1] if not source.startswith('--')]
+            self.assertIn('src', copied)
+            for source in [*copied, *allowed]:
+                self.assertTrue((out / source).exists(), source)
+                self.assertTrue(source == 'src' or any(source.startswith(root) for root in allowed), source)
+            readme = (out / 'README.md').read_text()
+            self.assertIn('`host/fp8`', readme)
+            self.assertNotIn('`PROVIDER`', readme)
+            self.assertIn('PROVIDER=host/fp8', (out / 'Dockerfile').read_text())
+            self.assertTrue((out / 'src/docs/first-proof.md').exists() and '](src/docs/first-proof.md)' in readme)
+            # Only a clean checkout is exported.
+            (clone / 'README.md').write_text('')
+            self.assertEqual(subprocess.run([*command[:2], f'{out}-2'], capture_output=True).returncode, 1)
+
+
 if __name__ == '__main__':
     unittest.main()

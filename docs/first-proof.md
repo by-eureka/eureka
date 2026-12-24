@@ -2,7 +2,7 @@
 
 [First Proof](https://1stproof.org/) builds a submission with `docker build`, starts it once with a plain `docker run` on an EC2 instance with 8 vCPUs, 64 GB of memory and no GPU, and stops it after 24 hours. The models are open-weight and are called at a public provider.
 
-[harness/deploy/first-proof.Dockerfile](../harness/deploy/first-proof.Dockerfile) is that image, and [first-proof-hardware.json](../harness/deploy/first-proof-hardware.json) its `hardware.json`. In the submission repository they are `Dockerfile` and `hardware.json` at the root, and [first-proof-README.md](../harness/deploy/first-proof-README.md) is its `README.md`. Fill in the pinned `PROVIDER` there.
+[harness/deploy/first-proof.Dockerfile](../harness/deploy/first-proof.Dockerfile) is that image, and [first-proof-hardware.json](../harness/deploy/first-proof-hardware.json) its `hardware.json`. [first-proof-export.sh](../scripts/first-proof-export.sh) writes the repository to submit: these two at the root, [a README.md](../harness/deploy/first-proof-README.md) with the list of models, and the current commit under `src/`.
 
 ~~~bash
 docker build -f harness/deploy/first-proof.Dockerfile -t submitter-run .

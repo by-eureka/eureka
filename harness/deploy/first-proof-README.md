@@ -12,14 +12,13 @@ docker run --rm -v "$PWD/input.json:/data/input/input.json:ro" -v "$PWD/output:/
 
 ## Models
 
-One open-weight model does every step: definition notes, translation to Lean, planning, proving, articles, refereeing, critics and repairs. No other model is called, not even as a fallback.
+One open-weight model does every step: definition notes, choosing papers, translation to Lean, planning, proving, articles, refereeing, critics and repairs. No other model is called, not even as a fallback.
 
-| | |
-| --- | --- |
-| Model | DeepSeek-V4.1-Flash-1214 |
-| Weights | [deepseek-ai/DeepSeek-V4.1-Flash-1214](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1214), MIT license, not fine-tuned |
-| Provider | OpenRouter, pinned to one host with fallbacks off: `PROVIDER` |
-| API identifier | `deepseek/deepseek-v4.1-flash-1214` |
+| Role | Model | Weights | Provider | Model identifier in the API call |
+| --- | --- | --- | --- | --- |
+| all of the above | DeepSeek-V4.1-Flash-1214 | https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1214 | OpenRouter, host `PROVIDER`, fallbacks off | `deepseek/deepseek-v4.1-flash-1214` |
+
+The weights are under the MIT license and are not fine-tuned.
 
 Lean 4 with Mathlib checks the formal proofs. That needs no model.
 
