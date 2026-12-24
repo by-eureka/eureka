@@ -6,7 +6,7 @@ The answer to this question is not in the literature. No published theorem settl
 
 Use every term of the question in its standard sense. If definition notes follow the question, check each definition against them. Where they list several versions, answer for the one the question means, and say which one that is. A counterexample has to satisfy the strongest version, or it only exploits a loophole.
 
-If the question asks for a value, an example, or a yes or no, state that answer first. Structure the proof with precise lemmas and theorem statements.
+If the question asks you to prove a statement, the statement is true, and a refutation can only rest on an error or on a definition that was not meant. If the question asks for a value, an example, or a yes or no, state that answer first. Structure the proof with precise lemmas and theorem statements.
 
 Reply with one LaTeX document and nothing else. It has at most 20 pages, names no author, and starts with exactly these lines. Load no other packages. Define any macros after them.
 
