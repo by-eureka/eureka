@@ -42,9 +42,14 @@ pub struct SandboxSpec {
     pub tools: Option<(String, String)>,
 }
 
+enum Backend {
+    Docker { packages: PathBuf },
+    Tapis(crate::tapis::TapisPod),
+}
+
 pub struct Sandbox {
     name: String,
-    pod: Option<crate::tapis::TapisPod>,
+    backend: Backend,
     env: Vec<(String, String)>,
     closed: OnceCell<()>,
 }
@@ -66,7 +71,7 @@ impl Sandbox {
                 .await?;
             return Ok(Self {
                 name,
-                pod: Some(pod),
+                backend: Backend::Tapis(pod),
                 env: vec![],
                 closed: OnceCell::new(),
             });
@@ -104,7 +109,7 @@ impl Sandbox {
             .args(["-w", WORK, "--entrypoint", "sleep", &spec.image, "infinity"]);
         let sandbox = Self {
             name,
-            pod: None,
+            backend: Backend::Docker { packages },
             env: spec.env.clone(),
             closed: OnceCell::new(),
         };
@@ -178,7 +183,7 @@ impl Sandbox {
 
     /// A command executed inside the container, in `/work`, with stdio piped.
     pub fn command(&self, program: &str, args: &[&str]) -> Command {
-        if let Some(pod) = &self.pod {
+        if let Backend::Tapis(pod) = &self.backend {
             return pod.command(program, args);
         }
         // Only `env` is passed in, never the host environment.
@@ -243,10 +248,19 @@ impl Sandbox {
         path: &worktrees::RelPath,
         limit: u64,
     ) -> Result<Vec<u8>> {
-        if let Some(pod) = &self.pod {
-            return pod.file(path.as_str(), limit, None).await;
+        match &self.backend {
+            Backend::Tapis(pod) => pod.file(path.as_str(), limit, None).await,
+            Backend::Docker { packages } => {
+                // The bind mount shadows an empty directory in the host worktree.
+                // Resolve the original mount directly, with the same bounds and
+                // symlink policy as project reads.
+                if let Some(file) = path.as_str().strip_prefix(".lake/packages/") {
+                    let relative = worktrees::RelPath::new(file)?;
+                    return Ok(worktrees::read_beneath(packages, &relative, limit)?);
+                }
+                Ok(worktrees::read_beneath(root, path, limit)?)
+            }
         }
-        Ok(worktrees::read_beneath(root, path, limit)?)
     }
 
     pub async fn write_file(
@@ -255,7 +269,11 @@ impl Sandbox {
         path: &worktrees::RelPath,
         bytes: &[u8],
     ) -> Result<()> {
-        if let Some(pod) = &self.pod {
+        anyhow::ensure!(
+            !path.as_path().starts_with(".lake/packages"),
+            "packages are read-only"
+        );
+        if let Backend::Tapis(pod) = &self.backend {
             pod.file(path.as_str(), 0, Some(bytes)).await?;
             return Ok(());
         }
@@ -265,7 +283,7 @@ impl Sandbox {
     /// A pod has no host bind mount. Capture only the candidate, into the private
     /// verifier-side attempt. A failed capture must never publish its old seed.
     pub async fn collect_target(&self, root: &Path, path: &worktrees::RelPath) -> Result<()> {
-        if let Some(pod) = &self.pod {
+        if let Backend::Tapis(pod) = &self.backend {
             let bytes = pod.file(path.as_str(), 4 * 1024 * 1024, None).await?;
             worktrees::replace_beneath(root, path, &bytes)?;
         }
@@ -276,7 +294,7 @@ impl Sandbox {
     pub async fn close(&self) -> Result<()> {
         self.closed
             .get_or_try_init(|| async {
-                if let Some(pod) = &self.pod {
+                if let Backend::Tapis(pod) = &self.backend {
                     return pod.close().await;
                 }
                 let mut cmd = Command::new("docker");
@@ -310,8 +328,10 @@ pub async fn prune(run_id: &str) -> Result<usize> {
 
 /// Run a docker CLI command to completion; stdout on success, stderr in the error.
 async fn run(mut cmd: Command) -> Result<String> {
+    // A container starts in under a second, but Docker has been seen to take 30.
+    // Giving up ends the attempt, or the whole question during an audit.
     let output = tokio::time::timeout(
-        Duration::from_secs(30),
+        Duration::from_secs(120),
         cmd.stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -428,6 +448,41 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn package_reads_respect_the_mount_and_reject_links_and_writes() -> Result<()> {
+        use std::{fs, os::unix::fs::symlink};
+        use worktrees::RelPath;
+
+        let dir = tempfile::tempdir()?;
+        let root = dir.path();
+        let packages = root.join("deps");
+        fs::create_dir_all(packages.join("lib"))?;
+        fs::write(packages.join("lib/A.lean"), "source")?;
+        fs::create_dir_all(root.join(".lake/packages/lib"))?;
+        fs::write(root.join(".lake/packages/lib/A.lean"), "shadowed")?;
+        fs::write(root.join(".lake/packages/lib/B.lean"), "hidden")?;
+        symlink(root, packages.join("link"))?;
+        symlink(packages.join("lib/A.lean"), packages.join("lib/link"))?;
+        let sandbox = Sandbox {
+            name: "test".into(),
+            backend: Backend::Docker { packages },
+            env: vec![],
+            closed: OnceCell::new(),
+        };
+        let file = RelPath::new(".lake/packages/lib/A.lean")?;
+        assert_eq!(sandbox.read_file(root, &file, 6).await?, b"source");
+        assert!(sandbox.read_file(root, &file, 5).await.is_err());
+        assert!(sandbox.write_file(root, &file, b"override").await.is_err());
+        for name in ["lib/B.lean", "lib/link", "link/deps/lib/A.lean"] {
+            let path = RelPath::new(format!(".lake/packages/{name}"))?;
+            assert!(sandbox.read_file(root, &path, 100).await.is_err());
+        }
+        let work = RelPath::new(".lake/packages-old")?;
+        sandbox.write_file(root, &work, b"local").await?;
+        assert_eq!(sandbox.read_file(root, &work, 5).await?, b"local");
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn bounded_output_keeps_complete_utf8_and_counts_only_discarded_bytes() {
         const HALF: usize = 16 * 1024;
         // The first byte of the Lean turnstile is the last byte of the head.
@@ -451,7 +506,9 @@ mod tests {
     fn beam_server_starts_in_the_attempt_workspace_with_the_image_environment() {
         let sandbox = Sandbox {
             name: "proof-attempt".into(),
-            pod: None,
+            backend: Backend::Docker {
+                packages: PathBuf::from("packages"),
+            },
             env: crate::runtime::env(),
             closed: OnceCell::new(),
         };

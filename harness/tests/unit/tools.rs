@@ -92,6 +92,118 @@ async fn tools_advertise_their_argument_names_and_mutability() {
 }
 
 #[tokio::test]
+async fn symbol_search_pages_every_match_in_order_and_keeps_paging_local() {
+    let a = Attempt::new().await;
+    let tool = BeamTool(spec_for(SYMBOLS));
+    let schema = tool.spec().input_schema;
+    assert_eq!(schema["properties"]["offset"]["minimum"], 0);
+    assert_eq!(schema["properties"]["locations"]["type"], "boolean");
+    let rows: Vec<_> = (0..500)
+        .map(|i| {
+            json!({"name":format!("Mathlib.λ_{i}.«with \\ and \"»"),
+                         "location":{"uri":"file:///work/λ.lean","range":{"start":{"line":i}}}})
+        })
+        .collect();
+    let query = json!({"query":"λ"});
+    a.replies(json!([reply(
+        SYMBOLS,
+        query.clone(),
+        json!({"value":rows})
+    )]));
+    for locations in [false, true] {
+        let mut args = query.clone();
+        if locations {
+            args["locations"] = json!(true);
+        }
+        let mut seen = 0;
+        loop {
+            let out = a.call(&tool, args.clone()).await.unwrap();
+            assert!(out.len() < 8192 + 128);
+            let page: Value = serde_json::from_str(&out).unwrap();
+            assert_eq!(page["offset"], seen);
+            assert_eq!(page["total"], rows.len());
+            let entries = page["matches"].as_array().unwrap();
+            assert!(!entries.is_empty());
+            for entry in entries {
+                let row = &rows[seen];
+                assert_eq!(entry, if locations { row } else { &row["name"] });
+                seen += 1;
+            }
+            if page.get("next_offset").is_none() {
+                break;
+            }
+            assert_eq!(page["next_offset"], seen);
+            args["offset"] = json!(seen);
+        }
+        assert_eq!(seen, rows.len());
+    }
+    for call in a.log("mcp.jsonl") {
+        assert_eq!(
+            call["arguments"],
+            json!({"query":"λ","workspace":{"root":a.ctx.root}})
+        );
+    }
+    for offset in [json!(-1), json!("bad"), json!(rows.len() + 1)] {
+        assert!(
+            a.call(&tool, json!({"query":"λ","offset":offset}))
+                .await
+                .is_err()
+        );
+    }
+}
+
+#[test]
+fn symbol_pages_handle_empty_results_and_single_large_names() {
+    let search = SymbolSearch {
+        query: String::new(),
+        offset: 0,
+        locations: false,
+    };
+    let empty = search.page(r#"{"value":[]}"#).unwrap();
+    assert_eq!(
+        serde_json::from_str::<Value>(&empty).unwrap(),
+        json!({"matches":[], "total":0, "offset":0})
+    );
+    let name = "🧮".repeat(5000);
+    let result = json!({"value":[{"name":name},{"name":"x"}]});
+    let page = search.page(&result.to_string()).unwrap();
+    assert_eq!(
+        serde_json::from_str::<Value>(&page).unwrap(),
+        json!({"matches":[name],"total":2,"offset":0,"next_offset":1})
+    );
+    for invalid in [
+        json!({}),
+        json!({"value":[{}]}),
+        json!({"value":[{"name":"\n".repeat(MAX_OUTPUT)}]}),
+    ] {
+        assert!(search.page(&invalid.to_string()).is_err());
+    }
+}
+
+#[tokio::test]
+async fn file_context_uses_beams_zero_based_lines() -> Result<()> {
+    let a = Attempt::new().await;
+    let text = (0..40).map(|i| format!("lemma λ{i}\n")).collect::<String>();
+    fs::write(a.ctx.root.join("Main.lean"), text)?;
+    let at = |line| json!({"path":"Main.lean","line":line});
+    for (n, start, end) in [(0, 0, 15), (18, 3, 33), (39, 24, 39)] {
+        let view = a.call(&ReadFile, at(n)).await?;
+        let page = view.strip_prefix("File \"Main.lean\"\n").unwrap();
+        assert_eq!(page.lines().count(), end - start + 1);
+        assert!(page.starts_with(&format!("{start:4}| lemma λ{start}\n")));
+        assert!(page.ends_with(&format!("{end:4}| lemma λ{end}")));
+    }
+    for invalid in [
+        at(-1),
+        at(40),
+        json!({"path":"Main.lean","line":0,"start_byte":0}),
+    ] {
+        assert!(a.call(&ReadFile, invalid).await.is_err());
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn file_reads_preserve_utf8_across_pages_and_writes_report_bytes() {
     let a = Attempt::new().await;
     let text = format!("{}λ🧮\r\nlast line", "a".repeat(MAX_OUTPUT - 129));
@@ -129,7 +241,7 @@ async fn file_reads_preserve_utf8_across_pages_and_writes_report_bytes() {
     .unwrap();
     assert_eq!(
         a.call(&ReadFile, path).await.unwrap(),
-        "   0| first\n   1| second"
+        "File \"Main.lean\"\n   0| first\n   1| second"
     );
     for bad in [
         json!({"path":"Missing.lean","content":"x"}),
@@ -156,6 +268,32 @@ fn original_sources(root: &Path) {
     fs::write(root.join("Main.lean"), "original main\n").unwrap();
     fs::write(root.join("Helper.lean"), "original helper\n").unwrap();
 }
+
+#[tokio::test]
+async fn a_patch_in_input_has_the_same_file_boundaries_and_cannot_override_patch() -> Result<()> {
+    let a = Attempt::new().await;
+    original_sources(&a.ctx.root);
+    let edit = patch(&[update("Main.lean", "original main", "first")]);
+    let other = patch(&[update("Helper.lean", "original helper", "second")]);
+    let outside = patch(&[update("Other.lean", "x", "y")]);
+    for bad in [
+        json!({"input":edit["patch"],"patch":other["patch"]}),
+        json!({"input":outside["patch"]}),
+        json!({"input":123}),
+    ] {
+        assert!(a.call(&ApplyPatch, bad).await.is_err());
+    }
+    a.call(&ApplyPatch, json!({"input":edit["patch"]})).await?;
+    a.call(&ApplyPatch, json!({"input":"","patch":other["patch"]}))
+        .await?;
+    assert_eq!(fs::read_to_string(a.ctx.root.join("Main.lean"))?, "first\n");
+    assert_eq!(
+        fs::read_to_string(a.ctx.root.join("Helper.lean"))?,
+        "second\n"
+    );
+    Ok(())
+}
+
 #[tokio::test]
 async fn patches_match_all_sections_before_writing_and_apply_repeated_sections_in_order() {
     let a = Attempt::new().await;
@@ -203,6 +341,79 @@ async fn patches_match_all_sections_before_writing_and_apply_repeated_sections_i
         .await
         .is_err()
     );
+}
+
+#[tokio::test]
+async fn only_committed_single_file_lead_edits_leave_a_retry_draft() -> Result<()> {
+    let mut a = Attempt::new().await;
+    original_sources(&a.ctx.root);
+    let saved = a.ctx.artifacts.join("progress.lean");
+    let write = |text: &str| json!({"path":"Main.lean","content":text});
+    a.call(&WriteFile, write("multiple")).await?;
+    a.ctx.proof_files.truncate(1);
+    a.ctx.role = Role::Subagent;
+    a.call(&WriteFile, write("child")).await?;
+    assert!(!saved.exists());
+    a.ctx.role = Role::Lead;
+    a.call(&WriteFile, write("first\n")).await?;
+    assert_eq!(fs::read_to_string(&saved)?, "first\n");
+    let next = patch(&[update("Main.lean", "first", "second")]);
+    a.call(&ApplyPatch, next.clone()).await?;
+    assert!(a.call(&ApplyPatch, next).await.is_err());
+    assert_eq!(fs::read_to_string(&saved)?, "second\n");
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_failed_retry_draft_is_recorded_without_losing_the_edit() -> Result<()> {
+    let mut a = Attempt::new().await;
+    original_sources(&a.ctx.root);
+    a.ctx.proof_files.truncate(1);
+    fs::create_dir_all(a.ctx.artifacts.join("progress.lean"))?;
+    let edit = json!({"path":"Main.lean","content":"kept\n"});
+    a.call(&WriteFile, edit).await?;
+    assert_eq!(fs::read_to_string(a.ctx.root.join("Main.lean"))?, "kept\n");
+    let errors = a.log("trace.jsonl");
+    let errors: Vec<_> = errors
+        .iter()
+        .filter(|e| e["event"] == "checkpoint_error")
+        .collect();
+    assert_eq!(errors.len(), 1);
+    assert!(
+        errors[0]["error"]
+            .as_str()
+            .unwrap()
+            .contains("progress.lean")
+    );
+    Ok(())
+}
+
+#[test]
+fn a_document_edit_names_one_article_and_stays_within_the_size_limit() -> Result<()> {
+    let edit = |sections: &[String]| {
+        let edit = patch(sections);
+        ApplyPatch::document("article.tex", &article(), edit["patch"].as_str().unwrap())
+    };
+    let end = |to: &str| update("article.tex", "end", to);
+    assert_eq!(edit(&[end("END")])?.len(), MAX_READ as usize);
+    for (sections, expected) in [
+        (vec![end("longer")], "article.tex exceeds size limit"),
+        (
+            vec![end("END"), end("END")],
+            "use one Update File section for article.tex",
+        ),
+        (
+            vec![update("Main.lean", "end", "END")],
+            "edit only article.tex",
+        ),
+    ] {
+        assert_eq!(edit(&sections).unwrap_err().to_string(), expected);
+    }
+    Ok(())
+}
+/// Exactly at the size limit.
+fn article() -> String {
+    format!("{}\nend\n", "x".repeat(MAX_READ as usize - 5))
 }
 
 #[tokio::test]
@@ -313,6 +524,68 @@ async fn lean_checks_use_the_selected_file_version_and_return_every_verdict_in_o
 }
 
 #[tokio::test]
+async fn a_probe_timeout_discards_stale_handles_but_keeps_completed_replies() -> Result<()> {
+    let a = Attempt::new().await;
+    for timeout in [json!(0), json!("30"), json!(1801)] {
+        assert!(
+            a.call(
+                &LeanCheck,
+                json!({"text":"#eval 0","timeout_seconds":timeout})
+            )
+            .await
+            .is_err()
+        );
+    }
+    let batch = || {
+        vec![
+            ("slow", Ok(Probe::TimedOut)),
+            ("fast", Ok(Probe::Output("done".into()))),
+            ("slower", Ok(Probe::TimedOut)),
+        ]
+    };
+    a.replies(json!([reply(
+        "lean_drop_workspace",
+        json!({}),
+        json!({"dropped":true})
+    )]));
+    let out = finish_probes(&a.ctx, batch()).await?;
+    let results: Vec<Value> = serde_json::from_str(&out)?;
+    assert_eq!(results[0]["timed_out"], true);
+    assert_eq!(results[1], json!({"command":"fast","raw":"done"}));
+    assert_eq!(results[2]["timed_out"], true);
+    assert_eq!(a.log("mcp.jsonl").len(), 1);
+    let single: Value = serde_json::from_str(&finish_probe(&a.ctx, Probe::TimedOut).await?)?;
+    assert_eq!(single["timed_out"], true);
+    assert_eq!(a.log("mcp.jsonl").len(), 2);
+    assert!(!a.ctx.stop.is_cancelled());
+    a.replies(json!([]));
+    assert!(finish_probes(&a.ctx, batch()).await.is_err());
+    assert!(a.ctx.stop.is_cancelled());
+    Ok(())
+}
+
+#[tokio::test]
+async fn whole_file_checks_take_a_longer_deadline_than_probes() {
+    let a = Attempt::new().await;
+    for (name, seconds) in [("lean_sync", 600), ("lean_save", 600), ("lean_run_at", 180)] {
+        let tool = BeamTool(spec_for(name));
+        let schema = tool.spec().input_schema;
+        let text = schema["properties"]["timeout_seconds"]["description"].to_string();
+        assert!(text.contains(&format!("Defaults to {seconds}.")), "{text}");
+        a.replies(json!([reply(name, json!({}), json!({"ok":true}))]));
+        let args = json!({"path":"Main.lean", "timeout_seconds":1200});
+        a.call(&tool, args).await.unwrap();
+        assert!(a.call(&tool, json!({"timeout_seconds":0})).await.is_err());
+    }
+    let calls = a.log("mcp.jsonl");
+    assert_eq!(calls.len(), 3);
+    for call in calls {
+        assert_eq!(call["arguments"]["path"], "Main.lean");
+        assert!(call["arguments"].get("timeout_seconds").is_none());
+    }
+}
+
+#[tokio::test]
 async fn large_lean_diagnostics_retain_parseable_ordered_results_in_the_model_budget() {
     let a = Attempt::new().await;
     let diagnostic = "long diagnostic 🧮\n\t\"\\".repeat(4000);
@@ -354,6 +627,11 @@ async fn large_lean_diagnostics_retain_parseable_ordered_results_in_the_model_bu
 #[tokio::test]
 async fn only_tactic_probes_are_grouped_and_external_tools_keep_the_original_arguments() {
     let a = Attempt::new().await;
+    let invalid = a
+        .call(&BeamTool(spec_for("lean_run_at")), json!(["rfl"]))
+        .await
+        .unwrap_err();
+    assert!(invalid.to_string().contains("must be an object"));
     let commands = [
         "lean_run_at",
         "lean_run_at_handle",
@@ -370,8 +648,14 @@ async fn only_tactic_probes_are_grouped_and_external_tools_keep_the_original_arg
     a.replies(json!(replies));
     let pasted = " intro h\n\u{2003}exact h";
     for name in commands {
+        let tool = BeamTool(spec_for(name));
+        let schema = tool.spec().input_schema;
+        assert_eq!(
+            schema["properties"]["timeout_seconds"].is_object(),
+            name != "another",
+        );
         let result = a
-            .call(&BeamTool(spec_for(name)), json!({"text":pasted}))
+            .call(&tool, json!({"text":pasted, "timeout_seconds":20}))
             .await
             .unwrap();
         assert_eq!(
@@ -405,14 +689,46 @@ async fn only_tactic_probes_are_grouped_and_external_tools_keep_the_original_arg
     assert_eq!(calls[7]["arguments"], json!({"workspace":"catalog"}));
     assert_eq!(calls[7]["name"], "lookup");
     assert_eq!(calls[4]["arguments"]["text"], pasted);
+    assert_eq!(calls[4]["arguments"]["timeout_seconds"], 20);
     let events = a.log("trace.jsonl");
     assert_eq!(events.len(), 4);
     for (call, event) in calls.iter().zip(&events) {
+        assert!(call["arguments"].get("timeout_seconds").is_none());
         assert_eq!(event["event"], "normalized");
         assert_eq!(event["from"], pasted);
         assert_eq!(event["to"], call["arguments"]["text"]);
         assert_eq!(event["to"], "(intro h\n exact h)");
     }
+}
+
+#[tokio::test]
+async fn a_draft_cannot_import_the_workspace_challenge() -> Result<()> {
+    let a = Attempt::new().await;
+    let draft = FinishReport(Workflow::Formalize);
+    let ready = json!({"readiness":{"save_ready":true}});
+    a.replies(json!([reply("lean_sync", json!({}), ready)]));
+    let note = json!({"note":"draft ready"});
+    let main = a.ctx.root.join("Main.lean");
+    for import in [
+        "import Proofs.Challenge",
+        "  import  Proofs.Challenge -- reuse",
+        "public import Proofs.Challenge",
+        "public meta import all Proofs.Challenge",
+    ] {
+        fs::write(&main, format!("import Mathlib\n{import}\n"))?;
+        let error = a.call(&draft, note.clone()).await.unwrap_err().to_string();
+        assert!(
+            error.contains("Main.lean imports Proofs.Challenge"),
+            "{error}"
+        );
+        assert!(a.ctx.ending.lock().unwrap().is_none());
+    }
+    fs::write(
+        &main,
+        "import Proofs.Accepted.«lemma»\n-- Proofs.Challenge\n",
+    )?;
+    assert_eq!(a.call(&draft, note).await?, "reported");
+    Ok(())
 }
 
 #[tokio::test]

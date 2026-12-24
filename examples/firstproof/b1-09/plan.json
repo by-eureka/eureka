@@ -1,0 +1,240 @@
+{
+  "revision": "04bed1e1d43669f43599e57e9d8f6ee14d726445",
+  "profile": {
+    "library": "mathlib",
+    "context": "Prove the supplied declarations in Lean. Check intermediate steps with Beam. Coordinate with peers when useful."
+  },
+  "tasks": [
+    {
+      "id": "color",
+      "goal": "Try the indicator of a and the complement of the indicator of b. If both are constant on the nonconstant triple, none of the three entries equals a or b. Add x to the true set.",
+      "sources": [{ "path": "b1-09.tex" }],
+      "depends_on": [],
+      "imports": [],
+      "contract": {
+        "file": "lemmas/Color.lean",
+        "theorems": ["TensorProof.color"]
+      }
+    },
+    {
+      "id": "dual",
+      "goal": "Expand the determinant along its first row once using Matrix.det_succ_row_zero and Matrix.det_fin_three. Specialize to the six nonconstant color patterns and four columns.",
+      "sources": [{ "path": "b1-09.tex" }],
+      "depends_on": [],
+      "imports": [],
+      "contract": {
+        "file": "lemmas/Dual.lean",
+        "theorems": ["TensorProof.dual"]
+      }
+    },
+    {
+      "id": "specialize",
+      "goal": "Map both determinants through the ring homomorphism. Prove equality of matrices entrywise, including the zeros in the marker.",
+      "sources": [{ "path": "b1-09.tex" }],
+      "depends_on": [],
+      "imports": [],
+      "contract": {
+        "file": "lemmas/Specialize.lean",
+        "theorems": ["TensorProof.specialize"]
+      }
+    },
+    {
+      "id": "witness",
+      "goal": "Take A i = frame (f i) for a coloring from color and use slots on the three colors. By dual, columns 0 to 3 recover each moving row and column 4 copies column 0. After masking, the first three rows are e₀+e₄, e₁, e₂ and the last two are e₀, e₃. Evaluate this determinant.",
+      "sources": [{ "path": "b1-09.tex" }],
+      "depends_on": ["specialize", "dual", "color"],
+      "imports": ["specialize", "dual", "color"],
+      "contract": {
+        "file": "lemmas/Witness.lean",
+        "theorems": ["TensorProof.witness"]
+      }
+    },
+    {
+      "id": "combine",
+      "goal": "Multiply the finitely many polynomials. Each factor has a nonzero evaluation, so their product is nonzero in the polynomial ring over the reals.",
+      "sources": [{ "path": "b1-09.tex" }],
+      "depends_on": [],
+      "imports": [],
+      "contract": {
+        "file": "lemmas/Combine.lean",
+        "theorems": ["TensorProof.combine"]
+      }
+    },
+    {
+      "id": "generic",
+      "goal": "For each valid trial choose the slots and matrices given by witness. Apply combine to the coefficients of the universal matrices of indeterminates. Use specialize to commute evaluation with the coefficient.",
+      "sources": [{ "path": "b1-09.tex" }],
+      "depends_on": ["witness", "combine"],
+      "imports": ["witness", "combine"],
+      "contract": {
+        "file": "lemmas/Generic.lean",
+        "theorems": ["TensorProof.generic"]
+      }
+    },
+    {
+      "id": "rank",
+      "goal": "Write all five rows as images under one linear map from a four-dimensional space. Use determinant linearity in the first row and compare the cardinality of independent rows with finrank.",
+      "sources": [{ "path": "b1-09.tex" }],
+      "depends_on": [],
+      "imports": [],
+      "contract": {
+        "file": "lemmas/Rank.lean",
+        "theorems": ["TensorProof.rank"]
+      }
+    },
+    {
+      "id": "scale",
+      "goal": "Divide rows by r or s. Only column 4 differs. It is (t/s) times the full column plus (q/r − t/s) times its first three entries padded with zeros. Use det_updateCol_add and det_updateCol_smul.",
+      "sources": [{ "path": "b1-09.tex" }],
+      "depends_on": [],
+      "imports": [],
+      "contract": {
+        "file": "lemmas/Scale.lean",
+        "theorems": ["TensorProof.scale"]
+      }
+    },
+    {
+      "id": "degree",
+      "goal": "Expand with Matrix.det_apply'. Bound the degree of each product with MvPolynomial.totalDegree_finsetProd, then use totalDegree_finsetSum_le. The signs are constants.",
+      "sources": [{ "path": "b1-09.tex" }],
+      "depends_on": [],
+      "imports": [],
+      "contract": {
+        "file": "lemmas/Degree.lean",
+        "theorems": ["TensorProof.degree"]
+      }
+    },
+    {
+      "id": "axis",
+      "goal": "An adjacent swap changes the sign of a determinant by Matrix.det_permute. A cyclic permutation of the first three rows uses two swaps. Check the three axes separately.",
+      "sources": [{ "path": "b1-09.tex" }],
+      "depends_on": [],
+      "imports": [],
+      "contract": {
+        "file": "lemmas/Axis.lean",
+        "theorems": ["TensorProof.axis"]
+      }
+    },
+    {
+      "id": "minor",
+      "goal": "Apply degree to the matrix of signed variables. For evaluation commute the determinant with the ring homomorphism and apply axis entrywise.",
+      "sources": [{ "path": "b1-09.tex" }],
+      "depends_on": ["degree", "axis", "specialize"],
+      "imports": ["degree", "axis", "specialize"],
+      "contract": {
+        "file": "lemmas/Minor.lean",
+        "theorems": ["TensorProof.minor_degree", "TensorProof.minor_eval"]
+      }
+    },
+    {
+      "id": "vanishes",
+      "goal": "Use minor_eval. The unscaled block is singular by rank. Apply scale with the four oriented entries. Use the support hypothesis for the first two nonzero factors and the marker hypothesis for the last column.",
+      "sources": [{ "path": "b1-09.tex" }],
+      "depends_on": ["minor", "rank", "scale"],
+      "imports": ["minor", "rank", "scale"],
+      "contract": {
+        "file": "lemmas/Vanishes.lean",
+        "theorems": ["TensorProof.vanishes"]
+      }
+    },
+    {
+      "id": "homogeneous",
+      "goal": "In the determinant expansion each signed variable is homogeneous of degree one. Apply IsHomogeneous.prod and IsHomogeneous.sum, treating the permutation signs as ±1.",
+      "sources": [{ "path": "b1-09.tex" }],
+      "depends_on": ["minor"],
+      "imports": ["minor"],
+      "contract": {
+        "file": "lemmas/Homogeneous.lean",
+        "theorems": ["TensorProof.homogeneous"]
+      }
+    },
+    {
+      "id": "ratios",
+      "goal": "Fix o. Set u o = 1 and u a = L a a o o / L o a o o otherwise. Apply Cross to a and o for any nonconstant triple, then compare two such ratios.",
+      "sources": [{ "path": "b1-09.tex" }],
+      "depends_on": [],
+      "imports": [],
+      "contract": {
+        "file": "lemmas/Ratios.lean",
+        "theorems": ["TensorProof.ratios"]
+      }
+    },
+    {
+      "id": "glue",
+      "goal": "Normalize by u a * v b * w c. For fixed d choose p ≠ d. Keep a coordinate different from d fixed while changing the other two to p, then change that coordinate too. This connects every allowed triple to (p,p,p).",
+      "sources": [{ "path": "b1-09.tex" }],
+      "depends_on": [],
+      "imports": [],
+      "contract": {
+        "file": "lemmas/Glue.lean",
+        "theorems": ["TensorProof.glue"]
+      }
+    },
+    {
+      "id": "algebra",
+      "goal": "Apply ratios in each of the first three modes, then use glue. Conversely substitute the four factors in every cross relation and cancel by commutativity.",
+      "sources": [{ "path": "b1-09.tex" }],
+      "depends_on": ["ratios", "glue", "axis"],
+      "imports": ["ratios", "glue", "axis"],
+      "contract": {
+        "file": "lemmas/Algebra.lean",
+        "theorems": ["TensorProof.algebra"]
+      }
+    },
+    {
+      "id": "basis",
+      "goal": "Use generic to pick one minor for each mode and valid trial. Take the image of this finite family. Apply MvPolynomial.funext to find a nonzero evaluation of q. Establish the equivalence using vanishes for each trial.",
+      "sources": [{ "path": "b1-09.tex" }],
+      "depends_on": ["homogeneous", "vanishes", "generic", "ratios"],
+      "imports": ["homogeneous", "vanishes", "generic", "ratios"],
+      "contract": {
+        "file": "lemmas/Basis.lean",
+        "theorems": ["TensorProof.basis"]
+      }
+    },
+    {
+      "id": "squares",
+      "goal": "Sum the squares of the polynomials. Homogeneity doubles. After evaluation use that a finite sum of nonnegative real numbers is zero exactly when every term is zero.",
+      "sources": [{ "path": "b1-09.tex" }],
+      "depends_on": [],
+      "imports": [],
+      "contract": {
+        "file": "lemmas/Squares.lean",
+        "theorems": ["TensorProof.squares"]
+      }
+    },
+    {
+      "id": "separates",
+      "goal": "Pick distinct a,b. Let L vanish on constant tuples and equal one elsewhere, except that entries starting with (a,b) are two. The cross relation in mode 0 at (a,b,b,a,a) fails.",
+      "sources": [{ "path": "b1-09.tex" }],
+      "depends_on": ["ratios", "axis"],
+      "imports": ["ratios", "axis"],
+      "contract": {
+        "file": "lemmas/Separates.lean",
+        "theorems": ["TensorProof.separates"]
+      }
+    },
+    {
+      "id": "single",
+      "goal": "Use basis, then squares. The witness from separates and the nonempty open set show the resulting polynomial is nonzero. Apply IsHomogeneous.totalDegree and use algebra for the characterization.",
+      "sources": [{ "path": "b1-09.tex" }],
+      "depends_on": ["basis", "squares", "separates", "algebra"],
+      "imports": ["basis", "squares", "separates", "algebra"],
+      "contract": {
+        "file": "lemmas/Single.lean",
+        "theorems": ["TensorProof.single"]
+      }
+    },
+    {
+      "id": "tensor",
+      "goal": "Apply TensorProof.single to Fin n and take the singleton coordinate family and d = 10. Flatten A into the variables of the genericity polynomial and identify samples with tensorOf.",
+      "sources": [{ "path": "b1-09.tex" }],
+      "imports": ["single"],
+      "depends_on": ["single"],
+      "contract": {
+        "file": "Challenge.lean",
+        "theorems": ["Swarm.proposal"]
+      }
+    }
+  ]
+}

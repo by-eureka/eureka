@@ -1,0 +1,531 @@
+{
+  "revision": "6a416413e7b2a40f0a13d928bcbb657bfe50a5b0",
+  "tasks": [
+    {
+      "id": "rk-algebra",
+      "goal": "Prove the constant-derivative increment law by list induction. Submit the named proof as soon as it syncs.",
+      "sources": [
+        {
+          "path": "src/ts/impls/explicit/rk/rk.c",
+          "lines": [
+            179,
+            199
+          ]
+        },
+        {
+          "path": "src/ts/impls/explicit/rk/rk.c",
+          "lines": [
+            430,
+            468
+          ]
+        }
+      ],
+      "contract": {
+        "file": "Tableau.lean",
+        "theorems": [
+          "RK.constantIncrement"
+        ]
+      }
+    },
+    {
+      "id": "rk-1fe",
+      "goal": "Check the original entries against this registered method and prove each configured closed numerical certificate in the generated contract. Kernel reduction with decide is appropriate. Keep the source data fixed. Submit once the named proofs sync.",
+      "sources": [
+        {
+          "path": "src/ts/impls/explicit/rk/rk.c",
+          "lines": [
+            186,
+            190
+          ]
+        },
+        {
+          "path": "src/ts/impls/explicit/rk/rk.c",
+          "lines": [
+            430,
+            469
+          ]
+        },
+        {
+          "path": "src/ts/impls/explicit/rk/rk.c",
+          "lines": [
+            485,
+            499
+          ]
+        }
+      ],
+      "depends_on": [
+        "rk-algebra"
+      ],
+      "imports": [
+        "rk-algebra"
+      ],
+      "contract": {
+        "file": "tableaux/1fe.lean",
+        "theorems": [
+          "Method1fe.shape",
+          "Method1fe.primary",
+          "Method1fe.fsal"
+        ]
+      }
+    },
+    {
+      "id": "rk-2a",
+      "goal": "Check the original entries against this registered method and prove each configured closed numerical certificate in the generated contract. Kernel reduction with decide is appropriate. Keep the source data fixed. Submit once the named proofs sync.",
+      "sources": [
+        {
+          "path": "src/ts/impls/explicit/rk/rk.c",
+          "lines": [
+            191,
+            199
+          ]
+        },
+        {
+          "path": "src/ts/impls/explicit/rk/rk.c",
+          "lines": [
+            430,
+            469
+          ]
+        },
+        {
+          "path": "src/ts/impls/explicit/rk/rk.c",
+          "lines": [
+            485,
+            499
+          ]
+        }
+      ],
+      "depends_on": [
+        "rk-algebra"
+      ],
+      "imports": [
+        "rk-algebra"
+      ],
+      "contract": {
+        "file": "tableaux/2a.lean",
+        "theorems": [
+          "Method2a.shape",
+          "Method2a.primary",
+          "Method2a.embedded",
+          "Method2a.fsal"
+        ]
+      }
+    },
+    {
+      "id": "rk-2b",
+      "goal": "Check the original entries against this registered method and prove each configured closed numerical certificate in the generated contract. Kernel reduction with decide is appropriate. Keep the source data fixed. Submit once the named proofs sync.",
+      "sources": [
+        {
+          "path": "src/ts/impls/explicit/rk/rk.c",
+          "lines": [
+            200,
+            207
+          ]
+        },
+        {
+          "path": "src/ts/impls/explicit/rk/rk.c",
+          "lines": [
+            430,
+            469
+          ]
+        },
+        {
+          "path": "src/ts/impls/explicit/rk/rk.c",
+          "lines": [
+            485,
+            499
+          ]
+        }
+      ],
+      "depends_on": [
+        "rk-algebra"
+      ],
+      "imports": [
+        "rk-algebra"
+      ],
+      "contract": {
+        "file": "tableaux/2b.lean",
+        "theorems": [
+          "Method2b.shape",
+          "Method2b.primary",
+          "Method2b.fsal"
+        ]
+      }
+    },
+    {
+      "id": "rk-3",
+      "goal": "Check the original entries against this registered method and prove each configured closed numerical certificate in the generated contract. Kernel reduction with decide is appropriate. Keep the source data fixed. Submit once the named proofs sync.",
+      "sources": [
+        {
+          "path": "src/ts/impls/explicit/rk/rk.c",
+          "lines": [
+            208,
+            216
+          ]
+        },
+        {
+          "path": "src/ts/impls/explicit/rk/rk.c",
+          "lines": [
+            430,
+            469
+          ]
+        },
+        {
+          "path": "src/ts/impls/explicit/rk/rk.c",
+          "lines": [
+            485,
+            499
+          ]
+        }
+      ],
+      "depends_on": [
+        "rk-algebra"
+      ],
+      "imports": [
+        "rk-algebra"
+      ],
+      "contract": {
+        "file": "tableaux/3.lean",
+        "theorems": [
+          "Method3.shape",
+          "Method3.primary",
+          "Method3.fsal"
+        ]
+      }
+    },
+    {
+      "id": "rk-3bs",
+      "goal": "Check the original entries against this registered method and prove each configured closed numerical certificate in the generated contract. Kernel reduction with decide is appropriate. Keep the source data fixed. Submit once the named proofs sync.",
+      "sources": [
+        {
+          "path": "src/ts/impls/explicit/rk/rk.c",
+          "lines": [
+            217,
+            227
+          ]
+        },
+        {
+          "path": "src/ts/impls/explicit/rk/rk.c",
+          "lines": [
+            430,
+            469
+          ]
+        },
+        {
+          "path": "src/ts/impls/explicit/rk/rk.c",
+          "lines": [
+            485,
+            499
+          ]
+        }
+      ],
+      "depends_on": [
+        "rk-algebra"
+      ],
+      "imports": [
+        "rk-algebra"
+      ],
+      "contract": {
+        "file": "tableaux/3bs.lean",
+        "theorems": [
+          "Method3bs.shape",
+          "Method3bs.primary",
+          "Method3bs.embedded",
+          "Method3bs.fsal"
+        ]
+      }
+    },
+    {
+      "id": "rk-4",
+      "goal": "Check the original entries against this registered method and prove each configured closed numerical certificate in the generated contract. Kernel reduction with decide is appropriate. Keep the source data fixed. Submit once the named proofs sync.",
+      "sources": [
+        {
+          "path": "src/ts/impls/explicit/rk/rk.c",
+          "lines": [
+            228,
+            237
+          ]
+        },
+        {
+          "path": "src/ts/impls/explicit/rk/rk.c",
+          "lines": [
+            430,
+            469
+          ]
+        },
+        {
+          "path": "src/ts/impls/explicit/rk/rk.c",
+          "lines": [
+            485,
+            499
+          ]
+        }
+      ],
+      "depends_on": [
+        "rk-algebra"
+      ],
+      "imports": [
+        "rk-algebra"
+      ],
+      "contract": {
+        "file": "tableaux/4.lean",
+        "theorems": [
+          "Method4.shape",
+          "Method4.primary",
+          "Method4.fsal"
+        ]
+      }
+    },
+    {
+      "id": "rk-5f",
+      "goal": "Check the original entries against this registered method and prove each configured closed numerical certificate in the generated contract. Kernel reduction with decide is appropriate. Keep the source data fixed. Submit once the named proofs sync.",
+      "sources": [
+        {
+          "path": "src/ts/impls/explicit/rk/rk.c",
+          "lines": [
+            238,
+            250
+          ]
+        },
+        {
+          "path": "src/ts/impls/explicit/rk/rk.c",
+          "lines": [
+            430,
+            469
+          ]
+        },
+        {
+          "path": "src/ts/impls/explicit/rk/rk.c",
+          "lines": [
+            485,
+            499
+          ]
+        }
+      ],
+      "depends_on": [
+        "rk-algebra"
+      ],
+      "imports": [
+        "rk-algebra"
+      ],
+      "contract": {
+        "file": "tableaux/5f.lean",
+        "theorems": [
+          "Method5f.shape",
+          "Method5f.primary",
+          "Method5f.embedded",
+          "Method5f.fsal"
+        ]
+      }
+    },
+    {
+      "id": "rk-5dp",
+      "goal": "Check the original entries against this registered method and prove each configured closed numerical certificate in the generated contract. Kernel reduction with decide is appropriate. Keep the source data fixed. Submit once the named proofs sync.",
+      "sources": [
+        {
+          "path": "src/ts/impls/explicit/rk/rk.c",
+          "lines": [
+            251,
+            273
+          ]
+        },
+        {
+          "path": "src/ts/impls/explicit/rk/rk.c",
+          "lines": [
+            430,
+            469
+          ]
+        },
+        {
+          "path": "src/ts/impls/explicit/rk/rk.c",
+          "lines": [
+            485,
+            499
+          ]
+        }
+      ],
+      "depends_on": [
+        "rk-algebra"
+      ],
+      "imports": [
+        "rk-algebra"
+      ],
+      "contract": {
+        "file": "tableaux/5dp.lean",
+        "theorems": [
+          "Method5dp.shape",
+          "Method5dp.primary",
+          "Method5dp.embedded",
+          "Method5dp.fsal"
+        ]
+      }
+    },
+    {
+      "id": "rk-5bs",
+      "goal": "Check the original entries against this registered method and prove each configured closed numerical certificate in the generated contract. Kernel reduction with decide is appropriate. Keep the source data fixed. Submit once the named proofs sync.",
+      "sources": [
+        {
+          "path": "src/ts/impls/explicit/rk/rk.c",
+          "lines": [
+            274,
+            288
+          ]
+        },
+        {
+          "path": "src/ts/impls/explicit/rk/rk.c",
+          "lines": [
+            430,
+            469
+          ]
+        },
+        {
+          "path": "src/ts/impls/explicit/rk/rk.c",
+          "lines": [
+            485,
+            499
+          ]
+        }
+      ],
+      "depends_on": [
+        "rk-algebra"
+      ],
+      "imports": [
+        "rk-algebra"
+      ],
+      "contract": {
+        "file": "tableaux/5bs.lean",
+        "theorems": [
+          "Method5bs.shape",
+          "Method5bs.primary",
+          "Method5bs.embedded",
+          "Method5bs.fsal"
+        ]
+      }
+    },
+    {
+      "id": "rk-6vr",
+      "goal": "Check the original entries against this registered method and prove each configured closed numerical certificate in the generated contract. Kernel reduction with decide is appropriate. Keep the source data fixed. Submit once the named proofs sync.",
+      "sources": [
+        {
+          "path": "src/ts/impls/explicit/rk/rk.c",
+          "lines": [
+            289,
+            305
+          ]
+        },
+        {
+          "path": "src/ts/impls/explicit/rk/rk.c",
+          "lines": [
+            430,
+            469
+          ]
+        },
+        {
+          "path": "src/ts/impls/explicit/rk/rk.c",
+          "lines": [
+            485,
+            499
+          ]
+        }
+      ],
+      "depends_on": [
+        "rk-algebra"
+      ],
+      "imports": [
+        "rk-algebra"
+      ],
+      "contract": {
+        "file": "tableaux/6vr.lean",
+        "theorems": [
+          "Method6vr.shape",
+          "Method6vr.primary",
+          "Method6vr.embedded",
+          "Method6vr.fsal"
+        ]
+      }
+    },
+    {
+      "id": "rk-7vr",
+      "goal": "Check the original entries against this registered method and prove each configured closed numerical certificate in the generated contract. Kernel reduction with decide is appropriate. Keep the source data fixed. Submit once the named proofs sync.",
+      "sources": [
+        {
+          "path": "src/ts/impls/explicit/rk/rk.c",
+          "lines": [
+            306,
+            323
+          ]
+        },
+        {
+          "path": "src/ts/impls/explicit/rk/rk.c",
+          "lines": [
+            430,
+            469
+          ]
+        },
+        {
+          "path": "src/ts/impls/explicit/rk/rk.c",
+          "lines": [
+            485,
+            499
+          ]
+        }
+      ],
+      "depends_on": [
+        "rk-algebra"
+      ],
+      "imports": [
+        "rk-algebra"
+      ],
+      "contract": {
+        "file": "tableaux/7vr.lean",
+        "theorems": [
+          "Method7vr.shape",
+          "Method7vr.primary",
+          "Method7vr.embedded",
+          "Method7vr.fsal"
+        ]
+      }
+    },
+    {
+      "id": "rk-8vr",
+      "goal": "Check the original entries against this registered method and prove each configured closed numerical certificate in the generated contract. Kernel reduction with decide is appropriate. Keep the source data fixed. Submit once the named proofs sync.",
+      "sources": [
+        {
+          "path": "src/ts/impls/explicit/rk/rk.c",
+          "lines": [
+            324,
+            343
+          ]
+        },
+        {
+          "path": "src/ts/impls/explicit/rk/rk.c",
+          "lines": [
+            430,
+            469
+          ]
+        },
+        {
+          "path": "src/ts/impls/explicit/rk/rk.c",
+          "lines": [
+            485,
+            499
+          ]
+        }
+      ],
+      "depends_on": [
+        "rk-algebra"
+      ],
+      "imports": [
+        "rk-algebra"
+      ],
+      "contract": {
+        "file": "tableaux/8vr.lean",
+        "theorems": [
+          "Method8vr.shape",
+          "Method8vr.primary",
+          "Method8vr.embedded",
+          "Method8vr.fsal"
+        ]
+      }
+    }
+  ]
+}

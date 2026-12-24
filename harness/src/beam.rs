@@ -11,8 +11,8 @@
 
 use anyhow::{Context, Result, anyhow};
 use rmcp::ServiceExt;
-use rmcp::model::{CallToolRequestParams, Tool};
-use rmcp::service::{RoleClient, RunningService};
+use rmcp::model::{CallToolRequest, CallToolRequestParams, ServerResult, Tool};
+use rmcp::service::{PeerRequestOptions, RoleClient, RunningService};
 use rmcp::transport::TokioChildProcess;
 use serde_json::{Map, Value, json};
 use std::path::{Path, PathBuf};
@@ -79,10 +79,7 @@ impl Beam {
         &self.tools
     }
 
-    /// Call `name` for this attempt. MCP tool and transport errors return `Err`.
-    /// Ordinary Lean diagnostics stay in the successful tool result, including
-    /// probes whose Lean code does not compile.
-    pub async fn call(&self, name: &str, args: &Value) -> Result<String> {
+    fn request(&self, name: &str, args: &Value) -> Result<CallToolRequestParams> {
         let mut arguments: Map<String, Value> = match args {
             Value::Object(m) => m.clone(),
             _ => return Err(anyhow!("arguments must be an object")),
@@ -93,12 +90,52 @@ impl Beam {
         }
         let mut params = CallToolRequestParams::new(name.to_owned());
         params.arguments = Some(arguments);
+        Ok(params)
+    }
+
+    /// Call `name` for this attempt. MCP tool and transport errors return `Err`.
+    /// Ordinary Lean diagnostics stay in the successful tool result, including
+    /// probes whose Lean code does not compile.
+    pub async fn call(&self, name: &str, args: &Value) -> Result<String> {
+        let params = self.request(name, args)?;
         let result = self
             .service
             .call_tool(params)
             .await
             .with_context(|| format!("MCP call {name}"))?;
         render(&serde_json::to_value(&result)?).with_context(|| format!("MCP tool {name}"))
+    }
+
+    /// Use the MCP deadline so the server receives cancellation for this
+    /// particular request. Dropping a future would leave the probe running.
+    pub(crate) async fn probe(
+        &self,
+        name: &str,
+        args: &Value,
+        timeout: std::time::Duration,
+    ) -> Result<Probe> {
+        let request = CallToolRequest::new(self.request(name, args)?);
+        let handle = self
+            .service
+            .send_request_with_option(request.into(), PeerRequestOptions::with_timeout(timeout))
+            .await?;
+        probe_reply(handle.await_response().await)
+    }
+}
+
+pub(crate) enum Probe {
+    Output(String),
+    TimedOut,
+}
+
+fn probe_reply(result: Result<ServerResult, rmcp::ServiceError>) -> Result<Probe> {
+    match result {
+        Ok(ServerResult::CallToolResult(reply)) => {
+            Ok(Probe::Output(render(&serde_json::to_value(reply)?)?))
+        }
+        Ok(_) => Err(rmcp::ServiceError::UnexpectedResponse.into()),
+        Err(rmcp::ServiceError::Timeout { .. }) => Ok(Probe::TimedOut),
+        Err(error) => Err(error.into()),
     }
 }
 
@@ -157,6 +194,18 @@ pub fn host_server(binary: &Path) -> tokio::process::Command {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_deadline_counts_as_a_timed_out_probe() {
+        assert!(probe_reply(Ok(ServerResult::empty(()))).is_err());
+        assert!(probe_reply(Err(rmcp::ServiceError::TransportClosed)).is_err());
+        assert!(matches!(
+            probe_reply(Err(rmcp::ServiceError::Timeout {
+                timeout: std::time::Duration::from_secs(1)
+            })),
+            Ok(Probe::TimedOut)
+        ));
+    }
 
     #[test]
     fn render_prefers_structured_and_marks_errors() {

@@ -82,6 +82,8 @@ impl TapisPod {
             .arg(op)
             .arg(&self.state)
             .env_remove("DEEPSEEK_API_KEY")
+            .env_remove("DEEPSEEK_SEARCH_KEY_FILE")
+            .env_remove("AWS_BEARER_TOKEN_BEDROCK")
             .env_remove("OPENAI_API_KEY")
             .stdin(Stdio::null())
             .stdout(Stdio::piped())

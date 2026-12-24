@@ -1,0 +1,377 @@
+{
+  "upstream_probe": "00933ba4744655036f777ce15c14e216bf5b8d8c",
+  "image": "sha256:398c631ae9faed474155dee04d4bc689759d27074eded74a4d512d98391f73c5",
+  "toolchain": "leanprover/lean4:v4.35.0",
+  "checker_sha256": "ebb631df6fa14185e3dc865d5a78ad9d52dd13dd57d66ae3ef0b75da55ad7cac",
+  "petsc_revision": "6a416413e7b2a40f0a13d928bcbb657bfe50a5b0",
+  "scope": "Each of the 42 saved PETSc draft modules was audited as a separate package because their legacy target name is shared.",
+  "packages_checked": 42,
+  "root_declarations": 1079,
+  "unclassified_public_theorems_including_generated": 274,
+  "petsc": {
+    "ksp-bcgs": {
+      "artifact_sha256": "5e755c4469d9982d7d34e0c1990484d64dca492b937dfc8cbd81bd104cd4b84b",
+      "kernel": "kernel trust clean (36 root-package declaration(s) audited)",
+      "unclassified": 5
+    },
+    "ksp-bcgsl": {
+      "artifact_sha256": "8af75dfeadf8b8e54e9fd014626eac94a91bc63caf0751fe2bfb74870cd65c06",
+      "kernel": "kernel trust clean (8 root-package declaration(s) audited)",
+      "unclassified": 2
+    },
+    "ksp-bicg": {
+      "artifact_sha256": "4cf6e7c3c7b4eda6c0742f77e48f27f0902ab96988ae214bc8f55ce3d87a8a50",
+      "kernel": "kernel trust clean (13 root-package declaration(s) audited)",
+      "unclassified": 3
+    },
+    "ksp-cg": {
+      "artifact_sha256": "dfb4e56e11bb2a56c49a273409eb75e5e27d21332bbfc171fa406fc0367c0ee2",
+      "kernel": "kernel trust clean (20 root-package declaration(s) audited)",
+      "unclassified": 7
+    },
+    "ksp-cg-singlereduction": {
+      "artifact_sha256": "d0d2f5c30ed8c1bed9ba0553d638ce8d749df0c8e5ea8da7d3239dd953cd4803",
+      "kernel": "kernel trust clean (12 root-package declaration(s) audited)",
+      "unclassified": 4
+    },
+    "ksp-cgls": {
+      "artifact_sha256": "8bd3f0e520e149fe813b8305fb9cb076b62ef6460b1b20106fbb24e7d8ab832e",
+      "kernel": "kernel trust clean (8 root-package declaration(s) audited)",
+      "unclassified": 0
+    },
+    "ksp-cgne": {
+      "artifact_sha256": "19bcd2112f277e1afcf8096fd7118073a4b8e74956deaeb16fdbfc8b7b36851e",
+      "kernel": "kernel trust clean (5 root-package declaration(s) audited)",
+      "unclassified": 1
+    },
+    "ksp-cgs": {
+      "artifact_sha256": "fa9ab5fab4bf01f312324c79ba3efadc9cdcb26b4981488ec444eb94486fa421",
+      "kernel": "kernel trust clean (1 root-package declaration(s) audited)",
+      "unclassified": 0
+    },
+    "ksp-chebyshev-firstkind": {
+      "artifact_sha256": "e1d92b5b04bc9c7b10650c49a6c5b10ab8b80f9fdae9aa83511ff049c83bad4a",
+      "kernel": "kernel trust clean (10 root-package declaration(s) audited)",
+      "unclassified": 3
+    },
+    "ksp-chebyshev-fourthkind": {
+      "artifact_sha256": "228de4ffd65d0a7a963ecdec8e30b3bb2223e3c1c20da3c17f6c27ec8a56032c",
+      "kernel": "kernel trust clean (15 root-package declaration(s) audited)",
+      "unclassified": 5
+    },
+    "ksp-cr": {
+      "artifact_sha256": "91eee881d99448a41b474959db224ad327aee96d58ea093c29adf60d50bd196d",
+      "kernel": "kernel trust clean (33 root-package declaration(s) audited)",
+      "unclassified": 12
+    },
+    "ksp-fbcgs": {
+      "artifact_sha256": "b801b499d098481f3a6cdb29bca4aafac0b937e0122c4e0e28c8bf557e1a5d47",
+      "kernel": "kernel trust clean (7 root-package declaration(s) audited)",
+      "unclassified": 5
+    },
+    "ksp-fbcgsr": {
+      "artifact_sha256": "c76219aeeeb205b7322e95d9942351efc40269c2f19a2d4757dbdf415cc65b15",
+      "kernel": "kernel trust clean (9 root-package declaration(s) audited)",
+      "unclassified": 8
+    },
+    "ksp-fcg": {
+      "artifact_sha256": "1427d2226abebeeca08e79696288016c146d4106c407e6c8c420562745340c30",
+      "kernel": "kernel trust clean (21 root-package declaration(s) audited)",
+      "unclassified": 9
+    },
+    "ksp-gcr-cycle": {
+      "artifact_sha256": "7c8866dcf6864016535052aea164357ca96a2af651bec2b10e515b806f9fcbd6",
+      "kernel": "kernel trust clean (39 root-package declaration(s) audited)",
+      "unclassified": 8
+    },
+    "ksp-groppcg": {
+      "artifact_sha256": "7b1dc14c96b33e1c5b8c2f4b6461c9963b71434996dd443004016ecf90f12eec",
+      "kernel": "kernel trust clean (74 root-package declaration(s) audited)",
+      "unclassified": 14
+    },
+    "ksp-lsqr": {
+      "artifact_sha256": "87822c5c0560cfe614705f9a20408ddcbcd09e9f975997c6ce79db02059e2e0c",
+      "kernel": "kernel trust clean (9 root-package declaration(s) audited)",
+      "unclassified": 6
+    },
+    "ksp-pipebcgs": {
+      "artifact_sha256": "90ef5568762dd674def625c9773bb17c9cbcdf3b44abbdae34dc1c55c71ed604",
+      "kernel": "kernel trust clean (17 root-package declaration(s) audited)",
+      "unclassified": 5
+    },
+    "ksp-pipecg": {
+      "artifact_sha256": "3967db48d0b875b0f93657586b4073afb20414e43dcd1e095f684204dd4ca5a1",
+      "kernel": "kernel trust clean (10 root-package declaration(s) audited)",
+      "unclassified": 4
+    },
+    "ksp-pipecgrr": {
+      "artifact_sha256": "88b19500555a61de51a7e9332ca2a761e78ad67930c154c9de861d17c49b8cd2",
+      "kernel": "kernel trust clean (31 root-package declaration(s) audited)",
+      "unclassified": 6
+    },
+    "ksp-pipecr": {
+      "artifact_sha256": "bd00b7c77012d8e68c3bed114df42ee1029f98776b586dad3eea092da11d7594",
+      "kernel": "kernel trust clean (11 root-package declaration(s) audited)",
+      "unclassified": 3
+    },
+    "ksp-pipeprcg": {
+      "artifact_sha256": "0dd510cb74df902f4982ee195b545d7c41b129a52748dee59f632f49a657dca1",
+      "kernel": "kernel trust clean (11 root-package declaration(s) audited)",
+      "unclassified": 5
+    },
+    "ksp-qcg": {
+      "artifact_sha256": "f92a42fe3ad0107532b24fb9bdf985d2618c779eb080695c0a6c94ee7a5148a0",
+      "kernel": "kernel trust clean (33 root-package declaration(s) audited)",
+      "unclassified": 6
+    },
+    "ksp-qmrcgs": {
+      "artifact_sha256": "7c8d5b3f4b297ac11a06110352c24eb921dce94769f4725119b1428c9afaf9e8",
+      "kernel": "kernel trust clean (4 root-package declaration(s) audited)",
+      "unclassified": 2
+    },
+    "snes-bisection": {
+      "artifact_sha256": "c5b25c9a5dbb428c96d8da419bbbc3b91fc780dd6855781b603dfbb9006aef7d",
+      "kernel": "kernel trust clean (26 root-package declaration(s) audited)",
+      "unclassified": 3
+    },
+    "snes-bt": {
+      "artifact_sha256": "281050ee8919a515e949b023f4377c7b4aa3315aa7c8d8f92ea05774de6f0320",
+      "kernel": "kernel trust clean (12 root-package declaration(s) audited)",
+      "unclassified": 0
+    },
+    "snes-cp": {
+      "artifact_sha256": "0553ecc7508c388639e221cd50ccce87a01df4e77154156d91b1363f88091575",
+      "kernel": "kernel trust clean (6 root-package declaration(s) audited)",
+      "unclassified": 1
+    },
+    "snes-nleqerr": {
+      "artifact_sha256": "484a43942ff6ca45dff030037797649962d277510264a859ca699a354283aa49",
+      "kernel": "kernel trust clean (60 root-package declaration(s) audited)",
+      "unclassified": 21
+    },
+    "snes-none": {
+      "artifact_sha256": "4bc6ba1a25f3a4a6e316d94a912a5e5500cc9ff769feb220dfd01d90c85af589",
+      "kernel": "kernel trust clean (14 root-package declaration(s) audited)",
+      "unclassified": 1
+    },
+    "snes-secant": {
+      "artifact_sha256": "d3d1ef8f6b50b569f5f7427146d8d0355f272fc0f35bafb94ddb8eae6fb77506",
+      "kernel": "kernel trust clean (72 root-package declaration(s) audited)",
+      "unclassified": 13
+    },
+    "ts-arkimex": {
+      "artifact_sha256": "8bb9caaf5f3459487db29f293b519dc6ee74a357c9696a8f3348928ac650f4a2",
+      "kernel": "kernel trust clean (14 root-package declaration(s) audited)",
+      "unclassified": 7
+    },
+    "ts-basicsymplectic": {
+      "artifact_sha256": "f94aae2d152b83f752d6d8f1181cc71aa57be9e69c8402231055f9aba9b06c90",
+      "kernel": "kernel trust clean (61 root-package declaration(s) audited)",
+      "unclassified": 15
+    },
+    "ts-eimex": {
+      "artifact_sha256": "440903e4f7127edc38c4dd75f772cd50a17bc7d079e8ef8d41375d0f03c3190f",
+      "kernel": "kernel trust clean (25 root-package declaration(s) audited)",
+      "unclassified": 9
+    },
+    "ts-euler": {
+      "artifact_sha256": "67e01a414dbc287240063204d0dd9d4e0d936a534108d1c5c707c4716723f074",
+      "kernel": "kernel trust clean (39 root-package declaration(s) audited)",
+      "unclassified": 9
+    },
+    "ts-glee": {
+      "artifact_sha256": "656916564144bb7c416a8023bdd06e7f6cb411f3ae8d979a10783752c4c5a992",
+      "kernel": "kernel trust clean (54 root-package declaration(s) audited)",
+      "unclassified": 15
+    },
+    "ts-irk": {
+      "artifact_sha256": "f08f870dfef6ef4603b73fbf894e597c8949d8ca8e28dd0d15d069bcc7ef9cfa",
+      "kernel": "kernel trust clean (33 root-package declaration(s) audited)",
+      "unclassified": 9
+    },
+    "ts-mimex-split": {
+      "artifact_sha256": "7175675a673ac10a9ae11fb3c2de82c5bb5f6b7bc8394a36ea099450820acb4d",
+      "kernel": "kernel trust clean (12 root-package declaration(s) audited)",
+      "unclassified": 8
+    },
+    "ts-rk": {
+      "artifact_sha256": "2ccf71af982e75dd69adc9d5753b5d53132de5c79077838f0d9fc8d0428dc0ba",
+      "kernel": "kernel trust clean (92 root-package declaration(s) audited)",
+      "unclassified": 14
+    },
+    "ts-rk-3": {
+      "artifact_sha256": "519a46c700fa76e1a6b2576619d76b50081c1647cffe981a95fe2579006dacd7",
+      "kernel": "kernel trust clean (26 root-package declaration(s) audited)",
+      "unclassified": 7
+    },
+    "ts-rosw": {
+      "artifact_sha256": "98dcbfcc6e8ddca95701730b7a6741549cb2d6609b3f31938797a0902dac101c",
+      "kernel": "kernel trust clean (56 root-package declaration(s) audited)",
+      "unclassified": 12
+    },
+    "ts-theta": {
+      "artifact_sha256": "a2fd4cf5de61052ed6cd326a7ab07a142fea1a8ef2f046fb414cea8c051cf561",
+      "kernel": "kernel trust clean (14 root-package declaration(s) audited)",
+      "unclassified": 3
+    },
+    "ts-veclte": {
+      "artifact_sha256": "f8cadb4a3abd8cb81d2ec071b39103bb734528a34c0bd386e09ad3a84923f05c",
+      "kernel": "kernel trust clean (26 root-package declaration(s) audited)",
+      "unclassified": 4
+    }
+  },
+  "math_release": {
+    "kernel": "kernel trust clean (2 root-package declaration(s) audited)",
+    "targets": {
+      "common": [
+        "Retracts.commonFixed"
+      ],
+      "left": [
+        "Retracts.leftFixed"
+      ]
+    },
+    "artifact_sha256": "79e42765ad07c3dd8333d21911d59d5d288f50199564824ebc35ef9f3a74e713",
+    "claim_reviews": {
+      "common": {
+        "Retracts.commonFixed": "faithful"
+      },
+      "left": {
+        "Retracts.leftFixed": "pending"
+      }
+    }
+  },
+  "cgne_two_claim_fixture": {
+    "kernel": "kernel trust clean (5 root-package declaration(s) audited)",
+    "targets": {
+      "ksp-cgne": [
+        "Swarm.proposal",
+        "Swarm.proposal_step"
+      ]
+    },
+    "artifact_sha256": "19bcd2112f277e1afcf8096fd7118073a4b8e74956deaeb16fdbfc8b7b36851e",
+    "claim_reviews": {
+      "ksp-cgne": {
+        "Swarm.proposal": "faithful",
+        "Swarm.proposal_step": "pending"
+      }
+    }
+  },
+  "cgne_review_provenance": "Scripted reader and reviewer records exercise the gate. The saved proof was resubmitted through the normal draft workflow.",
+  "pinned_mathlib": {
+    "kernel": "kernel trust clean (1 root-package declaration(s) audited)",
+    "targets": {
+      "mathlib": [
+        "Swarm.proposal"
+      ]
+    },
+    "artifact_sha256": "0c1487655c422914dac930e0f4b72ba8f091098996b94e79c73818d5889f7541",
+    "claim_reviews": {
+      "mathlib": {
+        "Swarm.proposal": "stale"
+      }
+    }
+  },
+  "changed_parent_statement": {
+    "changed_import_scope": [],
+    "environment_changed": false,
+    "previous_artifact_sha256": "79e42765ad07c3dd8333d21911d59d5d288f50199564824ebc35ef9f3a74e713",
+    "reassess_source": [],
+    "recheck_proof": [
+      "Retracts.commonFixed"
+    ],
+    "reread_statement": [
+      "Retracts.leftFixed"
+    ]
+  },
+  "changed_cited_source": {
+    "changed_import_scope": [],
+    "environment_changed": false,
+    "previous_artifact_sha256": "79e42765ad07c3dd8333d21911d59d5d288f50199564824ebc35ef9f3a74e713",
+    "reassess_source": [
+      "Retracts.commonFixed"
+    ],
+    "recheck_proof": [],
+    "reread_statement": []
+  },
+  "mathlib_review_provenance": "An older card used Mathlib's notation ℕ. The trusted formatter printed Nat, which changed the blind packet and reopened the source judgment.",
+  "integrated_tableaux": {
+    "kernel": "kernel trust clean (84 root-package declaration(s) audited)",
+    "targets": {
+      "rk-1fe": [
+        "Method1fe.shape",
+        "Method1fe.primary",
+        "Method1fe.fsal"
+      ],
+      "rk-2a": [
+        "Method2a.shape",
+        "Method2a.primary",
+        "Method2a.embedded",
+        "Method2a.fsal"
+      ],
+      "rk-2b": [
+        "Method2b.shape",
+        "Method2b.primary",
+        "Method2b.fsal"
+      ],
+      "rk-3": [
+        "Method3.shape",
+        "Method3.primary",
+        "Method3.fsal"
+      ],
+      "rk-3bs": [
+        "Method3bs.shape",
+        "Method3bs.primary",
+        "Method3bs.embedded",
+        "Method3bs.fsal"
+      ],
+      "rk-4": [
+        "Method4.shape",
+        "Method4.primary",
+        "Method4.fsal"
+      ],
+      "rk-5bs": [
+        "Method5bs.shape",
+        "Method5bs.primary",
+        "Method5bs.embedded",
+        "Method5bs.fsal"
+      ],
+      "rk-5dp": [
+        "Method5dp.shape",
+        "Method5dp.primary",
+        "Method5dp.embedded",
+        "Method5dp.fsal"
+      ],
+      "rk-5f": [
+        "Method5f.shape",
+        "Method5f.primary",
+        "Method5f.embedded",
+        "Method5f.fsal"
+      ],
+      "rk-6vr": [
+        "Method6vr.shape",
+        "Method6vr.primary",
+        "Method6vr.embedded",
+        "Method6vr.fsal"
+      ],
+      "rk-7vr": [
+        "Method7vr.shape",
+        "Method7vr.primary",
+        "Method7vr.embedded",
+        "Method7vr.fsal"
+      ],
+      "rk-8vr": [
+        "Method8vr.shape",
+        "Method8vr.primary",
+        "Method8vr.embedded",
+        "Method8vr.fsal"
+      ],
+      "rk-algebra": [
+        "RK.constantIncrement"
+      ]
+    },
+    "artifact_sha256": "525e0eaf2198ed156734e39bb14fb64e44a3e6679f127114c32e4d769c9e05a8",
+    "all_claims_faithful": false,
+    "contract_modules": 13,
+    "contract_theorems": 45
+  }
+}

@@ -1,4 +1,4 @@
-//! Streaming client for the OpenAI Responses API (`POST /responses`).
+//! Model client. The agent keeps a single conversation in Responses items.
 //!
 //! The event handling is derived from openai/codex `codex-rs/codex-api/src/sse/responses.rs`
 //! and `codex-client/src/retry.rs` (Apache-2.0, commit 402f5b6), reduced to what a
@@ -6,16 +6,68 @@
 //! Items we do not interpret (reasoning) are kept verbatim so they can be sent back.
 //!
 //! Only fully received items are kept, and a retry throws away everything from
-//! the broken stream, so a half-streamed function call is never run. The
-//! endpoint must support `/responses`; `/chat/completions` won't work.
+//! the broken stream, so a half-streamed function call is never run. Servers
+//! without `/responses` are reached through [`Wire::Chat`] (see `chat.rs`), and
+//! Amazon Bedrock's Converse API through [`Wire::Converse`] (see `converse.rs`).
 
+use crate::budget::{OutputBudget, Reservation};
 use anyhow::{Context, Result, anyhow, bail};
 use eventsource_stream::Eventsource;
 use futures::StreamExt;
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
+use std::borrow::Cow;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
+use tokio::time::Instant;
+
+mod chat;
+mod converse;
+
+/// A model server that crashed needs minutes to load its weights again.
+const RECONNECT: Duration = Duration::from_secs(20 * 60);
+const RECONNECT_PAUSE: Duration = Duration::from_secs(15);
+
+pub const OPENAI_URL: &str = "https://api.openai.com/v1";
+
+/// Resolve credentials by destination. Only the existing Responses gateway
+/// convention may default to the DeepSeek key for an unknown host.
+fn provider_key(base_url: &str) -> Result<Option<&'static str>> {
+    let url = reqwest::Url::parse(base_url).context("invalid provider URL")?;
+    anyhow::ensure!(
+        url.host().is_some()
+            && url.username().is_empty()
+            && url.password().is_none()
+            && url.query().is_none()
+            && url.fragment().is_none(),
+        "expected a provider base URL without credentials, query or fragment"
+    );
+    let host = url.host_str().unwrap().trim_end_matches('.');
+    let key = match host {
+        "api.openai.com" => "OPENAI_API_KEY",
+        "api.deepseek.com" => "DEEPSEEK_API_KEY",
+        _ if bedrock_host(host) => "AWS_BEARER_TOKEN_BEDROCK",
+        _ => return Ok(None),
+    };
+    anyhow::ensure!(
+        url.scheme() == "https" && url.port().is_none(),
+        "use the provider's HTTPS endpoint"
+    );
+    Ok(Some(key))
+}
+
+fn bedrock_host(host: &str) -> bool {
+    let Some((service, rest)) = host.split_once('.') else {
+        return false;
+    };
+    matches!(
+        service,
+        "bedrock-runtime" | "bedrock-mantle" | "bedrock-runtime-fips"
+    ) && rest.split_once('.').is_some_and(|(region, domain)| {
+        !region.is_empty() && matches!(domain, "amazonaws.com" | "api.aws" | "amazonaws.com.cn")
+    })
+}
 
 /// One item of the conversation, in the Responses API wire format.
 /// Fields we don't model are kept in `rest` and sent back unchanged. Reasoning
@@ -41,6 +93,11 @@ pub enum Item {
         call_id: String,
         output: String,
     },
+    /// Executed by the provider. Preserve the action and sources across turns.
+    WebSearchCall {
+        #[serde(flatten)]
+        rest: Map<String, Value>,
+    },
     /// Provider reasoning; passed back untouched on later turns.
     Reasoning {
         #[serde(flatten)]
@@ -51,11 +108,39 @@ pub enum Item {
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Content {
-    InputText { text: String },
-    OutputText { text: String },
+    InputText {
+        text: String,
+    },
+    OutputText {
+        text: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        annotations: Vec<Value>,
+    },
+}
+
+impl Content {
+    fn join(parts: &[Self]) -> String {
+        parts
+            .iter()
+            .map(|part| match part {
+                Self::InputText { text } | Self::OutputText { text, .. } => text.as_str(),
+            })
+            .collect()
+    }
 }
 
 impl Item {
+    fn assistant(text: String) -> Self {
+        Self::Message {
+            role: "assistant".into(),
+            content: vec![Content::OutputText {
+                text,
+                annotations: vec![],
+            }],
+            rest: Map::new(),
+        }
+    }
+
     pub fn user(text: impl Into<String>) -> Self {
         Item::Message {
             role: "user".into(),
@@ -74,15 +159,9 @@ impl Item {
     /// Visible text of an assistant message, if this is one.
     pub fn assistant_text(&self) -> Option<String> {
         match self {
-            Item::Message { role, content, .. } if role == "assistant" => Some(
-                content
-                    .iter()
-                    .map(|c| match c {
-                        Content::InputText { text } | Content::OutputText { text } => text.as_str(),
-                    })
-                    .collect::<Vec<_>>()
-                    .join(""),
-            ),
+            Item::Message { role, content, .. } if role == "assistant" => {
+                Some(Content::join(content))
+            }
             _ => None,
         }
     }
@@ -125,6 +204,47 @@ pub struct Completion {
 }
 
 impl Completion {
+    /// Keep the agent, accounting, cache and dataset consumers on one response shape.
+    /// Missing usage stays missing so a budget reservation cannot be refunded as zero.
+    fn translated(
+        items: Vec<Item>,
+        usage: Value,
+        provider_usage: &Value,
+        stop: &str,
+        incomplete: Option<&str>,
+        logprobs: Vec<Value>,
+    ) -> Result<Attempt> {
+        let mut ids = std::collections::HashSet::new();
+        for item in &items {
+            if let Item::FunctionCall { call_id, name, .. } = item {
+                anyhow::ensure!(
+                    !call_id.is_empty() && !name.is_empty() && ids.insert(call_id),
+                    "missing or duplicate tool call identifiers"
+                );
+            }
+        }
+        let status = if incomplete.is_some() {
+            "incomplete"
+        } else {
+            "completed"
+        };
+        let mut response = serde_json::json!({
+            "status": status, "output": items, "usage": usage,
+            "provider_usage": provider_usage, "stop_reason": stop,
+        });
+        if let Some(reason) = incomplete {
+            response["incomplete_details"] = serde_json::json!({"reason": reason});
+        }
+        if !logprobs.is_empty()
+            && let Some(i) = items
+                .iter()
+                .position(|item| matches!(item, Item::Message { .. }))
+        {
+            response["output"][i]["content"][0]["logprobs"] = Value::Array(logprobs);
+        }
+        Self::from_stream(items, Some(response), status)
+    }
+
     fn from_stream(items: Vec<Item>, response: Option<Value>, status: &str) -> Result<Attempt> {
         let usage = response
             .as_ref()
@@ -163,7 +283,7 @@ impl Completion {
             "failed" => {
                 let error = &response["error"];
                 if context_length_exceeded(error) {
-                    return Err(ContextLengthExceeded(error.to_string()).into());
+                    return Err(ContextLengthExceeded::rejected(error.to_string()).into());
                 }
                 return Ok(Attempt::Retry(
                     error["message"]
@@ -195,7 +315,7 @@ impl Completion {
         };
         match self.resolve(status).ok()? {
             Attempt::Done(completion) => Some(completion),
-            Attempt::Retry(_) => None,
+            Attempt::Retry(_) | Attempt::NoReply(_) | Attempt::NotSent(_) => None,
         }
     }
 
@@ -258,10 +378,76 @@ pub struct Reasoning<'a> {
     pub effort: &'a str,
 }
 
-#[derive(Clone, Debug)]
+/// The provider API that carries the conversation.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, clap::ValueEnum)]
+pub enum Wire {
+    /// `POST /responses`, the OpenAI Responses API.
+    #[default]
+    Responses,
+    /// `POST /chat/completions`, for servers without the Responses API.
+    Chat,
+    /// `POST /model/{model}/converse`, Amazon Bedrock's Converse API.
+    Converse,
+}
+
+impl Wire {
+    pub fn bearer_key(self, base_url: &str) -> Result<String> {
+        self.bearer_key_with(base_url, |name| std::env::var(name).ok())
+    }
+
+    fn bearer_key_with(
+        self,
+        base_url: &str,
+        lookup: impl FnOnce(&str) -> Option<String>,
+    ) -> Result<String> {
+        let variable = match provider_key(base_url)? {
+            Some(key) if self != Self::Converse || key == "AWS_BEARER_TOKEN_BEDROCK" => key,
+            None if self == Self::Responses => "DEEPSEEK_API_KEY",
+            _ => bail!("use --api-key-file or --no-bearer-auth for a custom model gateway"),
+        };
+        lookup(variable)
+            .filter(|value| !value.trim().is_empty())
+            .with_context(|| {
+                let keys = if variable == "AWS_BEARER_TOKEN_BEDROCK" {
+                    variable
+                } else {
+                    "DEEPSEEK_API_KEY or OPENAI_API_KEY"
+                };
+                format!("missing {variable}. Please set {keys} for the respective provider, provide --api-key-file or pass --no-bearer-auth for a gateway")
+            })
+    }
+
+    fn limit_path(self) -> &'static str {
+        match self {
+            Self::Responses => "/max_output_tokens",
+            Self::Chat => "/max_tokens",
+            Self::Converse => "/inferenceConfig/maxTokens",
+        }
+    }
+
+    fn path(self, model: &str) -> String {
+        match self {
+            Wire::Responses => "responses".into(),
+            Wire::Chat => "chat/completions".into(),
+            Wire::Converse => converse::path(model),
+        }
+    }
+}
+
+/// A rotating file is the only source of its key. Failure to read it must
+/// never silently switch accounts or send a stale key.
+#[derive(Clone)]
+pub enum Auth {
+    None,
+    Bearer(String),
+    KeyFile(PathBuf),
+}
+
+#[derive(Clone)]
 pub struct ModelConfig {
+    pub wire: Wire,
     pub base_url: String,
-    pub api_key: String,
+    pub auth: Auth,
     pub model: String,
     pub effort: String,
     pub max_output_tokens: u32,
@@ -270,10 +456,11 @@ pub struct ModelConfig {
     pub max_attempts: u32,
 }
 
+#[derive(Clone)]
 pub struct Client {
     http: reqwest::Client,
     pub config: ModelConfig,
-    bearer_auth: bool,
+    pub budget: Option<OutputBudget>,
     extra_headers: HeaderMap,
 }
 
@@ -297,52 +484,82 @@ enum StreamEvent {
     Other,
 }
 
+#[derive(Debug)]
 enum Attempt {
     Done(Completion),
     Retry(String),
+    /// The connection broke before any reply. The provider may have the request.
+    NoReply(String),
+    /// Connecting failed before the provider could receive this request.
+    NotSent(String),
 }
 
-/// Retrying the same body cannot fix this. The agent must compact its history.
-#[derive(Debug)]
-pub struct ContextLengthExceeded(String);
-
-impl std::fmt::Display for ContextLengthExceeded {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.0)
+/// Once dispatched, a missing usage report or a broken stream keeps the
+/// reservation. A failed connection cannot have generated any tokens.
+fn reported_tokens(result: &Result<Attempt>) -> Option<u64> {
+    match result {
+        Ok(Attempt::Done(c)) => c.response.as_ref()?["usage"]["output_tokens"].as_u64(),
+        Ok(Attempt::Retry(_) | Attempt::NoReply(_)) => None,
+        Ok(Attempt::NotSent(_)) => Some(0),
+        Err(error) => error.downcast_ref::<ContextLengthExceeded>()?.generated,
     }
 }
 
-impl std::error::Error for ContextLengthExceeded {}
+/// Retrying the same body cannot fix this. The agent must compact its history.
+#[derive(Debug, thiserror::Error)]
+#[error("{message}")]
+pub struct ContextLengthExceeded {
+    message: String,
+    generated: Option<u64>,
+}
 
+impl ContextLengthExceeded {
+    fn rejected(message: String) -> Self {
+        Self {
+            message,
+            generated: Some(0),
+        }
+    }
+}
+
+fn stream_error(error: &Value) -> anyhow::Error {
+    if context_length_exceeded(error) {
+        return ContextLengthExceeded::rejected(error.to_string()).into();
+    }
+    anyhow!("{}", error["message"].as_str().unwrap_or("error event"))
+}
+
+// vLLM-based servers, including Amazon Bedrock's OpenAI-compatible endpoint,
+// report the limit only in the message, sometimes inside a stream error event.
 fn context_length_exceeded(error: &Value) -> bool {
     error["code"].as_str() == Some("context_length_exceeded")
-        || (error["param"].as_str() == Some("input_tokens")
-            && error["message"]
-                .as_str()
-                .is_some_and(|s| s.contains("maximum context length")))
+        || error["message"].as_str().is_some_and(|s| {
+            s.contains("maximum context length")
+                || s.contains("longer than the model's context length")
+        })
 }
 
 impl Client {
     pub fn new(config: ModelConfig) -> Result<Self> {
-        Self::new_with_headers(config, true, HeaderMap::new())
+        Self::new_with_headers(config, HeaderMap::new())
     }
 
-    pub fn new_with_headers(
-        config: ModelConfig,
-        bearer_auth: bool,
-        extra_headers: HeaderMap,
-    ) -> Result<Self> {
+    pub fn new_with_headers(config: ModelConfig, extra_headers: HeaderMap) -> Result<Self> {
+        provider_key(&config.base_url)?;
         anyhow::ensure!(
-            !bearer_auth || !extra_headers.contains_key(reqwest::header::AUTHORIZATION),
+            config.wire != Wire::Converse || !config.logprobs,
+            "Bedrock Converse does not provide logprobs. Pass --logprobs=false"
+        );
+        anyhow::ensure!(
+            matches!(config.auth, Auth::None)
+                || !extra_headers.contains_key(reqwest::header::AUTHORIZATION),
             "pass --no-bearer-auth to supply an explicit Authorization header"
         );
-        // reqwest strips standard credentials on cross-origin redirects, but custom
-        // gateway headers can have arbitrary names. Send them only to the configured URL.
-        let mut builder = reqwest::Client::builder();
-        if !extra_headers.is_empty() {
-            builder = builder.redirect(reqwest::redirect::Policy::none());
-        }
-        let http = builder
+        // A failed connection after a redirect would look like an unsent
+        // request even though the first server received the prompt. Keep
+        // the prompt and all gateway headers on the configured endpoint.
+        let http = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
             .connect_timeout(Duration::from_secs(30))
             // Also bound silent waits for headers and HTTP error bodies. Each
             // successful read resets this timer; it is not a total deadline.
@@ -351,20 +568,32 @@ impl Client {
         Ok(Self {
             http,
             config,
-            bearer_auth,
+            budget: None,
             extra_headers,
         })
     }
 
-    fn request(&self, url: &str, body: &Value) -> reqwest::RequestBuilder {
-        let mut request = self.http.post(url).json(body);
-        if self.bearer_auth {
-            request = request.bearer_auth(&self.config.api_key);
-        }
-        for (name, value) in &self.extra_headers {
-            request = request.header(name.clone(), value.clone());
-        }
-        request
+    fn url(&self) -> String {
+        format!(
+            "{}/{}",
+            self.config.base_url.trim_end_matches('/'),
+            self.config.wire.path(&self.config.model)
+        )
+    }
+
+    fn request(&self, body: &Value) -> Result<reqwest::Request> {
+        let request = self
+            .http
+            .post(self.url())
+            .headers(self.extra_headers.clone())
+            .json(body);
+        let request = match &self.config.auth {
+            Auth::None => request,
+            Auth::Bearer(key) => request.bearer_auth(key),
+            Auth::KeyFile(path) => request.bearer_auth(read_key(path)?),
+        };
+        // A malformed local key must fail before retrying or spending a reservation.
+        request.build().context("build model request")
     }
 
     /// Build the request body for `input` with the given tools. Public so the
@@ -376,6 +605,11 @@ impl Client {
         tools: &[Value],
         cache_key: Option<&str>,
     ) -> Value {
+        match self.config.wire {
+            Wire::Chat => return chat::body(&self.config, instructions, input, tools),
+            Wire::Converse => return converse::body(&self.config, instructions, input, tools),
+            Wire::Responses => {}
+        }
         // With store=false we resend the whole history each turn, so we ask for
         // the encrypted reasoning to include in it. The model may return several
         // tool calls at once, but agent.rs runs them one at a time.
@@ -407,8 +641,50 @@ impl Client {
         body
     }
 
-    pub fn endpoint(&self) -> &str {
-        &self.config.base_url
+    /// The body for a handoff summary: a short answer and no new tool calls. The
+    /// tool definitions stay for the calls already in the history.
+    pub(crate) fn summary_body(
+        &self,
+        instructions: &str,
+        input: &[Item],
+        tools: &[Value],
+        cache_key: Option<&str>,
+    ) -> Value {
+        let mut body = self.body(instructions, input, tools, cache_key);
+        *body
+            .pointer_mut(self.config.wire.limit_path())
+            .expect("request has an output limit") = self.config.max_output_tokens.min(8192).into();
+        // Converse has no "none" tool choice. A summary never executes calls.
+        if let Some(choice) = body.get_mut("tool_choice") {
+            *choice = "none".into();
+        }
+        body
+    }
+
+    /// Keep existing Responses caches valid. Converse carries the model in the URL.
+    pub(crate) fn cache_endpoint(&self) -> Cow<'_, str> {
+        match self.config.wire {
+            Wire::Responses => Cow::Borrowed(&self.config.base_url),
+            _ => Cow::Owned(self.url()),
+        }
+    }
+
+    /// Keep provider field names out of the shared token ledger. Only the
+    /// last request against a small balance needs a copy of the body.
+    async fn reserve(&self, body: &mut Cow<'_, Value>) -> Result<Option<Reservation<'_>>> {
+        let Some(budget) = &self.budget else {
+            return Ok(None);
+        };
+        let path = self.config.wire.limit_path();
+        let maximum = body
+            .pointer(path)
+            .and_then(Value::as_u64)
+            .context("missing output cap")?;
+        let permit = budget.reserve(maximum).await?;
+        if permit.tokens < maximum {
+            *body.to_mut().pointer_mut(path).unwrap() = permit.tokens.into();
+        }
+        Ok(Some(permit))
     }
 
     /// One completion, with retries on 429/5xx/transport errors.
@@ -420,25 +696,48 @@ impl Client {
         capture: Option<&crate::trace::Trace>,
     ) -> Result<Completion> {
         let mut last = String::new();
+        let mut lost = false;
         for attempt in 0..self.config.max_attempts {
             if attempt > 0 {
+                if lost {
+                    self.wait_for_server(id, &last).await;
+                }
                 tokio::time::sleep(backoff(attempt)).await;
             }
+            let mut request = Cow::Borrowed(body);
+            let permit = self.reserve(&mut request).await?;
+            // Look up a rotated credential after waiting for a reservation.
+            let http = match self.request(&request) {
+                Ok(http) => http,
+                Err(error) => {
+                    if let Some(permit) = permit {
+                        permit.settle(0)?;
+                    }
+                    return Err(error);
+                }
+            };
             trace.event(id, "request_start", serde_json::json!({"try": attempt + 1}));
             capture_event(
                 capture,
                 id,
                 "request",
-                serde_json::json!({"try": attempt + 1, "body": body}),
+                serde_json::json!({"try": attempt + 1, "body": request}),
             )?;
             // Long reasoning can stream for more than 30 minutes. Let the
             // output-token limit bound it; only silence should time out here.
             // agent.rs can still cancel the request when the run is stopped.
-            let response = self.once(body, capture, id, attempt + 1).await;
+            let response = self.once(http, &request, capture, id, attempt + 1).await;
+            if let Some(permit) = permit
+                && let Some(tokens) = reported_tokens(&response)
+            {
+                permit.settle(tokens)?;
+            }
             trace.event(id, "request_end", serde_json::json!({"try": attempt + 1, "error": response.as_ref().err().map(|e| format!("{e:#}"))}));
-            match response? {
+            let response = response?;
+            lost = matches!(response, Attempt::NoReply(_) | Attempt::NotSent(_));
+            match response {
                 Attempt::Done(c) => return Ok(c),
-                Attempt::Retry(reason) => {
+                Attempt::Retry(reason) | Attempt::NoReply(reason) | Attempt::NotSent(reason) => {
                     trace.event(
                         id,
                         "request_retry",
@@ -454,17 +753,39 @@ impl Client {
         )
     }
 
+    /// Wait until the server answers anything at all. This sends no prompt and no
+    /// credentials, so an outage costs neither retries nor output tokens.
+    async fn wait_for_server(&self, id: &str, reason: &str) {
+        let url = format!("{}/models", self.config.base_url.trim_end_matches('/'));
+        let since = Instant::now();
+        let mut told = false;
+        loop {
+            let probe = self.http.get(&url).timeout(Duration::from_secs(30));
+            if probe.send().await.is_ok() || since.elapsed() >= RECONNECT {
+                return;
+            }
+            if !told {
+                eprintln!(
+                    "{id}: no answer from the model server, waiting up to 20 minutes: {reason}"
+                );
+                told = true;
+            }
+            tokio::time::sleep(RECONNECT_PAUSE).await;
+        }
+    }
+
     async fn once(
         &self,
+        request: reqwest::Request,
         body: &Value,
         capture: Option<&crate::trace::Trace>,
         id: &str,
         attempt: u32,
     ) -> Result<Attempt> {
-        let url = format!("{}/responses", self.config.base_url.trim_end_matches('/'));
-        let response = match self.request(&url, body).send().await {
+        let response = match self.http.execute(request).await {
             Ok(r) => r,
-            Err(e) => return Ok(Attempt::Retry(format!("transport: {e}"))),
+            Err(e) if e.is_connect() => return Ok(Attempt::NotSent(format!("connect: {e}"))),
+            Err(e) => return Ok(Attempt::NoReply(format!("transport: {e}"))),
         };
         let status = response.status();
         if !status.is_success() {
@@ -475,26 +796,66 @@ impl Client {
                 "http_error",
                 serde_json::json!({"try": attempt, "status": status.as_u16(), "body": text}),
             )?;
-            if status.as_u16() == 429 || status.is_server_error() {
+            // Bedrock also reports a model timeout (408) and a model error (424).
+            if status.as_u16() == 429
+                || status.is_server_error()
+                || (self.config.wire == Wire::Converse && matches!(status.as_u16(), 408 | 424))
+            {
                 return Ok(Attempt::Retry(format!("HTTP {status}: {text}")));
             }
             if status.as_u16() == 400
-                && serde_json::from_str::<Value>(&text)
-                    .is_ok_and(|body| context_length_exceeded(&body["error"]))
+                && serde_json::from_str::<Value>(&text).is_ok_and(|body| {
+                    context_length_exceeded(&body["error"])
+                        // Some SGLang and vLLM Chat servers return the error itself.
+                        || (self.config.wire == Wire::Chat && context_length_exceeded(&body))
+                        || (self.config.wire == Wire::Converse
+                            && converse::context_length_exceeded(&body))
+                })
             {
-                return Err(ContextLengthExceeded(format!("HTTP {status}: {text}")).into());
+                return Err(
+                    ContextLengthExceeded::rejected(format!("HTTP {status}: {text}")).into(),
+                );
             }
             // Bad credentials/configuration remain fatal; never hide an arbitrary 400.
             bail!("HTTP {status}: {text}");
         }
 
+        if self.config.wire == Wire::Converse {
+            let bytes = match response.bytes().await {
+                Ok(bytes) => bytes,
+                Err(e) => return Ok(Attempt::Retry(format!("reply: {e}"))),
+            };
+            capture_event(
+                capture,
+                id,
+                "reply",
+                serde_json::json!({"try": attempt, "data": String::from_utf8_lossy(&bytes)}),
+            )?;
+            let Ok(reply) = serde_json::from_slice::<Value>(&bytes) else {
+                return Ok(Attempt::Retry("the reply is not JSON".into()));
+            };
+            return converse::completion(&reply);
+        }
+        self.stream(response, body, capture, id, attempt).await
+    }
+
+    async fn stream(
+        &self,
+        response: reqwest::Response,
+        body: &Value,
+        capture: Option<&crate::trace::Trace>,
+        id: &str,
+        attempt: u32,
+    ) -> Result<Attempt> {
         let mut events = response.bytes_stream().eventsource();
         let mut items = Vec::new();
+        let mut chat = chat::Stream::new(body);
         let mut failure: Option<String> = None;
         loop {
             let next = tokio::time::timeout(self.config.idle_timeout, events.next()).await;
             let event = match next {
                 Err(_) => return Ok(Attempt::Retry("idle timeout waiting for SSE".into())),
+                Ok(None) if self.config.wire == Wire::Chat => return chat.finish(),
                 Ok(None) => {
                     return Ok(Attempt::Retry(failure.unwrap_or_else(|| {
                         "stream closed before response.completed".into()
@@ -512,6 +873,18 @@ impl Client {
                 "sse",
                 serde_json::json!({"try": attempt, "data": event.data}),
             )?;
+            if self.config.wire == Wire::Chat {
+                if event.data.trim() == "[DONE]" {
+                    return chat.finish();
+                }
+                if let Err(error) = chat.push(&event.data) {
+                    if error.is::<ContextLengthExceeded>() {
+                        return Err(error);
+                    }
+                    return Ok(Attempt::Retry(error.to_string()));
+                }
+                continue;
+            }
             let event: StreamEvent = match serde_json::from_str(&event.data) {
                 Ok(e) => e,
                 Err(_) => continue,
@@ -536,15 +909,11 @@ impl Client {
                         .get("error")
                         .filter(|e| e.is_object())
                         .unwrap_or(&fields);
-                    if context_length_exceeded(error) {
-                        return Err(ContextLengthExceeded(error.to_string()).into());
+                    let error = stream_error(error);
+                    if error.is::<ContextLengthExceeded>() {
+                        return Err(error);
                     }
-                    failure = Some(
-                        error["message"]
-                            .as_str()
-                            .unwrap_or("error event")
-                            .to_owned(),
-                    );
+                    failure = Some(error.to_string());
                 }
                 StreamEvent::Other => {}
             }
@@ -625,6 +994,18 @@ fn backoff(attempt: u32) -> Duration {
     Duration::from_millis(base.min(30_000) + jitter)
 }
 
+/// The API key in `path`, without surrounding whitespace.
+pub(crate) fn read_key(path: &Path) -> Result<String> {
+    let key = std::fs::read_to_string(path)
+        .with_context(|| format!("read the API key from {}", path.display()))?;
+    anyhow::ensure!(
+        !key.trim().is_empty(),
+        "{} holds no API key",
+        path.display()
+    );
+    Ok(key.trim().to_owned())
+}
+
 /// Convenience for callers that need a hard error from a tool-argument string.
 pub fn parse_arguments(arguments: &str) -> Result<Value> {
     if arguments.trim().is_empty() {
@@ -646,12 +1027,90 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_provider_never_falls_back_to_another_providers_key() {
+        let expected = !std::env::var("OPENAI_API_KEY")
+            .unwrap_or_default()
+            .is_empty();
+        assert_eq!(Wire::Responses.bearer_key(OPENAI_URL).is_ok(), expected);
+        for (url, expected) in [
+            ("https://api.deepseek.com", "DEEPSEEK_API_KEY"),
+            (OPENAI_URL, "OPENAI_API_KEY"),
+            ("https://API.OpenAI.com.:443/v1", "OPENAI_API_KEY"),
+            ("https://api.openai.com.example.org/v1", "DEEPSEEK_API_KEY"),
+            ("http://localhost:8000", "DEEPSEEK_API_KEY"),
+        ] {
+            assert_eq!(
+                Wire::Responses
+                    .bearer_key_with(url, |key| Some(key.into()))
+                    .unwrap(),
+                expected
+            );
+            for absent in [None, Some(String::new())] {
+                let error = Wire::Responses
+                    .bearer_key_with(url, |key| {
+                        assert_eq!(key, expected);
+                        absent
+                    })
+                    .unwrap_err();
+                assert!(error.to_string().contains(expected));
+            }
+        }
+        for url in [
+            "invalid",
+            "http://api.deepseek.com",
+            "https://api.openai.com:9999",
+        ] {
+            assert!(Wire::Responses.bearer_key(url).is_err());
+        }
+    }
+
+    #[test]
+    fn only_bedrock_endpoints_select_the_aws_key() -> Result<()> {
+        let lookup = |name: &str| Some(name.to_owned());
+        for (wire, url) in [
+            (
+                Wire::Converse,
+                "https://bedrock-runtime.us-west-2.amazonaws.com",
+            ),
+            (
+                Wire::Chat,
+                "https://bedrock-runtime.us-west-2.amazonaws.com/openai/v1",
+            ),
+            (Wire::Chat, "https://bedrock-mantle.us-east-1.api.aws/v1"),
+        ] {
+            assert_eq!(
+                wire.bearer_key_with(url, lookup)?,
+                "AWS_BEARER_TOKEN_BEDROCK"
+            );
+            let missing = wire.bearer_key_with(url, |_| None).unwrap_err().to_string();
+            assert!(missing.contains("AWS_BEARER_TOKEN_BEDROCK"));
+            assert!(!missing.contains("DEEPSEEK"));
+        }
+        for url in [
+            "https://bedrock-runtime.us-west-2.amazonaws.com.example.org",
+            "https://bedrock-runtime.us-west-2",
+            "http://bedrock-runtime.us-west-2.amazonaws.com",
+            "https://bedrock-runtime.us-west-2.amazonaws.com@other.example",
+            "https://bedrock-runtime.us-west-2.amazonaws.com?test=1",
+            "https://localhost:8443",
+            OPENAI_URL,
+        ] {
+            assert!(Wire::Converse.bearer_key_with(url, lookup).is_err());
+        }
+        Ok(())
+    }
+
+    #[test]
     fn only_context_errors_trigger_compaction() {
         assert!(context_length_exceeded(
             &serde_json::json!({"code":"context_length_exceeded"})
         ));
         assert!(context_length_exceeded(&serde_json::json!({
             "code":400, "param":"input_tokens", "message":"This model's maximum context length is 1048576 tokens."
+        })));
+        assert!(context_length_exceeded(&serde_json::json!({
+            "code":"validation_error", "param":null,
+            "message":"ErrorEvent { error: APIError { message: \"This model's maximum context length is 202752 tokens.\" } }"
         })));
         for error in [
             serde_json::json!({"code":400,"param":"model","message":"unknown model"}),
@@ -790,30 +1249,50 @@ mod tests {
     }
 
     #[test]
+    fn a_key_file_is_read_again_for_every_request() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("key");
+        let client = Client::new(ModelConfig {
+            auth: Auth::KeyFile(file.clone()),
+            ..crate::model_fixture::config(Wire::Chat)
+        })
+        .unwrap();
+        let sent = || client.request(&Value::Null).unwrap().headers()["authorization"].clone();
+        assert!(client.request(&Value::Null).is_err());
+        std::fs::write(&file, "first").unwrap();
+        assert_eq!(sent(), "Bearer first");
+        std::fs::write(&file, "rotated\n").unwrap();
+        assert_eq!(sent(), "Bearer rotated");
+        std::fs::write(&file, "secret\ninvalid").unwrap();
+        let error = client.request(&Value::Null).unwrap_err();
+        assert!(!format!("{error:#}").contains("secret"));
+        std::fs::write(&file, " \n").unwrap();
+        assert!(
+            client
+                .request(&Value::Null)
+                .unwrap_err()
+                .to_string()
+                .ends_with("holds no API key")
+        );
+    }
+
+    #[test]
     fn client_combines_gateway_and_optional_bearer_auth() {
         let mut headers = HeaderMap::new();
         let mut value = HeaderValue::from_static("secret-token");
         value.set_sensitive(true);
         headers.insert(HeaderName::from_static("x-tapis-token"), value);
         let config = ModelConfig {
-            base_url: "http://example.invalid/v1".into(),
-            api_key: "unused".into(),
-            model: "test".into(),
-            effort: "low".into(),
-            max_output_tokens: 32,
-            logprobs: false,
-            idle_timeout: Duration::from_secs(1),
-            max_attempts: 1,
+            auth: Auth::Bearer("unused".into()),
+            ..crate::model_fixture::config(Wire::Responses)
         };
         for bearer in [false, true] {
-            let client = Client::new_with_headers(config.clone(), bearer, headers.clone()).unwrap();
-            let request = client
-                .request(
-                    "http://example.invalid/v1/responses",
-                    &serde_json::json!({}),
-                )
-                .build()
-                .unwrap();
+            let mut config = config.clone();
+            if !bearer {
+                config.auth = Auth::None;
+            }
+            let client = Client::new_with_headers(config, headers.clone()).unwrap();
+            let request = client.request(&Value::Null).unwrap();
             assert_eq!(
                 request
                     .headers()
@@ -830,15 +1309,19 @@ mod tests {
             reqwest::header::AUTHORIZATION,
             HeaderValue::from_static("Token fixture"),
         );
-        let error = Client::new_with_headers(config.clone(), true, headers.clone())
+        let error = Client::new_with_headers(config.clone(), headers.clone())
             .err()
             .expect("explicit authorization must not be combined with bearer auth");
         assert!(error.to_string().contains("--no-bearer-auth"), "{error:#}");
-        let explicit = Client::new_with_headers(config, false, headers).unwrap();
-        let request = explicit
-            .request("http://example.invalid/v1/responses", &Value::Null)
-            .build()
-            .unwrap();
+        let explicit = Client::new_with_headers(
+            ModelConfig {
+                auth: Auth::None,
+                ..config
+            },
+            headers,
+        )
+        .unwrap();
+        let request = explicit.request(&Value::Null).unwrap();
         assert_eq!(request.headers()["authorization"], "Token fixture");
     }
 

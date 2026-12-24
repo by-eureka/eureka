@@ -14,11 +14,30 @@ const HANDOFF: &str = "theorem helper : True := by trivial\n";
 struct FileVerifier {
     checked: Mutex<Vec<(String, String)>>,
     contenders: OnceLock<Condvar>,
+    fail_after_build: OnceLock<PathBuf>,
 }
 
 impl Verifier for FileVerifier {
     fn policy_id(&self) -> &str {
         "orchestration-test"
+    }
+
+    fn prepare(&self, pool: &Pool) -> std::io::Result<()> {
+        if let Some(build) = self.fail_after_build.get() {
+            assert_eq!(
+                fs::read_to_string(pool.store().join("source/Main.lean"))?,
+                MAIN
+            );
+            let start = std::time::Instant::now();
+            while !build.is_file() {
+                if start.elapsed() > Duration::from_secs(10) {
+                    return Err(std::io::Error::other("workspace did not build"));
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            return Err(std::io::Error::other("invalid reference"));
+        }
+        Ok(())
     }
 
     fn verify(&self, input: &Verification<'_>) -> Result<String, VerifyError> {
@@ -72,6 +91,7 @@ impl Run {
         let verifier = Arc::new(FileVerifier {
             checked: Mutex::new(Vec::new()),
             contenders: OnceLock::new(),
+            fail_after_build: OnceLock::new(),
         });
         let options = Options {
             additional_targets: [RelPath::new("Helper.lean").unwrap()].into(),
@@ -81,6 +101,7 @@ impl Run {
         let task = pool.task(RelPath::new("Main.lean").unwrap()).unwrap();
         let model = Model::new(replies, false).await;
         let h = Arc::new(Harness {
+            swarm: None,
             task,
             client: Client::new(model.client.config.clone()).unwrap(),
             workflow,
@@ -102,6 +123,8 @@ impl Run {
             },
             trace: Arc::new(Trace::open(&dir.path().join("events.jsonl")).unwrap()),
             agent: AgentConfig {
+                remind_at_limit: false,
+                max_empty_turns: 0,
                 max_turns: 6,
                 cache_dir: None,
                 capture_requests: false,
@@ -124,6 +147,28 @@ impl Run {
             model,
             verifier,
         }
+    }
+
+    fn enable_swarm(&mut self) {
+        use crate::coordination::{Board, Peer};
+        let board = Board::open(
+            self.dir.path(),
+            "fixture",
+            std::iter::once(Peer {
+                id: "question".into(),
+                capability: "prove",
+                assignment: "prove".into(),
+                targets: vec![],
+            }),
+        )
+        .unwrap();
+        Arc::get_mut(&mut self.h).unwrap().swarm = Some(SwarmTask {
+            agent: board.activate("question", "test", &[]).unwrap(),
+            library: None,
+            tools: vec![],
+            helper_budget: 0.into(),
+            helper_model: None,
+        });
     }
 
     fn flag(&self, name: &str) {
@@ -168,6 +213,27 @@ impl Run {
             .await
             .unwrap()
     }
+}
+
+/// Run `work` until the fixture withholds a sync reply, then pass its deadline.
+async fn past_sync_deadline<T>(run: &Run, work: impl Future<Output = T>) -> T {
+    tokio::pin!(work);
+    while !run.h.artifacts.join("stalled").is_file() {
+        tokio::select! {
+            biased;
+            _ = &mut work => panic!("the sync must stall"),
+            () = tokio::time::sleep(Duration::from_millis(10)) => {}
+        }
+    }
+    tokio::select! {
+        biased;
+        _ = &mut work => panic!("the sync must stall"),
+        () = tokio::task::yield_now() => {}
+    }
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(601)).await;
+    tokio::time::resume();
+    work.await
 }
 
 fn write(path: &str, text: &str) -> Value {
@@ -432,6 +498,30 @@ async fn startup_errors_preserve_the_seed_and_diagnose_can_report_a_sync_failure
 }
 
 #[tokio::test]
+async fn a_draft_that_never_finishes_checking_still_reaches_the_model_for_repair() {
+    let run = Run::new(
+        Workflow::Prove,
+        vec![Reply::Items(vec![write("Main.lean", SHORT), submit()])],
+    )
+    .await;
+    run.flag("stall-start");
+    let endless = format!("{MAIN}#eval endless\n");
+    let seed = [(RelPath::new("Main.lean").unwrap(), endless)].into();
+    let a = past_sync_deadline(&run, run.attempt("stuck", Role::Lead, Some(seed))).await;
+    assert_eq!(run.saved(&a.id)["status"], "verified");
+    assert_eq!(a.target_text.as_deref(), Some(SHORT));
+    assert!(run.h.artifacts.join("reset").is_file());
+    assert!(
+        run.events()
+            .iter()
+            .any(|e| e["event"] == "initial_sync_timeout")
+    );
+    let requests = run.model.finish().await;
+    assert_eq!(requests.len(), 1);
+    assert!(requests[0]["input"].to_string().contains("never ends"));
+}
+
+#[tokio::test]
 async fn a_deferred_pod_stop_is_retried_after_the_captured_files_are_verified() {
     let run = Run::new(
         Workflow::Prove,
@@ -495,6 +585,67 @@ async fn golf_verification_at_the_limit_counts_all_files_and_keeps_the_submissio
                         && e["trigger"] == "shorter_at_turn_limit")
             );
         }
+        run.model.finish().await;
+    }
+}
+
+#[tokio::test]
+async fn a_failed_reference_joins_the_workspace_build_without_contacting_the_model() {
+    let mut run = Run::new(Workflow::Autoprove, vec![]).await;
+    run.enable_swarm();
+    let build = run.h.artifacts.join("worker/tapis/build.json");
+    run.verifier.fail_after_build.set(build).unwrap();
+    let seed = [(RelPath::new("Main.lean").unwrap(), SHORT.to_owned())].into();
+    let attempt = run.attempt("worker", Role::Lead, Some(seed)).await;
+    let saved = run.saved(&attempt.id);
+    assert_eq!(saved["termination"], "startup_error");
+    assert!(
+        saved["detail"]
+            .as_str()
+            .unwrap()
+            .contains("invalid reference")
+    );
+    assert!(run.events().iter().any(|e| e["event"] == "initial_build"));
+    assert!(attempt.artifacts.join("tapis/deleted").is_file());
+    assert_eq!(attempt.target_text.as_deref(), Some(SHORT));
+    assert!(run.model.finish().await.is_empty());
+}
+
+#[tokio::test]
+async fn only_swarm_proof_leads_get_checked_when_their_turn_budget_runs_out() {
+    use Role::{Lead, Subagent};
+    use Workflow::{Autoformalize, Autoprove, Disprove};
+    for (workflow, role, end, expected) in [
+        (Disprove, Lead, "turn_limit", "verified"),
+        (Autoprove, Lead, "turn_limit", "verified"),
+        (Autoprove, Lead, "empty_turn_limit", "verified"),
+        (Autoprove, Subagent, "turn_limit", "not_submitted"),
+        (Autoformalize, Lead, "turn_limit", "not_submitted"),
+    ] {
+        let mut replies = vec![Reply::Items(vec![write("Main.lean", SHORT)])];
+        if end == "empty_turn_limit" {
+            replies.push(Reply::Terminal(
+                "response.incomplete",
+                vec![],
+                json!({"incomplete_details":{"reason":"max_output_tokens"}}),
+            ));
+        }
+        let mut run = Run::new(workflow, replies).await;
+        run.enable_swarm();
+        let h = Arc::get_mut(&mut run.h).unwrap();
+        h.agent.max_turns = if end == "empty_turn_limit" { 5 } else { 1 };
+        h.agent.max_empty_turns = 1;
+        let result = run.attempt("last", role, None).await;
+        let saved = run.saved(&result.id);
+        assert_eq!(saved["termination"], end);
+        assert_eq!(saved["submitted"], false);
+        assert_eq!(saved["status"], expected);
+        assert_eq!(
+            run.events()
+                .iter()
+                .any(|e| e["event"] == "verification_start" && e["trigger"] == "swarm_turn_limit"),
+            expected == "verified"
+        );
         run.model.finish().await;
     }
 }
@@ -682,6 +833,157 @@ async fn a_lead_collects_a_helpers_private_edits_exactly_once_before_submitting(
 }
 
 #[tokio::test]
+async fn a_swarm_reserves_its_shared_budget_and_routes_only_the_child_to_the_helper_model() {
+    use crate::coordination::{Board, Peer};
+    let mut run = Run::new(
+        Workflow::Prove,
+        vec![
+            Reply::ForRequest(|b| {
+                assert!(
+                    b["tools"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .any(|t| t["name"] == "search_library")
+                );
+                assert!(
+                    b["tools"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .any(|t| t["name"] == "coordinate")
+                );
+                let input = b["input"].to_string();
+                assert!(input.contains("Direct peer notes available (1)"));
+                assert!(!input.contains("Start with add_comm"));
+                let task = json!({"label":"child","instructions":"check helper"});
+                vec![call(
+                    "spawn_subagents",
+                    "over",
+                    json!({"tasks":[task,task]}),
+                )]
+            }),
+            Reply::ForRequest(|b| {
+                assert!(b["input"].to_string().contains("2 requested, 1 remaining"));
+                assert_eq!(
+                    b["input"]
+                        .to_string()
+                        .matches("Direct peer notes available")
+                        .count(),
+                    1
+                );
+                vec![
+                    call("read_messages", "read", json!({"offset":0})),
+                    call(
+                        "spawn_subagents",
+                        "one",
+                        json!({"tasks":[{"label":"child","instructions":"check helper"}]}),
+                    ),
+                    call("wait_subagents", "wait", json!({})),
+                ]
+            }),
+            Reply::ForRequest(|b| {
+                assert_eq!(b["model"], "child-model");
+                assert!(
+                    b["tools"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .any(|t| t["name"] == "search_library")
+                );
+                assert!(!b["input"].to_string().contains("Direct peer notes"));
+                assert!(!b["input"].to_string().contains("Start with add_comm"));
+                assert!(!b["tools"].as_array().unwrap().iter().any(|t| matches!(
+                    t["name"].as_str(),
+                    Some("coordinate" | "read_messages" | "spawn_subagents")
+                )));
+                vec![call("finish", "end", json!({"note":"child complete"}))]
+            }),
+            Reply::ForRequest(|b| {
+                assert_eq!(b["model"], "proof-model");
+                assert!(b["input"].to_string().contains("Start with add_comm"));
+                assert!(b["input"].to_string().contains("child complete"));
+                vec![submit()]
+            }),
+        ],
+    )
+    .await;
+    let board = Board::open(
+        run.dir.path(),
+        "fixture",
+        ["lead", "peer"].into_iter().map(|id| Peer {
+            id: id.into(),
+            capability: "prove",
+            assignment: "prove".into(),
+            targets: vec![],
+        }),
+    )
+    .unwrap();
+    board
+        .activate("peer", "sender", &[])
+        .unwrap()
+        .send("lead", "Start with add_comm")
+        .unwrap();
+    let path = run.dir.path().join("index.sqlite");
+    rusqlite::Connection::open(&path)
+        .unwrap()
+        .execute_batch(
+            "CREATE TABLE versions(name, revision);
+         INSERT INTO versions VALUES ('TauCeti','v1');
+         CREATE VIRTUAL TABLE library USING fts5(topic, name, signature, location UNINDEXED);",
+        )
+        .unwrap();
+    let h = Arc::get_mut(&mut run.h).unwrap();
+    h.swarm = Some(SwarmTask {
+        agent: board.activate("lead", "test", &[]).unwrap(),
+        library: Some(agent::research::Library::open(path).unwrap()),
+        tools: vec![],
+        helper_budget: 1.into(),
+        helper_model: Some("child-model".into()),
+    });
+    let seed = [(RelPath::new("Main.lean").unwrap(), SHORT.to_owned())].into();
+    assert!(
+        run.h
+            .independent(1, "lead", Some(&seed))
+            .await
+            .unwrap()
+            .0
+            .is_some()
+    );
+    assert_eq!(
+        run.h
+            .swarm
+            .as_ref()
+            .unwrap()
+            .helper_budget
+            .load(Ordering::Relaxed),
+        0
+    );
+    assert_eq!(
+        run.events()
+            .iter()
+            .filter(|e| e["event"] == "inbox_notice")
+            .count(),
+        1
+    );
+    assert_eq!(
+        run.events()
+            .iter()
+            .filter(|e| e["event"] == "child_spawn")
+            .count(),
+        1
+    );
+    let requests = run.model.finish().await;
+    let start = requests[0]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["name"] == "spawn_subagents")
+        .unwrap();
+    assert_eq!(start["parameters"]["properties"]["tasks"]["maxItems"], 1);
+}
+
+#[tokio::test]
 async fn a_failed_seed_check_and_invalid_spawn_requests_do_not_allocate_children() {
     let run = Run::new(
         Workflow::Autoprove,
@@ -743,8 +1045,9 @@ async fn a_failed_seed_check_and_invalid_spawn_requests_do_not_allocate_children
 }
 
 #[tokio::test]
-async fn malformed_and_unready_seed_sync_results_leave_the_helper_queue_empty() {
+async fn malformed_slow_and_unready_seed_syncs_leave_the_helper_queue_empty() {
     for (flag, detail) in [
+        ("stall-seed", "Remove or shrink its slow command"),
         ("invalid-sync", "invalid sync response"),
         ("unready-seed", "repair the seed"),
     ] {
@@ -761,7 +1064,12 @@ async fn malformed_and_unready_seed_sync_results_leave_the_helper_queue_empty() 
         )
         .await;
         run.flag(flag);
-        run.attempt("lead", Role::Lead, None).await;
+        let lead = run.attempt("lead", Role::Lead, None);
+        if flag == "stall-seed" {
+            past_sync_deadline(&run, lead).await;
+        } else {
+            lead.await;
+        }
         assert!(
             !run.events()
                 .iter()
@@ -893,7 +1201,7 @@ async fn a_wait_delivers_all_already_finished_children_once() {
     let tool = Subagents {
         harness: Arc::downgrade(&run.h),
         children,
-        wait: true,
+        action: ChildAction::Wait,
     };
     let dir = tempfile::tempdir().unwrap();
     let ctx = crate::tool_fixture::context(dir.path()).await;
@@ -930,7 +1238,7 @@ async fn a_retained_spawn_tool_returns_an_error_after_its_harness_exits() {
             running: JoinSet::new(),
             stop: CancellationToken::new(),
         })),
-        wait: false,
+        action: ChildAction::Spawn(MAX_CHILDREN),
     };
     run.model.finish().await;
     drop(run.h);
@@ -1146,6 +1454,25 @@ async fn failed_terminal_receipt_does_not_replace_the_result_or_emit_a_second_en
     assert!(error.to_string().contains("result.json"));
     assert_eq!(run.saved("lead"), receipt);
     run.model.finish().await;
+}
+
+#[tokio::test]
+async fn controller_mount_failure_stops_the_pod_before_contacting_the_model() {
+    let mut run = Run::new(Workflow::Prove, vec![]).await;
+    let h = Arc::get_mut(&mut run.h).unwrap();
+    h.sandbox.tools = Some(("fixture-tools".into(), "internal".into()));
+    h.sandbox.packages = run.dir.path().join("missing-packages");
+    h.extra_servers.push(ExtraServer {
+        name: "search".into(),
+        command: "extra-test-peer".into(),
+        args: vec![],
+    });
+    let attempt = run.attempt("lead", Role::Lead, None).await;
+    let receipt = run.saved(&attempt.id);
+    assert_eq!(receipt["status"], "failed");
+    assert_eq!(receipt["termination"], "startup_error");
+    assert!(run.h.artifacts.join("lead/tapis/deleted").is_file());
+    assert!(run.model.finish().await.is_empty());
 }
 
 #[tokio::test]

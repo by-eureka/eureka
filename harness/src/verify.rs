@@ -22,6 +22,8 @@ pub struct LeanVerifier {
     pub timeout: Duration,
     /// Trusted prebuilt dependencies, mounted read-only inside the fresh root.
     pub deps: Option<PathBuf>,
+    /// The proof goes into a swarm release, so its audit rules apply already.
+    pub for_release: bool,
 }
 
 #[derive(Deserialize)]
@@ -75,54 +77,59 @@ fn validate_config(template: &Path, text: &str) -> anyhow::Result<Config> {
     Ok(config)
 }
 
+// Quote name components for Lean source. Never splice raw configuration
+// strings into commands, including import statements.
+pub fn quoted_name(name: &str) -> anyhow::Result<String> {
+    let parts: Vec<_> = name.split('.').collect();
+    anyhow::ensure!(
+        parts
+            .iter()
+            .all(|s| !s.is_empty() && !s.contains(['«', '»']) && !s.chars().any(char::is_control)),
+        "unsupported quoted Lean name: {name}"
+    );
+    Ok(parts
+        .iter()
+        .map(|p| format!("«{p}»"))
+        .collect::<Vec<_>>()
+        .join("."))
+}
+
 /// Derive the negation from Lean's type of the original trusted constant,
 /// including its implicit and explicit binders. The model supplies only a proof.
 pub fn refutation_template(
     template: &Path,
     requested: Option<&str>,
 ) -> anyhow::Result<tempfile::TempDir> {
-    let scratch = tempfile::tempdir()?;
+    let scratch = crate::storage::private_tempdir()?;
     let root = scratch.path().join("project");
     let mut options = worktrees::Options::default();
     options.excluded_names.insert(".beam".into());
     worktrees::copy_template(template, &root, &options)?;
     let config_file = root.join("config.json");
     let config_text = std::fs::read_to_string(&config_file)?;
-    let base = validate_config(&root, &config_text)?;
-    let theorem = match (requested, base.theorem_names.as_slice()) {
-        (Some(name), names) if names.iter().any(|n| n == name) => name,
-        (Some(name), _) => anyhow::bail!("unknown configured theorem: {name}"),
-        (None, [only]) => only,
-        _ => anyhow::bail!("select one configured theorem with --refute THEOREM"),
-    };
-    // Quote name components for Lean source. Never splice raw configuration
-    // strings into commands, including import statements.
-    fn quoted(name: &str) -> anyhow::Result<String> {
-        let parts: Vec<_> = name.split('.').collect();
-        anyhow::ensure!(
-            parts.iter().all(|s| !s.is_empty()
-                && !s.contains(['«', '»'])
-                && !s.chars().any(char::is_control)),
-            "unsupported quoted Lean name: {name}"
-        );
-        Ok(parts
-            .iter()
-            .map(|p| format!("«{p}»"))
-            .collect::<Vec<_>>()
-            .join("."))
-    }
+    let mut base = validate_config(&root, &config_text)?;
     let prefix = base
         .challenge_module
         .rsplit_once('.')
         .map_or(String::new(), |(p, _)| format!("{p}."));
     let challenge = format!("{prefix}EurekaRefutationChallenge");
     let solution = format!("{prefix}EurekaRefutationSolution");
+    let solution_path = solution.replace('.', "/") + ".lean";
+    let manifest = crate::proof_files::Manifest::retarget(&root, solution_path)
+        .context("write refutation proof-files.json")?;
+    let imported: std::collections::BTreeSet<_> = manifest.imported_theorems().iter().collect();
+    base.theorem_names.retain(|name| !imported.contains(name));
+    let theorem = match (requested, base.theorem_names.as_slice()) {
+        (Some(name), names) if names.iter().any(|n| n == name) => name,
+        (Some(name), _) => anyhow::bail!("unknown configured theorem: {name}"),
+        (None, [only]) => only,
+        _ => anyhow::bail!("select one configured theorem with --refute THEOREM"),
+    };
     let source = format!(
         "import {}\n\ntheorem EurekaRefutation.refutation : ¬ (type_of% @_root_.{}) := by\n  sorry\n",
-        quoted(&base.challenge_module)?,
-        quoted(theorem)?
+        quoted_name(&base.challenge_module)?,
+        quoted_name(theorem)?
     );
-    let solution_path = solution.replace('.', "/") + ".lean";
     for module in [&challenge, &solution] {
         use std::io::Write;
         let path = root.join(module.replace('.', "/") + ".lean");
@@ -133,14 +140,11 @@ pub fn refutation_template(
     let mut config: serde_json::Value = serde_json::from_str(&config_text)?;
     config["challenge_module"] = challenge.into();
     config["solution_module"] = solution.into();
-    config["theorem_names"] = serde_json::json!(["EurekaRefutation.refutation"]);
+    let mut targets = vec!["EurekaRefutation.refutation".to_string()];
+    targets.extend_from_slice(manifest.imported_theorems());
+    config["theorem_names"] = targets.into();
     config["definition_names"] = serde_json::json!([]);
     std::fs::write(config_file, serde_json::to_vec_pretty(&config)?)?;
-    std::fs::write(
-        root.join("proof-files.json"),
-        serde_json::to_vec(&[solution_path])?,
-    )
-    .context("write refutation proof-files.json")?;
     Ok(scratch)
 }
 
@@ -253,6 +257,7 @@ impl LeanVerifier {
             separate_reference: template.join("proof-files.json").is_file(),
             timeout: Duration::from_secs(1800),
             deps: None,
+            for_release: false,
         })
     }
     /// Build the reference with the *original* imports, even when a challenge
@@ -284,6 +289,8 @@ impl LeanVerifier {
         let dir = scratch.path();
         let project = dir.join("reference");
         pool.write_baseline(&project)
+            .map_err(std::io::Error::other)?;
+        crate::proof_files::Manifest::restore_contracts(&project, &self.challenge_path())
             .map_err(std::io::Error::other)?;
         let packages = project.join(".lake/packages");
         std::fs::create_dir_all(&packages)?;
@@ -395,7 +402,21 @@ impl Verifier for LeanVerifier {
         &self.policy
     }
 
+    fn prepare(&self, pool: &Pool) -> std::io::Result<()> {
+        LeanVerifier::prepare(self, pool)
+    }
+
     fn verify(&self, input: &Verification<'_>) -> Result<String, VerifyError> {
+        if self.for_release {
+            let text = std::fs::read_to_string(input.root().join(input.target().as_path()))?;
+            if let Some((line, declaration)) = refused_declaration(&text) {
+                return Err(VerifyError::Rejected(format!(
+                    "{}:{line}: `{declaration}`\nThe release audit refuses partial and unsafe \
+                     declarations, even unused helpers. Delete it or define it without them.",
+                    input.target()
+                )));
+            }
+        }
         let path = std::env::var("PATH").unwrap_or_default();
         let mut command = Command::new(&self.systemd_run);
         command
@@ -452,9 +473,41 @@ impl Verifier for LeanVerifier {
     }
 }
 
+/// The comparator accepts a file with an unused `partial def`, but the audit of the
+/// finished proof does not, and no worker is left then to remove it. A line of a comment
+/// that reads like such a declaration counts too. A worker can reword it.
+fn refused_declaration(text: &str) -> Option<(usize, &str)> {
+    text.lines().zip(1..).find_map(|(line, number)| {
+        let mut rest = line.trim();
+        while let Some((_, after)) = rest.strip_prefix("@[").and_then(|r| r.split_once(']')) {
+            rest = after.trim_start();
+        }
+        let mut words = rest.split_whitespace().skip_while(|word| {
+            ["private", "protected", "public", "noncomputable", "nonrec"].contains(word)
+        });
+        (matches!(words.next(), Some("partial" | "unsafe"))
+            && matches!(
+                words.next(),
+                Some(
+                    "def"
+                        | "abbrev"
+                        | "instance"
+                        | "theorem"
+                        | "lemma"
+                        | "opaque"
+                        | "inductive"
+                        | "structure"
+                        | "class"
+                        | "axiom"
+                )
+            ))
+        .then_some((number, line.trim()))
+    })
+}
+
 // A nonzero exit alone doesn't mean the proof is wrong. Only output we recognize
 // as a rejection counts as one. Anything else (a crash, a PANIC, setup trouble)
-// is an operational failure, which search.rs retries once.
+// is an operational failure, which search.rs retries.
 fn classify(
     success: bool,
     stdout: &str,
@@ -484,8 +537,9 @@ fn classify(
         .lines()
         .rfind(|line| line.starts_with("Building ") || line.starts_with("Exporting "))
         .is_some_and(|line| line == format!("Building {solution_module}"))
-        && text.contains(".lean:")
-        && text.contains("error:");
+        && text
+            .lines()
+            .any(|line| line.contains(".lean:") && line.contains("error:"));
     if !text.contains("PANIC") && (rejection || solution_build_error) {
         Err(VerifyError::Rejected(report))
     } else {
@@ -534,6 +588,26 @@ mod tests {
     }
 
     #[test]
+    fn a_release_refuses_partial_and_unsafe_declarations() {
+        for line in [
+            "partial def search (n : Nat) : Nat := search (n + 1)",
+            "@[simp, inline] private partial def go := 1",
+            "  noncomputable unsafe instance : Inhabited Nat := ⟨0⟩",
+        ] {
+            let text = format!("import Mathlib\n\n{line}\ntheorem t : True := trivial\n");
+            assert_eq!(refused_declaration(&text), Some((3, line.trim())));
+        }
+        for text in [
+            "-- partial def is not allowed here",
+            "partial sums converge",
+            "def f (n : Nat) : Nat := n\npartial_fixpoint",
+            "theorem partial_def : True := trivial",
+        ] {
+            assert_eq!(refused_declaration(text), None);
+        }
+    }
+
+    #[test]
     fn failures_require_proof_rejection_evidence() {
         for text in [
             "Child exited with 139",
@@ -552,6 +626,13 @@ mod tests {
                 "Building Proofs.Solution\nExporting Proofs.Challenge",
                 "Proofs/Challenge.lean:1:1: error: trusted export failed",
             ),
+            // Docker removed a temporary mount while the sandbox was copying them.
+            (
+                "Building Proofs.Challenge\nBuilding Proofs.Solution",
+                "warning: Proofs/Challenge.lean:1:8: declaration uses `sorry`\n\
+                 bwrap: Can't bind mount /oldroot/ on /newroot/\n\
+                 error: Child exited with 1",
+            ),
         ] {
             assert!(matches!(
                 classify(false, stdout, stderr, stderr.into()),
@@ -569,6 +650,11 @@ mod tests {
                 Err(VerifyError::Rejected(_))
             ));
         }
+        let text = "error: Proofs/Solution.lean:3:2: unsolved goals\nerror: Child exited with 1";
+        assert!(matches!(
+            classify(false, "Building Proofs.Solution", text, text.into()),
+            Err(VerifyError::Rejected(_))
+        ));
         assert!(classify(true, "Your solution is okay!", "", "ok".into()).is_ok());
         assert!(classify(true, "", "", "missing verdict".into()).is_err());
         assert!(matches!(

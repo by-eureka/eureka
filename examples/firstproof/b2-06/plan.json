@@ -1,0 +1,185 @@
+{
+  "revision": "947b82ef1c4943bb138f2e44666d9e73de074299",
+  "profile": {
+    "library": "mathlib",
+    "context": "Prove the supplied declarations in Lean. Check intermediate steps with Beam. Coordinate with peers when useful."
+  },
+  "tasks": [
+    {
+      "id": "branches",
+      "goal": "Root the tree at v. Mark each other vertex by the first step on its unique simple path. Adjacent vertices away from v have paths differing by the last edge.",
+      "sources": [{ "path": "b2-06.tex" }],
+      "depends_on": [],
+      "imports": [],
+      "contract": {
+        "file": "lemmas/Branches.lean",
+        "theorems": ["TreeProof.branches"]
+      }
+    },
+    {
+      "id": "leaf",
+      "goal": "Maximize distance from v in S. A neighbor farther away would be in S. All remaining neighbors must be the penultimate vertex of the unique path from v.",
+      "sources": [{ "path": "b2-06.tex" }],
+      "depends_on": [],
+      "imports": [],
+      "contract": {
+        "file": "lemmas/Leaf.lean",
+        "theorems": ["TreeProof.leaf"]
+      }
+    },
+    {
+      "id": "small",
+      "goal": "Expand the norm of a + b. Both squared norms are positive integers.",
+      "sources": [{ "path": "b2-06.tex" }],
+      "depends_on": [],
+      "imports": [],
+      "contract": {
+        "file": "lemmas/Small.lean",
+        "theorems": ["TreeProof.small"]
+      }
+    },
+    {
+      "id": "parity",
+      "goal": "In the nonzero case B t a + B t b = -1. Their difference is odd, so its absolute value is at least one. Expand by bilinearity and use ht.",
+      "sources": [{ "path": "b2-06.tex" }],
+      "depends_on": [],
+      "imports": [],
+      "contract": {
+        "file": "lemmas/Parity.lean",
+        "theorems": ["TreeProof.parity"]
+      }
+    },
+    {
+      "id": "discriminant",
+      "goal": "Use symmetry and B t z = D * t v to expand the comparison. Deduce D * z v * ((a v - b v)^2 - 1) + 4 * (z v)^2 * B a b ≤ 0. The two integers sum to one and differ by at most one.",
+      "sources": [{ "path": "b2-06.tex" }],
+      "depends_on": [],
+      "imports": [],
+      "contract": {
+        "file": "lemmas/Discriminant.lean",
+        "theorems": ["TreeProof.discriminant"]
+      }
+    },
+    {
+      "id": "potential",
+      "goal": "Positive definiteness gives a nonzero determinant. Use Matrix.mulVec_cramer with z = det M • M.cramer (Pi.single v 1) and D = (det M)^2. Now apply positivity to z.",
+      "sources": [{ "path": "b2-06.tex" }],
+      "depends_on": [],
+      "imports": [],
+      "contract": {
+        "file": "lemmas/Potential.lean",
+        "theorems": ["TreeProof.potential"]
+      }
+    },
+    {
+      "id": "layers",
+      "goal": "For x ≤ y the indicators are ordered. Sum over r first, then count the thresholds below each height with Finset.sum_boole. The resulting difference of positive parts is at most y − x.",
+      "sources": [{ "path": "b2-06.tex" }],
+      "depends_on": [],
+      "imports": [],
+      "contract": {
+        "file": "lemmas/Layers.lean",
+        "theorems": ["TreeProof.layers"]
+      }
+    },
+    {
+      "id": "energy",
+      "goal": "Split the Gram sum into diagonal terms and ordered edges. Expand the edge differences and pair reversed sums by symmetry. The neighbor sum of a constant contributes the degree.",
+      "sources": [{ "path": "b2-06.tex" }],
+      "depends_on": [],
+      "imports": [],
+      "contract": {
+        "file": "lemmas/Energy.lean",
+        "theorems": ["TreeProof.energy"]
+      }
+    },
+    {
+      "id": "incidence",
+      "goal": "Each cut contains at most one neighbor, namely r. Commute the sums over n, r and i. Each neighbor contributes max (Z i) 0, the count of thresholds below Z i.",
+      "sources": [{ "path": "b2-06.tex" }],
+      "depends_on": ["layers"],
+      "imports": ["layers"],
+      "contract": {
+        "file": "lemmas/Incidence.lean",
+        "theorems": ["TreeProof.incidence"]
+      }
+    },
+    {
+      "id": "boundary",
+      "goal": "Pair t with a column of the Gram matrix using Matrix.toBilin'_apply' and Matrix.mulVec_single_one. Identify the off-diagonal part using the neighbor finset. Use symmetry of the matrix for the second claim.",
+      "sources": [{ "path": "b2-06.tex" }],
+      "depends_on": ["energy", "incidence"],
+      "imports": ["energy", "incidence"],
+      "contract": {
+        "file": "lemmas/Boundary.lean",
+        "theorems": ["TreeProof.boundary", "TreeProof.symmetric"]
+      }
+    },
+    {
+      "id": "sandwich",
+      "goal": "Use the energy identity and the triangle inequality for the lower bound. For the upper bound, apply 2|a||b| ≤ a² + b² to each edge and vertex. The one possibly negative coefficient multiplies zero.",
+      "sources": [{ "path": "b2-06.tex" }],
+      "depends_on": ["energy"],
+      "imports": ["energy"],
+      "contract": {
+        "file": "lemmas/Sandwich.lean",
+        "theorems": ["TreeProof.sandwich"]
+      }
+    },
+    {
+      "id": "coarea",
+      "goal": "Apply layers on each edge. Marks agree unless an endpoint is v, where Z vanishes. Compare i with v to get the vertex bound, then interchange the sums to bound mass term by term.",
+      "sources": [{ "path": "b2-06.tex" }],
+      "depends_on": ["sandwich", "incidence"],
+      "imports": ["sandwich", "incidence"],
+      "contract": {
+        "file": "lemmas/Coarea.lean",
+        "theorems": ["TreeProof.coarea"]
+      }
+    },
+    {
+      "id": "minimal",
+      "goal": "Write B for the form and N for the sum of |Z i|. For t vanishing at v, B t Z = s * hit G v t. On each branch cut t, incidence and parity give B t Z ≤ |B t Y|. Apply sandwich, then sum to obtain 2 B Z Z ≤ sum of mass Y t ≤ mass Y Z ≤ B Y Y + B Z Z.",
+      "sources": [{ "path": "b2-06.tex" }],
+      "depends_on": ["coarea", "parity", "branches", "boundary"],
+      "imports": ["coarea", "parity", "branches", "boundary"],
+      "contract": {
+        "file": "lemmas/Minimal.lean",
+        "theorems": ["TreeProof.minimal"]
+      }
+    },
+    {
+      "id": "rigid",
+      "goal": "The two differences on an edge are integers summing to −1, 0 or 1. Their product is nonpositive, as is each weight term. In the energy sum all terms must vanish. Use b = −a away from v.",
+      "sources": [{ "path": "b2-06.tex" }],
+      "depends_on": ["energy"],
+      "imports": ["energy"],
+      "contract": {
+        "file": "lemmas/Rigid.lean",
+        "theorems": ["TreeProof.rigid"]
+      }
+    },
+    {
+      "id": "vertex",
+      "goal": "Use small if any weight is at most one. Otherwise take the exceptional v and use potential, minimal and discriminant. One summand vanishes at v. By rigid its nonempty support contains a leaf of weight one.",
+      "sources": [{ "path": "b2-06.tex" }],
+      "depends_on": ["small", "potential", "discriminant", "minimal", "rigid", "leaf"],
+      "imports": ["small", "potential", "discriminant", "minimal", "rigid", "leaf"],
+      "contract": {
+        "file": "lemmas/Vertex.lean",
+        "theorems": ["TreeProof.vertex"]
+      }
+    },
+    {
+      "id": "tree",
+      "goal": "Transfer TreeProof.vertex between integer functions and the free abelian group using Finsupp.equivFunOnFinite. Expand the bilinear form with Matrix.toBilin'_apply and compare the generator coordinates.",
+      "sources": [{ "path": "b2-06.tex" }],
+      "depends_on": ["vertex"],
+      "imports": ["vertex"],
+      "contract": {
+        "file": "Challenge.lean",
+        "theorems": ["Swarm.proposal"]
+      }
+    }
+  ]
+}

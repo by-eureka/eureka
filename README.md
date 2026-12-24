@@ -32,6 +32,38 @@ This guide follows `dev`. For a stable installation, use the [instructions on ma
 
 To have a model **find** a proof, [prepare the Docker runtime](harness/deploy/README.md#setup) and [start a proof run](docs/runs.md#start-a-proof-run). The same independent check decides whether a candidate can be published.
 
+## Start from a question in LaTeX
+
+With the dev runtime ready and `DEEPSEEK_API_KEY` exported, give the swarm one self-contained question per file. For example, try a question whose answer is negative.
+
+~~~bash
+scripts/build.sh --detector
+source scripts/env.sh
+mkdir -p runs/questions
+echo 'If $p$ and $q$ are primes, must $p^2+q^2$ be even?' > runs/questions/primes.tex
+"$HARNESS" swarm latex --input runs/questions/primes.tex --run runs/primes \
+  --packages "$PACKAGES" --image "$BEAM_IMAGE" --model deepseek-flash --effort low --logprobs=false
+~~~
+
+Read `runs/primes/results.json`. A `verified` entry links the statement review, checked Lean project and independent audit. Lean checks the proof against the locked statement. To have a fresh reader compare the entire proof with the question before release, add [`--review-proof`](docs/swarm.md#check-the-answer-against-the-question). Inspect both decisions. The translation still needs mathematical judgment.
+
+[Review a statement before spending time on proofs](docs/swarm.md#start-from-latex) · [Replay complete First Proof examples without a model](examples/firstproof/README.md)
+
+## Run a repository swarm
+
+After setting up the [dev runtime](harness/deploy/README.md#setup) and exporting your model key, run the PETSc time-step adaptation example from the repository root.
+
+~~~bash
+git clone --depth 1 --branch v3.26.1 https://github.com/petsc/petsc.git runs/petsc
+source scripts/env.sh
+"$HARNESS" swarm --repo runs/petsc --plan examples/petsc-swarm/plan.json \
+  --run runs/tsadapt --packages "$PACKAGES" --image "$BEAM_IMAGE" --jobs 4 --logprobs=false
+~~~
+
+Each worker gets source lines from the pinned commit and its own Lean workspace. Read `runs/tsadapt/report.json` for the proposals, independently verified contracts and unfinished tasks. [Generate a plan for another repository, inspect messages or resume a run](docs/swarm.md).
+
+The same scheduler can start from an informal mathematical note. The endomap example shows a worker reusing a checked lemma and a reviewer comparing the resulting statement to the original passage. The larger PETSc campaign includes solver models, captured coefficients and executable checks. [Mathematics example](examples/math-swarm/README.md) · [PETSc numerical campaign](examples/petsc-numerics/README.md)
+
 ## Find a guide
 
 | I want to… | Start here |

@@ -16,13 +16,18 @@
 
 pub mod agent;
 pub mod beam;
+pub mod budget;
+pub mod campaign;
 mod compaction;
+pub mod coordination;
 pub mod lean_text;
+pub mod mail;
 pub mod prompt;
 pub mod responses;
 pub mod runtime;
 pub mod sandbox;
 pub mod search;
+pub mod storage;
 pub mod tapis;
 pub mod tools;
 pub mod trace;

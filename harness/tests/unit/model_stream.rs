@@ -1,5 +1,5 @@
 use super::*;
-use crate::model_fixture::{Model, Reply, call};
+use crate::model_fixture::{Model, Reply, call, message};
 use crate::trace::Trace;
 use serde_json::json;
 use std::{fs, path::Path};
@@ -374,7 +374,14 @@ async fn gateway_redirect_returns_the_original_error_without_forwarding_provider
         "x-provider-token",
         HeaderValue::from_static("loopback-fixture"),
     );
-    let client = Client::new_with_headers(config, false, headers).unwrap();
+    let client = Client::new_with_headers(
+        ModelConfig {
+            auth: Auth::None,
+            ..config
+        },
+        headers,
+    )
+    .unwrap();
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("trace.jsonl");
     let trace = Trace::open(&path).unwrap();
@@ -437,14 +444,275 @@ async fn response_capture_write_failure_keeps_http_errors_and_tools_unprocessed(
         let capture = Trace::open(Path::new("/dev/full")).unwrap();
         let error = model
             .client
-            .once(&json!({}), Some(&capture), "capture", 1)
+            .once(
+                model.client.request(&json!({})).unwrap(),
+                &json!({}),
+                Some(&capture),
+                "capture",
+                1,
+            )
             .await
-            .err()
-            .expect("failed capture must take precedence over interpreting the reply");
+            .expect_err("failed capture must take precedence over interpreting the reply");
         assert!(
             error.to_string().contains("trace write failed"),
             "{error:#}"
         );
         assert_eq!(model.finish().await, [json!({})]);
     }
+}
+
+#[tokio::test]
+async fn missing_usage_never_refunds_a_bedrock_request() -> Result<()> {
+    let chat = Reply::Stream {
+        bytes: br#"data: {"choices":[{"delta":{"content":"Done"},"finish_reason":"stop"}]}
+
+data: [DONE]
+
+"#,
+        hold_open: false,
+    };
+    let converse = Reply::Http(
+        "200 OK",
+        json!({
+            "output": {"message": {"content": [{"text": "Done"}]}},
+            "stopReason": "end_turn",
+        }),
+    );
+    for (wire, reply) in [(Wire::Chat, chat), (Wire::Converse, converse)] {
+        let mut model = Model::on_wire(wire, vec![reply], false).await;
+        let dir = tempfile::tempdir()?;
+        let trace = Trace::open(&dir.path().join("trace.jsonl"))?;
+        model.client.budget =
+            crate::budget::OutputBudget::open(dir.path().join("budget.json"), Some(10))?;
+        let body = model
+            .client
+            .body("rules", &[Item::user("question")], &[], None);
+        let result = model.client.complete(&body, &trace, "t", None).await?;
+        assert_eq!(result.items, [Item::assistant("Done".into())]);
+        assert!(model.client.budget.as_ref().unwrap().exhausted());
+        assert_eq!(model.finish().await.len(), 1);
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_refused_connection_leaves_the_proof_budget_for_a_retry() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let ledger = dir.path().join("ledger.json");
+    let trace = Trace::open(&dir.path().join("trace.jsonl"))?;
+    // Keep the port bound but do not listen. No other process can accept the request.
+    let socket = tokio::net::TcpSocket::new_v4()?;
+    socket.bind("127.0.0.1:0".parse()?)?;
+    let mut client = Client::new(ModelConfig {
+        base_url: format!("http://{}/v1", socket.local_addr()?),
+        max_attempts: 2,
+        ..crate::model_fixture::config(Wire::Chat)
+    })?;
+    client.budget = OutputBudget::open(ledger.clone(), Some(10))?;
+    let body = client.body("rules", &[], &[], None);
+    tokio::time::pause();
+    let started = Instant::now();
+    let error = client.complete(&body, &trace, "t", None).await.unwrap_err();
+    assert!(started.elapsed() >= RECONNECT);
+    assert_eq!(OutputBudget::open(ledger, None)?.unwrap().remaining(), 10);
+    assert!(error.to_string().contains("after 2 attempts"), "{error:#}");
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_request_outlasts_a_model_server_that_reloads_for_minutes() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let trace = Trace::open(&dir.path().join("trace.jsonl"))?;
+    let mut model = Model::new(vec![Reply::Items(vec![message("Done")])], false).await;
+    let url = std::mem::take(&mut model.client.config.base_url);
+    // Keep the port bound but do not listen, like a server that is still loading.
+    let socket = tokio::net::TcpSocket::new_v4()?;
+    socket.bind("127.0.0.1:0".parse()?)?;
+    model.client.config.base_url = format!("http://{}/v1", socket.local_addr()?);
+    model.client.config.max_attempts = 2;
+    let body = model.client.body("rules", &[], &[], None);
+    tokio::time::pause();
+    let (reply, ()) = tokio::join!(model.client.complete(&body, &trace, "t", None), async {
+        tokio::time::sleep(Duration::from_secs(400)).await;
+        tokio::time::resume();
+        let listener = socket.listen(4).unwrap();
+        let address = url.trim_start_matches("http://").trim_end_matches("/v1");
+        // The check that the server is back, then the request itself.
+        for _ in 0..2 {
+            let (mut front, _) = listener.accept().await.unwrap();
+            let mut back = tokio::net::TcpStream::connect(address).await.unwrap();
+            let _ = tokio::io::copy_bidirectional(&mut front, &mut back).await;
+        }
+    });
+    assert_eq!(reply?.items, [Item::assistant("Done".into())]);
+    assert_eq!(model.finish().await.len(), 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_dropped_connection_is_retried_once_the_server_answers() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let trace = Trace::open(&dir.path().join("trace.jsonl"))?;
+    let replies = vec![
+        Reply::DisconnectBeforeHeaders,
+        Reply::Items(vec![message("Done")]),
+    ];
+    let mut model = Model::new(replies, false).await;
+    model.client.config.max_attempts = 2;
+    let body = model.client.body("rules", &[], &[], None);
+    let reply = model.client.complete(&body, &trace, "t", None).await?;
+    assert_eq!(reply.items, [Item::assistant("Done".into())]);
+    assert_eq!(model.finish().await.len(), 2);
+    Ok(())
+}
+
+#[tokio::test]
+async fn chat_recognizes_top_level_context_errors_without_masking_other_bad_requests() -> Result<()>
+{
+    let overflow = json!({
+        "object":"error", "type":"BadRequestError", "code":400,
+        "message":"The input (600000 tokens) is longer than the model's context length (524288 tokens)."
+    });
+    for (wire, body, expected) in [
+        (Wire::Responses, overflow.clone(), false),
+        (Wire::Chat, overflow, true),
+        (
+            Wire::Chat,
+            json!({"message":"This model's maximum context length is 4096 tokens."}),
+            true,
+        ),
+        (
+            Wire::Chat,
+            json!({"error":{"code":"context_length_exceeded"}}),
+            true,
+        ),
+        (Wire::Chat, json!({"message":"unknown model"}), false),
+    ] {
+        let reply = Reply::Http("400 Bad Request", body);
+        let model = Model::on_wire(wire, vec![reply], false).await;
+        let dir = tempfile::tempdir()?;
+        let trace = Trace::open(&dir.path().join("trace.jsonl"))?;
+        let request = model
+            .client
+            .body("rules", &[Item::user("question")], &[], None);
+        let error = model
+            .client
+            .complete(&request, &trace, "t", None)
+            .await
+            .unwrap_err();
+        assert_eq!(error.is::<ContextLengthExceeded>(), expected, "{error:#}");
+        assert!(error.to_string().contains("HTTP 400"));
+        assert_eq!(model.finish().await.len(), 1);
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_drop_after_dispatch_keeps_the_reservation_even_without_headers() -> Result<()> {
+    let mut model = Model::on_wire(Wire::Chat, vec![Reply::DisconnectBeforeHeaders], false).await;
+    let dir = tempfile::tempdir()?;
+    let trace = Trace::open(&dir.path().join("trace.jsonl"))?;
+    model.client.budget = OutputBudget::open(dir.path().join("budget.json"), Some(10))?;
+    let body = model.client.body("rules", &[], &[], None);
+    assert!(
+        model
+            .client
+            .complete(&body, &trace, "t", None)
+            .await
+            .is_err()
+    );
+    assert!(model.client.budget.as_ref().unwrap().exhausted());
+    assert_eq!(model.finish().await.len(), 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn redirect_to_an_unreachable_server_is_still_a_dispatched_request() -> Result<()> {
+    let socket = tokio::net::TcpSocket::new_v4()?;
+    socket.bind("127.0.0.1:0".parse()?)?;
+    let redirect = Reply::Redirect {
+        location: format!("http://{}/redirected", socket.local_addr()?),
+        expected_header: "content-type: application/json",
+    };
+    let mut model = Model::new(vec![redirect], false).await;
+    let dir = tempfile::tempdir()?;
+    let trace = Trace::open(&dir.path().join("trace.jsonl"))?;
+    model.client.budget = OutputBudget::open(dir.path().join("budget.json"), Some(10))?;
+    let body = model.client.body("rules", &[], &[], None);
+    let error = model
+        .client
+        .complete(&body, &trace, "t", None)
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("HTTP 307"), "{error:#}");
+    assert!(model.client.budget.as_ref().unwrap().exhausted());
+    assert_eq!(model.finish().await.len(), 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_withdrawn_key_stops_before_dispatch_and_releases_the_reservation() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let trace = Trace::open(&dir.path().join("trace.jsonl"))?;
+    let mut model = Model::on_wire(Wire::Converse, vec![], false).await;
+    model.client.config.auth = Auth::KeyFile(dir.path().join("removed"));
+    model.client.budget =
+        crate::budget::OutputBudget::open(dir.path().join("budget.json"), Some(10))?;
+    let body = model.client.body("rules", &[], &[], None);
+    let error = model
+        .client
+        .complete(&body, &trace, "t", None)
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("read the API key"));
+    assert!(!model.client.budget.as_ref().unwrap().exhausted());
+    assert!(model.finish().await.is_empty());
+    Ok(())
+}
+
+#[test]
+fn converse_models_with_identical_bodies_do_not_share_cached_completions() -> Result<()> {
+    let mut client = Client::new(crate::model_fixture::config(Wire::Converse))?;
+    let first = client.cache_endpoint().into_owned();
+    let body = client.body("rules", &[], &[], None);
+    client.config.model = "another-model".into();
+    assert_eq!(client.body("rules", &[], &[], None), body);
+    assert_ne!(client.cache_endpoint(), first);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_context_stop_charges_generated_tokens_but_an_interrupted_stream_holds_the_cap()
+-> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let trace = Trace::open(&dir.path().join("trace.jsonl"))?;
+    let path = dir.path().join("ledger.json");
+    let first = Reply::Http(
+        "200 OK",
+        json!({
+            "stopReason":"model_context_window_exceeded", "usage":{"outputTokens":4}
+        }),
+    );
+    let mut model = Model::on_wire(Wire::Converse, vec![first, Reply::TruncatedBody], false).await;
+    model.client.budget = crate::budget::OutputBudget::open(path.clone(), Some(10))?;
+    let body = model
+        .client
+        .body("rules", &[Item::user("question")], &[], None);
+    let error = model
+        .client
+        .complete(&body, &trace, "t", None)
+        .await
+        .unwrap_err();
+    assert!(error.is::<ContextLengthExceeded>());
+    let error = model
+        .client
+        .complete(&body, &trace, "t", None)
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("reply:"), "{error:#}");
+    let requests = model.finish().await;
+    assert_eq!(requests[1]["inferenceConfig"]["maxTokens"], 6);
+    let balance: Value = serde_json::from_slice(&fs::read(path)?)?;
+    assert_eq!(balance, json!({"limit":10,"charged":10,"reported":4}));
+    Ok(())
 }

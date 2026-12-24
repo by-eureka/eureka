@@ -1,0 +1,13 @@
+{
+  "task": "rk-3bs",
+  "source_sha256": "7813770788ea3ed05f9cc6d33c1a14681582adbe9d1fdbe0e34dd879a0d4bc51",
+  "source_revision": "6a416413e7b2a40f0a13d928bcbb657bfe50a5b0",
+  "card": {
+    "statement_sha256": "93285f0670e6819389f3a6d3b5c7a83d54a100a09061c15c558895cb1f69a280",
+    "reader": "deepseek-flash-blind",
+    "readback": "The declarations assert four Boolean facts about the specific 4-stage Runge–Kutta tableau `Method3bs.tab`. It is given by integer-scaled data with scale \\(d=2^{55}=36028797018963968\\), stages \\(=4\\), a strictly triangular matrix \\(A\\), vectors \\(b,c\\), an optional embedded weight vector, and an FSAL flag. The claims, each as an equality to `true`, are:\n\n1. **Shape:** \\(d>0\\), stages \\(>0\\), the rows of \\(A\\) and the vectors \\(b,c\\) have length 4, any embedded vector has length 4, and \\(A\\) is strictly lower triangular (row \\(i\\) has zeros from position \\(i\\) onward).\n2. **Primary order condition:** `RK.moments tab b 3 = true`. With tolerance encoded by  \n   \\(|k n-d|2^{40}\\le |k d|\\), this says \\(b\\) satisfies the third-order conditions approximately:  \n   \\(\\sum b_i/d\\approx1\\), \\(\\sum b_i c_i/d^2\\approx1/2\\),  \n   \\(\\sum b_i c_i^2/d^3\\approx1/3\\), and \\(\\sum b_i(Ac)_i/d^3\\approx1/6\\).\n3. **Embedded condition:** some embedded weight vector \\(w\\) satisfies the second-order conditions approximately: \\(\\sum w_i/d\\approx1\\) and \\(\\sum w_i c_i/d^2\\approx1/2\\).\n4. **FSAL:** the last row of \\(A\\) equals \\(b\\).\n\nThese are computational checks for this particular tableau, not general theorems.\n"
+  },
+  "reviewer": "deepseek-flash-source",
+  "verdict": "faithful",
+  "rationale": "The cited TSRKRegister call registers TSRK3BS with order 3, s=4, the listed A, b, and bembed; c is NULL so computed row sums are [0,1/2,3/4,1]. The readback's shape and strict lower-triangular claims match. Direct checks give b moments 1, 1/2, 1/3, and b^T A c=1/6, and bembed moments 1 and 1/2, so the order-3 and embedded order-2 conditions are correct. The last row of A equals b, matching the FSAL test. The scale d=2^55 and tolerance are not shown in the excerpt, but they are encoding details for the closed certificate and do not conflict with the source data; no mismatch between finite tableau proof and implementation claim is required by the assigned statement.\n"
+}
