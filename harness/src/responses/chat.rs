@@ -128,6 +128,19 @@ struct Choice {
     logprobs: Value,
 }
 
+impl Choice {
+    /// Whether this adds nothing to a choice that ended for the reason FINISH.
+    fn repeats(&self, finish: &Option<String>) -> bool {
+        let empty = |text: &Option<String>| text.as_deref().unwrap_or_default().is_empty();
+        self.index == 0
+            && (self.finish_reason.is_none() || self.finish_reason == *finish)
+            && empty(&self.delta.content)
+            && empty(&self.delta.reasoning)
+            && empty(&self.delta.reasoning_content)
+            && self.delta.tool_calls.as_ref().is_none_or(Vec::is_empty)
+    }
+}
+
 #[derive(Deserialize)]
 struct Delta {
     content: Option<String>,
@@ -190,6 +203,10 @@ impl Stream {
         // completions could splice unrelated tool calls into a single action.
         ensure!(chunk.choices.len() <= 1, "multiple chat choices");
         for choice in chunk.choices {
+            // OpenRouter repeats the finished choice, empty, next to the usage.
+            if self.finish.is_some() && choice.repeats(&self.finish) {
+                continue;
+            }
             ensure!(
                 choice.index == 0 && self.finish.is_none(),
                 "unexpected chat choice"

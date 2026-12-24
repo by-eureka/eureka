@@ -250,6 +250,42 @@ fn ambiguous_or_malformed_deltas_are_rejected() -> Result<()> {
     Ok(())
 }
 
+#[test]
+fn openrouter_repeats_the_finished_choice_next_to_the_usage() -> Result<()> {
+    let text = r#"{"choices":[{"index":0,"delta":{"role":"assistant","content":"Done"},"finish_reason":null}]}"#;
+    let tool = r#"{"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"a","function":{"name":"read","arguments":"{}"}}]},"finish_reason":null}]}"#;
+    for (first, stop, items) in [
+        (text, "stop", [Item::assistant("Done".into())]),
+        (tool, "tool_calls", [call("a", "read")]),
+    ] {
+        let end = json!({"choices": [{"index": 0, "delta": {"role": "assistant", "content": ""},
+                                      "finish_reason": stop, "native_finish_reason": stop}]});
+        for repeated in [json!(stop), Value::Null] {
+            let mut last = end.clone();
+            last["choices"][0]["finish_reason"] = repeated;
+            last["usage"] = json!({"prompt_tokens": 7, "completion_tokens": 5});
+            let mut stream = Stream::default();
+            stream.push(first)?;
+            stream.push(&end.to_string())?;
+            stream.push(&last.to_string())?;
+            let Attempt::Done(result) = stream.finish()? else {
+                panic!("expected a finished reply")
+            };
+            assert_eq!(result.items, items);
+            assert_eq!(result.usage.output_tokens, 5);
+        }
+        // Anything new after the end would belong to another reply.
+        for (delta, reason) in [(json!({"content": "more"}), stop), (json!({}), "length")] {
+            let mut stream = Stream::default();
+            stream.push(first)?;
+            stream.push(&end.to_string())?;
+            let other = json!({"choices": [{"index": 0, "delta": delta, "finish_reason": reason}]});
+            assert!(stream.push(&other.to_string()).is_err());
+        }
+    }
+    Ok(())
+}
+
 #[tokio::test]
 async fn done_requires_a_finished_choice_and_never_clears_an_error() -> Result<()> {
     let dir = tempfile::tempdir()?;
