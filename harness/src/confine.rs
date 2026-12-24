@@ -11,7 +11,7 @@ use std::os::unix::fs::MetadataExt;
 use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::Command;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{LazyLock, Mutex};
 use std::time::Duration;
 use std::{fs, thread};
@@ -22,7 +22,7 @@ pub const LOCAL: &str = "local";
 pub const LAUNCHER: &str = "/usr/bin/bwrap";
 const ATTEMPT_USERS: u32 = 0x2000_0000;
 /// Below this much free memory the largest attempt ends, so that the kernel never has to choose.
-const RESERVE: u64 = 3 << 30;
+static RESERVE: AtomicU64 = AtomicU64::new(3 << 30);
 static NEXT: AtomicU32 = AtomicU32::new(0);
 /// The live attempts of this process, with their memory limits.
 static ATTEMPTS: LazyLock<Mutex<BTreeMap<u32, u64>>> = LazyLock::new(|| {
@@ -37,6 +37,11 @@ pub fn attempt_user(memory: u64) -> u32 {
         + NEXT.fetch_add(1, Ordering::Relaxed) % 0x1000;
     ATTEMPTS.lock().unwrap().insert(user, memory);
     user
+}
+
+/// A process whose attempts matter more than those of others waits longer before it ends one.
+pub fn keep_free(bytes: u64) {
+    RESERVE.store(bytes, Ordering::Relaxed);
 }
 
 pub fn release(user: u32) -> Result<()> {
@@ -54,7 +59,7 @@ fn watch() {
         let (Ok(used), Ok(free)) = (user_memory(), free_memory()) else {
             continue;
         };
-        for user in over(&limits, &used, free) {
+        for user in over(&limits, &used, free, RESERVE.load(Ordering::Relaxed)) {
             eprintln!(
                 "attempt user {user} stopped at {} MiB, {} MiB free",
                 used[&user] >> 20,
@@ -68,14 +73,19 @@ fn watch() {
 }
 
 /// Attempts over their own limit, or the largest one if the machine runs out.
-fn over(limits: &BTreeMap<u32, u64>, used: &BTreeMap<u32, u64>, free: u64) -> Vec<u32> {
+fn over(
+    limits: &BTreeMap<u32, u64>,
+    used: &BTreeMap<u32, u64>,
+    free: u64,
+    reserve: u64,
+) -> Vec<u32> {
     let size = |user: &u32| used.get(user).copied().unwrap_or(0);
     let mut over: Vec<u32> = limits
         .iter()
         .filter(|(user, limit)| size(user) > **limit)
         .map(|(user, _)| *user)
         .collect();
-    if over.is_empty() && free < RESERVE {
+    if over.is_empty() && free < reserve {
         over.extend(
             limits
                 .keys()
@@ -225,13 +235,13 @@ mod tests {
     fn the_watchdog_ends_an_attempt_over_its_limit_or_the_largest_one_when_memory_runs_out() {
         let limits = BTreeMap::from([(1, 10), (2, 10), (3, 10)]);
         let used = BTreeMap::from([(1, 4), (2, 11), (3, 9), (0, 99)]);
-        assert_eq!(over(&limits, &used, RESERVE), [2]);
-        assert_eq!(over(&limits, &used, 0), [2]);
+        assert_eq!(over(&limits, &used, 3, 3), [2]);
+        assert_eq!(over(&limits, &used, 0, 3), [2]);
         let used = BTreeMap::from([(1, 4), (3, 9), (0, 99)]);
-        assert_eq!(over(&limits, &used, RESERVE), [0; 0]);
-        assert_eq!(over(&limits, &used, 0), [3]);
+        assert_eq!(over(&limits, &used, 3, 3), [0; 0]);
+        assert_eq!(over(&limits, &used, 0, 3), [3]);
         // Nothing to gain from an attempt that holds no memory.
-        assert_eq!(over(&limits, &BTreeMap::from([(0, 99)]), 0), [0; 0]);
+        assert_eq!(over(&limits, &BTreeMap::from([(0, 99)]), 0, 3), [0; 0]);
     }
 
     #[test]
