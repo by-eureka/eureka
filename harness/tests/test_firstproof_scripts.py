@@ -419,10 +419,11 @@ class Run(Scripts):
         self.verdicts.extend(['reject'] * 2)
         for _ in range(2):
             self.assertEqual(self.run_script(*endpoint, MODE='crash').returncode, 1)
-        self.assertEqual([kind for kind, _, _ in self.prompts], ['define'] * 2 + ['write', 'referee'] * 2)
+        # The second question gets an empty reply three times.
+        self.assertEqual([kind for kind, _, _ in self.prompts], ['define'] * 4 + ['write', 'referee'] * 2)
         # The author and the referee of the first question see its note.
         self.assertEqual(['A widget is a gadget.' in prompt for _, _, prompt in self.prompts],
-                         [False, False, True, True, False, False])
+                         [False] * 4 + [True, True, False, False])
         notes = self.work / 'definitions'
         # The empty reply for the second question leaves no note.
         self.assertEqual({p.name: p.read_text() for p in notes.glob('*.md')}, {'a.md': 'A widget is a gadget.\n'})

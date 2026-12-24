@@ -34,7 +34,7 @@ class Provider(BaseHTTPRequestHandler):
         body = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
         self.seen.append((self.headers['Authorization'], body))
         status = self.replies.pop(0) if self.replies else 200
-        if status != 200:
+        if status not in (200, 200.5):
             self.send_response(status)
             self.send_header('Retry-After', '0')
             self.end_headers()
@@ -43,6 +43,10 @@ class Provider(BaseHTTPRequestHandler):
         self.send_response(200)
         self.send_header('Content-Type', 'text/event-stream')
         self.end_headers()
+        if status == 200.5:  # OpenRouter's error in the middle of a stream
+            event = {'error': {'code': 502, 'message': 'gone'}, 'choices': [{'delta': {'content': ''}, 'finish_reason': 'error'}]}
+            self.wfile.write(b'data: ' + json.dumps(event).encode() + b'\n\n')
+            return
         for event in [{'provider': 'HostA', 'model': 'm-1', 'choices': [{'delta': {'content': 'hi'}}]},
                       {'choices': [], 'usage': USAGE}]:
             self.wfile.write(b'data: ' + json.dumps(event).encode() + b'\n\n')
@@ -78,9 +82,9 @@ class ProxyTest(unittest.TestCase):
         return [json.loads(line) for line in self.log.read_text().splitlines()]
 
     def test_a_call_is_repeated_logged_and_sent_with_the_providers_key_and_model(self):
-        Provider.replies = [429, 503]
+        Provider.replies = [429, 402, 503]
         self.assertIn('[DONE]', self.call())
-        self.assertEqual([key for key, _ in Provider.seen], ['Bearer provider-key'] * 3)
+        self.assertEqual([key for key, _ in Provider.seen], ['Bearer provider-key'] * 4)
         self.assertEqual(Provider.seen[-1][1]['model'], 'real-model')
         self.assertTrue(Provider.seen[-1][1]['stream_options']['include_usage'])
         [line] = self.lines()
@@ -89,7 +93,12 @@ class ProxyTest(unittest.TestCase):
         self.assertEqual([line[k] for k in ('input_tokens', 'cached_tokens', 'output_tokens', 'reasoning_tokens')],
                          [70, 60, 9, 5])
         self.assertEqual(line['provider_usage'], USAGE)
-        self.assertEqual((self.upstream.total['retries'], self.upstream.total['cost'], self.upstream.running), (2, 0.25, 0))
+        self.assertEqual((self.upstream.total['retries'], self.upstream.total['cost'], self.upstream.running), (3, 0.25, 0))
+
+    def test_an_error_inside_a_stream_is_passed_on_and_logged(self):
+        Provider.replies = [200.5]
+        self.assertIn('"finish_reason": "error"', self.call())
+        self.assertEqual([line['status'] for line in self.lines()], ['error 502'])
 
     def test_a_refusal_reaches_the_caller_without_the_key(self):
         Provider.replies = [400]
@@ -109,6 +118,8 @@ class ProxyTest(unittest.TestCase):
         upstream = driver.Upstream({'API_KEY': 'k', 'PROVIDER': 'deepinfra/fp8'}, self.log)
         body = json.loads(upstream.body({'stream': True}))
         self.assertEqual(body['provider'], {'order': ['deepinfra/fp8'], 'allow_fallbacks': False})
+        upstream.provider = 'deepinfra/fp8,parasail/fp8'
+        self.assertEqual(json.loads(upstream.body({}))['provider']['order'], ['deepinfra/fp8', 'parasail/fp8'])
 
 
 class DriverTest(unittest.TestCase):

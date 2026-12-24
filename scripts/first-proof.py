@@ -15,7 +15,8 @@ Settings (environment):
   API_KEY       key for BASE_URL (required). OPENROUTER_API_KEY works too
   BASE_URL      Chat Completions endpoint (default https://openrouter.ai/api/v1)
   MODEL         model identifier there (default deepseek/deepseek-v4.1-flash-1214)
-  PROVIDER      the one OpenRouter host to use, for example deepinfra/fp8 (default: none pinned)
+  PROVIDER      the OpenRouter host to use, for example deepinfra/fp8, or several with commas, tried in this order
+                (default: any host). It must allow replies of 262,144 tokens
   MAX_REQUESTS  model calls at once (default 96)
   HOURS         wall clock for everything (default 23.5, so that the last answers are out before the 24-hour limit)
   JOBS, SEEDS, ONESHOT, ONESHOT_JOBS, REVISIONS, PAPERS, DEFINITIONS, EFFORT, ...   as in firstproof-run.sh
@@ -39,7 +40,8 @@ SCRIPTS = Path(__file__).resolve().parent
 BLANK = (SCRIPTS.parent / 'examples/firstproof/blank.tex').read_text()
 ALIAS = 'deepseek-flash'      # what the harness calls the model
 RETRY_SECONDS = 1200          # how long the proxy keeps trying before the caller sees the error
-RETRIED = {408, 409, 425, 429, 500, 502, 503, 504, 520, 522, 524, 529}
+# OpenRouter sends 402 also while the running calls fill the spending budget, and 404 while the pinned host is away.
+RETRIED = {401, 402, 404, 408, 409, 425, 429, 500, 502, 503, 504, 520, 522, 524, 529}
 MIRROR, HEARTBEAT = 10, 60
 DEFAULTS = {'JOBS': '20', 'SEEDS': '3', 'DEFINITIONS': '1', 'ONESHOT': '32', 'ONESHOT_JOBS': '24', 'REVISIONS': '2',
             'PAPERS': '1'}
@@ -84,7 +86,7 @@ class Upstream:
         if 'openrouter.ai' in self.url:
             request['usage'] = {'include': True}
             if self.provider:
-                request['provider'] = {'order': [self.provider], 'allow_fallbacks': False}
+                request['provider'] = {'order': self.provider.split(','), 'allow_fallbacks': False}
         return json.dumps(request).encode()
 
     def open(self, body):
@@ -161,7 +163,7 @@ def handler(upstream, token):
                     upstream.count(running=-1)
 
         def forward(self, step, started, body):
-            usage = provider = model = None
+            usage = provider = model = failed = None
             try:
                 response = upstream.open(body)
             except urllib.error.HTTPError as error:
@@ -182,15 +184,17 @@ def handler(upstream, token):
                         self.wfile.write(line)
                         if line.strip():
                             self.wfile.flush()
-                        # Only the last events carry a usage report. Skip the work for all the others.
-                        if b'"usage"' in line or provider is None and line.startswith(b'data: {'):
+                        # Only the last events carry a usage report or an error. Skip the work for all the others.
+                        if b'"usage"' in line or b'"error"' in line or provider is None and line.startswith(b'data: {'):
                             try:
                                 event = json.loads(line.removeprefix(b'data:'))
                             except ValueError:
                                 continue
                             provider, model = event.get('provider') or provider or '', event.get('model') or model
                             usage = event.get('usage') or usage
-                    status = 'ok' if usage else 'no usage'
+                            if isinstance(event.get('error'), dict):
+                                failed = f"error {event['error'].get('code')}"
+                    status = failed or ('ok' if usage else 'no usage')
                 except OSError:
                     pass  # either side hung up, and the caller repeats the call if it still needs it
             upstream.record(step, started, usage, provider, model, status)
@@ -252,14 +256,13 @@ def main():
             'calls_waiting': upstream.waiting, **total}, indent=1) + '\n')
 
     log = open(output / 'run.log', 'a', buffering=1)
-    child, starts, beat = None, 0, 0
+    child, beat = None, 0
     while not stop.is_set() and time.time() < end:
         if child is None:
-            starts += 1
             child = subprocess.Popen(command, env=child_env, stdin=subprocess.DEVNULL, stdout=log, stderr=log,
                                      start_new_session=True)
         elif child.poll() is not None:
-            if child.returncode == 0 or starts == 20:
+            if child.returncode == 0:
                 break
             print(stamp(), f'the run ended with status {child.returncode}, starting it again', file=log)
             stop.wait(60)

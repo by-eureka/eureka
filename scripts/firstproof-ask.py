@@ -52,6 +52,7 @@ CRITICS, CHECKERS = 2, 3
 ROOM, EXTRA = 64, 40
 ROUNDS, SEARCHES, RESULTS, PICKS, QUOTES, ROOM_FOR_QUOTES = 2, 8, 8, 6, 8, 60_000
 CITED, SOURCES = 5, 4
+SILENT = 3  # empty replies in a row that are taken for an answer
 REPAIR = '''This LaTeX document fails an offline check. Fix only what the log reports. Change no mathematics, load no \
 packages beyond the ones in the preamble below, and stay within 20 pages. Reply with the whole document and nothing else.
 
@@ -129,17 +130,23 @@ class Model:
                 for choice in json.loads(data).get('choices', []):
                     text.append(choice.get('delta', {}).get('content') or '')
                     finish = choice.get('finish_reason') or finish
-        if finish is None:
+        # An error in the middle of a stream has the finish reason "error". Saved as an empty reply, it would count as a
+        # rejection or a failed article.
+        if finish in (None, 'error'):
             raise ConnectionError('the stream ended early')
-        return ''.join(text) if finish == 'stop' else ''
+        return ''.join(text) if finish == 'stop' else None
 
     def reply(self, path, prompt, effort, tokens):
-        """The saved reply, or a new one. Empty if the model ran out of tokens or the request is refused."""
-        wait = self.args.retry_seconds
+        """The saved reply, or a new one. Empty if the model ran out of tokens, stopped three times without a word, or the
+        request is refused."""
+        wait, silent = self.args.retry_seconds, 0
         while not path.exists():
             try:
                 step = path.with_suffix('').relative_to(self.args.out).as_posix()
-                save(path, self.request(prompt, effort, tokens, step))
+                text = self.request(prompt, effort, tokens, step)
+                silent += text is not None and not text.strip()
+                if text is None or text.strip() or silent == SILENT:
+                    save(path, (text or '').strip() and text)
             except urllib.error.HTTPError as error:
                 if error.code in (400, 413, 422):
                     say(path, f'refused with HTTP {error.code}')

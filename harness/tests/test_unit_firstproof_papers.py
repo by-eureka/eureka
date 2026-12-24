@@ -219,6 +219,21 @@ class Papers(unittest.TestCase):
             self.assertEqual(('misquotes' in report, 'It says polynomial.' in report), (expected, expected))
             self.assertEqual(left, [])
 
+    def test_only_a_finished_reply_is_kept(self):
+        """A stream that breaks or stays empty is asked for again. One that ran out of tokens is not."""
+        def stream(content, finish):
+            event = {'choices': [{'delta': {'content': content}, 'finish_reason': finish}]}
+            return io.BytesIO(f': OPENROUTER PROCESSING\n\ndata: {json.dumps(event)}\n\n'.encode())
+        key = self.path / 'key'
+        key.write_text('k')
+        args = types.SimpleNamespace(out=self.path, api_key_file=key, base_url='http://127.0.0.1:1/v1', model='m', retry_seconds=0)
+        for number, (streams, expected) in enumerate([([('half', None), ('VERDICT', 'error'), ('', 'stop'), ('fine', 'stop')], 'fine'),
+                                                      ([('half', 'length')], ''), ([(' ', 'stop')] * 3, '')]):
+            model, left = ask.Model(args), list(streams)
+            model.open = lambda *_, **__: stream(*left.pop(0))
+            self.assertEqual(model.reply(self.path / f'{number}.md', 'p', 'low', 9), expected)
+            self.assertEqual(left, [])
+
 
 if __name__ == '__main__':
     unittest.main()
