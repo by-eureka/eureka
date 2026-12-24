@@ -122,9 +122,12 @@ impl std::fmt::Display for Rejection {
 
 impl std::error::Error for Rejection {}
 
+/// Generous, because a busy machine takes several times as long as an idle one.
+const LIMIT: Duration = Duration::from_secs(3600);
+
 async fn checked(spec: &SandboxSpec, root: &Path, label: &str, argv: &[&str]) -> Result<String> {
     let sandbox = Sandbox::create(spec, label, root).await?;
-    let result = sandbox.timed_command(argv, Duration::from_secs(600)).await;
+    let result = sandbox.timed_command(argv, LIMIT).await;
     sandbox.close().await?;
     let log = result?;
     if log.ends_with("--- exit status: 1 ---") {
@@ -147,11 +150,12 @@ fn spec(packages: PathBuf, image: &str, root: &Path, library: Library) -> Sandbo
             "swarm-audit-{}",
             root.file_name().unwrap().to_string_lossy()
         ),
-        // Replay imports the library again in a clean environment. A full
-        // Mathlib closure needs the same envelope as the proof worker.
+        // Replay checks every module of the proof in one process, on top of the
+        // library. A proof with computed certificates needed 13.3 GiB, more than any
+        // of its workers. This is only a limit, and here a finished proof is at stake.
         memory_mib: match library {
             Library::Core => 4096,
-            Library::Mathlib | Library::TauCeti => 12 * 1024,
+            Library::Mathlib | Library::TauCeti => 32 * 1024,
         },
         cpus: 2.,
         pids: 256,
