@@ -732,6 +732,41 @@ async fn a_draft_cannot_import_the_workspace_challenge() -> Result<()> {
 }
 
 #[tokio::test]
+async fn a_draft_names_smooth_or_analytic_instead_of_top() -> Result<()> {
+    let a = Attempt::new().await;
+    let draft = FinishReport(Workflow::Autoformalize);
+    let ready = json!({"readiness":{"save_ready":true}});
+    a.replies(json!([reply("lean_sync", json!({}), ready)]));
+    let note = json!({"note":"draft ready"});
+    let main = a.ctx.root.join("Main.lean");
+    for (bad, name) in [
+        ("(hu : ContDiffOn ℝ ⊤ u Ω)", "ContDiffOn"),
+        ("(hu : ContDiff ℝ (⊤ : WithTop ℕ∞) u)", "ContDiff"),
+        ("ContDiffAt ℝ\n  ⊤ f x", "ContDiffAt"),
+        (
+            "ContMDiff (model n) (modelWithCornersSelf ℝ ℝ) (⊤) f",
+            "ContMDiff",
+        ),
+        ("[IsManifold 𝓘(ℝ, Model n) ⊤ M]", "IsManifold"),
+        ("[IsManifold I ⊤]", "IsManifold"),
+    ] {
+        fs::write(&main, format!("import Mathlib\n\ntheorem t {bad}\n"))?;
+        let error = a.call(&draft, note.clone()).await.unwrap_err().to_string();
+        assert!(
+            error.contains(&format!("Main.lean:3 gives {name} the smoothness ⊤")),
+            "{error}"
+        );
+        assert!(a.ctx.ending.lock().unwrap().is_none());
+    }
+    fs::write(
+        &main,
+        "ContDiff ℝ ∞ f ∧ ContDiffOn ℝ ω f ⊤ ∧ ContDiff ℝ (⊤ : ℕ∞) f ∧ ContDiff ℝ ((⊤ : ℕ∞) : \
+         WithTop ℕ∞) f\nMyContDiff ℝ ⊤ ∧ (ContDiff ℝ) ⊤ ∧ ContDiffOn ℝ 2 f s ∧ g < ⊤\n",
+    )?;
+    a.call(&draft, note).await.map(drop)
+}
+
+#[tokio::test]
 async fn drafts_require_all_declared_files_to_be_ready_and_reviews_can_report_findings() {
     let a = Attempt::new().await;
     let draft = FinishReport(Workflow::Formalize);

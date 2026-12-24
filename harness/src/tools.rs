@@ -821,11 +821,19 @@ impl Tool for FinishReport {
             if self.0.drafts_source() {
                 for file in &ctx.proof_files {
                     let bytes = ctx.sandbox.read_file(&ctx.root, file, MAX_READ).await?;
+                    let text = std::str::from_utf8(&bytes)?;
                     anyhow::ensure!(
-                        !imports_challenge(std::str::from_utf8(&bytes)?),
+                        !imports_challenge(text),
                         "{file} imports Proofs.Challenge, which exists only in this workspace. \
                          Copy the declarations you need into {file} and remove the import."
                     );
+                    if let Some((line, name)) = top_smoothness(text) {
+                        anyhow::bail!(
+                            "{file}:{line} gives {name} the smoothness ⊤, which means analytic in \
+                             Mathlib. Add `open scoped ContDiff` and write ∞ for smooth (C^∞) or \
+                             ω for analytic, whichever the source says."
+                        );
+                    }
                     let sync = ctx
                         .beam
                         .call("lean_sync", &json!({"path":file.as_str()}))
@@ -854,6 +862,69 @@ fn imports_challenge(text: &str) -> bool {
             .skip_while(|word| matches!(*word, "public" | "meta"));
         words.next() == Some("import")
             && words.find(|word| *word != "all") == Some("Proofs.Challenge")
+    })
+}
+
+/// Smoothness in Mathlib runs over `WithTop ℕ∞`, whose top is analytic, one step above
+/// C^∞. Translators write `⊤` for smooth, and the stronger hypothesis reads as faithful
+/// to a reviewer. `(⊤ : ℕ∞)` is C^∞ and passes.
+fn top_smoothness(text: &str) -> Option<(usize, &'static str)> {
+    // The number of arguments before the smoothness.
+    const PREDICATES: [(&str, usize); 12] = [
+        ("ContDiff", 1),
+        ("ContDiffAt", 1),
+        ("ContDiffOn", 1),
+        ("ContDiffWithinAt", 1),
+        ("ContMDiff", 2),
+        ("ContMDiffAt", 2),
+        ("ContMDiffOn", 2),
+        ("ContMDiffWithinAt", 2),
+        ("Diffeomorph", 4),
+        ("IsManifold", 1),
+        ("LieGroup", 1),
+        ("ContMDiffVectorBundle", 0),
+    ];
+    let name_part = |c: char| c.is_alphanumeric() || matches!(c, '_' | '\'' | '.');
+    let mut start = 0;
+    for word in text.split(|c| !name_part(c)) {
+        let end = start + word.len();
+        let found = PREDICATES.iter().find(|(name, _)| *name == word);
+        if let Some((name, before)) = found
+            && let Some(smoothness) = arguments(&text[end..]).nth(*before)
+        {
+            let inner = smoothness.trim_start_matches('(').trim_end_matches(')');
+            let (value, kind) = inner.split_once(':').unwrap_or((inner, ""));
+            if value.trim() == "⊤" && !kind.trim_start().starts_with("ℕ∞") {
+                return Some((text[..end].matches('\n').count() + 1, name));
+            }
+        }
+        start = end + text[end..].chars().next().map_or(0, char::len_utf8);
+    }
+    None
+}
+
+/// The explicit arguments that follow a name, each a word or a bracketed group.
+fn arguments(text: &str) -> impl Iterator<Item = &str> {
+    let mut rest = text;
+    std::iter::from_fn(move || {
+        rest = rest.trim_start();
+        let mut depth = 0usize;
+        let end = rest
+            .char_indices()
+            .find_map(|(at, c)| {
+                match c {
+                    '(' | '[' | '{' | '⟨' => depth += 1,
+                    ')' | ']' | '}' | '⟩' if depth == 0 => return Some(at),
+                    ')' | ']' | '}' | '⟩' => depth -= 1,
+                    _ if depth == 0 && c.is_whitespace() => return Some(at),
+                    _ => {}
+                }
+                None
+            })
+            .unwrap_or(rest.len());
+        let argument;
+        (argument, rest) = rest.split_at(end);
+        (!argument.is_empty()).then_some(argument)
     })
 }
 
