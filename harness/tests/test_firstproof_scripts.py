@@ -44,9 +44,7 @@ esac
 '''
 # The TeX sandbox: three pages, unless the document uses an unknown macro.
 BWRAP = r'''#!/bin/bash
-for arg; do
-    if [[ $arg == */main.tex && -f $arg ]] && grep -q 'unknown' "$arg"; then echo '! Undefined control sequence' >&2; exit 1; fi
-done
+if [[ "$*" == *TECTONIC* ]] && grep -q 'unknown'; then echo '! Undefined control sequence' >&2; exit 1; fi
 printf '\n=== PDF ===\nPages: 3\n' >&2
 '''
 HARNESS = f'''#!{sys.executable}

@@ -26,7 +26,6 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
-import tempfile
 import threading
 import time
 import urllib.error
@@ -54,7 +53,8 @@ packages beyond the ones in the preamble below, and stay within 20 pages. Reply 
 '''
 # The harness compiles its articles in the same sandbox, see harness/src/swarm/latex/writeup/tex.rs.
 BUILD = '''
-/tectonic --untrusted --only-cached --keep-logs -o . /in/main.tex >&2
+/usr/bin/cat > main.tex
+"$TECTONIC" --untrusted --only-cached --keep-logs -o . main.tex >&2
 /usr/bin/cat main.log >&2
 printf '\\n=== PDF ===\\n' >&2
 /usr/bin/pdfinfo main.pdf >&2
@@ -96,7 +96,7 @@ class Model:
         except (OSError, ValueError, KeyError, TypeError):
             return None
 
-    def request(self, prompt, effort, tokens):
+    def request(self, prompt, effort, tokens, step):
         body = {'model': self.args.model, 'stream': True, 'max_tokens': tokens,
                 'messages': [{'role': 'user', 'content': prompt}]}
         if effort:
@@ -104,7 +104,8 @@ class Model:
         # The local server gets a new key whenever it starts, so read the file each time.
         key = self.args.api_key_file.read_text().strip()
         request = urllib.request.Request(self.args.base_url.rstrip('/') + '/chat/completions', json.dumps(body).encode(),
-                                         {'Authorization': f'Bearer {key}', 'Content-Type': 'application/json'})
+                                         {'Authorization': f'Bearer {key}', 'Content-Type': 'application/json',
+                                          **({'X-Step': step} if self.local else {})})
         text, finish = [], None
         with self.open(request, timeout=3600) as stream:
             for line in stream:
@@ -123,7 +124,7 @@ class Model:
         wait = self.args.retry_seconds
         while not path.exists():
             try:
-                save(path, self.request(prompt, effort, tokens))
+                save(path, self.request(prompt, effort, tokens, '/'.join(path.with_suffix('').parts[-3:])))
             except urllib.error.HTTPError as error:
                 if error.code in (400, 413, 422):
                     say(path, f'refused with HTTP {error.code}')
@@ -181,23 +182,20 @@ def article(reply):
 
 def problem(tex):
     """What is wrong with the document, or an empty string. The text comes from a model, so it compiles in a sandbox."""
-    with tempfile.TemporaryDirectory() as temp:
-        source = Path(temp, 'main.tex')
-        source.write_text(tex)
-        command = ['prlimit', '--cpu=20', '--as=1610612736', '--fsize=33554432', '--', 'bwrap', '--new-session',
-                   '--unshare-all', '--die-with-parent', '--clearenv', '--setenv', 'HOME', '/home/check',
-                   '--setenv', 'PATH', '/usr/bin', '--setenv', 'LC_ALL', 'C', '--symlink', 'usr/lib', '/lib']
-        for path in SHARED:
-            command += ['--ro-bind-try', path, path]
-        cache = Path(os.environ.get('XDG_CACHE_HOME') or Path.home() / '.cache', 'tectonic').resolve()
-        command += ['--dev', '/dev', '--ro-bind', str(cache), '/home/check/.cache/tectonic',
-                    '--ro-bind', str(Path(shutil.which('tectonic')).resolve()), '/tectonic',
-                    '--ro-bind', str(source), '/in/main.tex', '--size', '100663296', '--tmpfs', '/tmp',
-                    '--chdir', '/tmp', '--', '/usr/bin/sh', '-ec', BUILD]
-        try:
-            done = subprocess.run(command, stdin=subprocess.DEVNULL, capture_output=True, timeout=35)
-        except subprocess.TimeoutExpired:
-            return 'The document took too long to compile.'
+    cache = str(Path(os.environ.get('XDG_CACHE_HOME') or Path.home() / '.cache', 'tectonic').resolve())
+    tectonic = str(Path(shutil.which('tectonic')).resolve())
+    command = ['prlimit', '--cpu=20', '--as=1610612736', '--fsize=33554432', '--', 'bwrap', '--new-session',
+               '--unshare-all', '--die-with-parent', '--clearenv', '--setenv', 'HOME', '/tmp/home',
+               '--setenv', 'PATH', '/usr/bin', '--setenv', 'LC_ALL', 'C', '--setenv', 'TECTONIC', tectonic,
+               '--setenv', 'XDG_CACHE_HOME', str(Path(cache).parent), '--symlink', 'usr/lib', '/lib']
+    for path in SHARED:
+        command += ['--ro-bind-try', path, path]
+    command += ['--dev', '/dev', '--size', '100663296', '--tmpfs', '/tmp', '--ro-bind', cache, cache,
+                '--ro-bind', tectonic, tectonic, '--chdir', '/tmp', '--', '/usr/bin/sh', '-ec', BUILD]
+    try:
+        done = subprocess.run(command, input=tex.encode(), capture_output=True, timeout=35)
+    except subprocess.TimeoutExpired:
+        return 'The document took too long to compile.'
     log = done.stderr.decode(errors='replace')
     if done.returncode:
         return log[-4000:] or 'The document does not compile.'

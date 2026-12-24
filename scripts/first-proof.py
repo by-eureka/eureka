@@ -1,0 +1,283 @@
+#!/usr/bin/env python3
+"""Answer First Proof's input.json inside the submission container (harness/deploy/first-proof.Dockerfile).
+
+    first-proof.py INPUT.json OUTPUT_DIR
+
+OUTPUT_DIR gets one <id>.tex per problem from the first second on: "No solution claimed." until an article passes
+its checks. It also gets tokens.jsonl (one line per model call: step, model, provider, input, cached, output and
+reasoning tokens, and the provider's own usage report), progress.json (rewritten every minute) and run.log.
+
+The work is done by firstproof-run.sh. Its model calls go through a proxy in this process. The proxy listens on
+127.0.0.1 only, and it alone holds the provider's key. It pins the host, limits the calls at once, repeats a call that
+the provider turned away, and writes tokens.jsonl.
+
+Settings (environment):
+  API_KEY       key for BASE_URL (required). OPENROUTER_API_KEY works too
+  BASE_URL      Chat Completions endpoint (default https://openrouter.ai/api/v1)
+  MODEL         model identifier there (default deepseek/deepseek-v4.1-flash-1214)
+  PROVIDER      the one OpenRouter host to use, for example deepinfra/fp8 (default: none pinned)
+  MAX_REQUESTS  model calls at once (default 96)
+  HOURS         wall clock for everything (default 23.5, so that the last answers are out before the 24-hour limit)
+  JOBS, SEEDS, ONESHOT, ONESHOT_JOBS, DEFINITIONS, EFFORT, ...   as in firstproof-run.sh
+"""
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import hmac
+import json
+import os
+from pathlib import Path
+import random
+import secrets
+import signal
+import subprocess
+import sys
+import threading
+import time
+import urllib.error
+import urllib.request
+
+SCRIPTS = Path(__file__).resolve().parent
+BLANK = (SCRIPTS.parent / 'examples/firstproof/blank.tex').read_text()
+ALIAS = 'deepseek-flash'      # what the harness calls the model
+RETRY_SECONDS = 1200          # how long the proxy keeps trying before the caller sees the error
+RETRIED = {408, 409, 425, 429, 500, 502, 503, 504, 520, 522, 524, 529}
+MIRROR, HEARTBEAT = 10, 60
+DEFAULTS = {'JOBS': '20', 'SEEDS': '3', 'DEFINITIONS': '1', 'ONESHOT': '64', 'ONESHOT_JOBS': '24'}
+
+
+def save(path, text):
+    part = path.with_name(f'.{path.name}.part')
+    part.write_text(text)
+    part.replace(path)
+
+
+def stamp():
+    return time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())
+
+
+class Upstream:
+    """The provider, with the counters that progress.json shows."""
+
+    def __init__(self, env, log):
+        self.key = env.get('API_KEY') or env.get('OPENROUTER_API_KEY') or sys.exit('set API_KEY')
+        self.url = env.get('BASE_URL', 'https://openrouter.ai/api/v1').rstrip('/')
+        self.model = env.get('MODEL', 'deepseek/deepseek-v4.1-flash-1214')
+        self.provider = env.get('PROVIDER', '')
+        self.slots = threading.Semaphore(int(env.get('MAX_REQUESTS', '96')))
+        self.log, self.lock = open(log, 'a', buffering=1), threading.Lock()
+        self.running = self.waiting = 0
+        self.total = {'calls': 0, 'failed': 0, 'retries': 0, 'input_tokens': 0, 'cached_tokens': 0, 'output_tokens': 0,
+                      'reasoning_tokens': 0, 'cost': 0.0}
+
+    def count(self, **changes):
+        with self.lock:
+            for name, change in changes.items():
+                if name in self.total:
+                    self.total[name] += change
+                else:
+                    setattr(self, name, getattr(self, name) + change)
+
+    def body(self, request):
+        request['model'] = self.model
+        if request.get('stream'):
+            request['stream_options'] = {'include_usage': True}
+        if 'openrouter.ai' in self.url:
+            request['usage'] = {'include': True}
+            if self.provider:
+                request['provider'] = {'order': [self.provider], 'allow_fallbacks': False}
+        return json.dumps(request).encode()
+
+    def open(self, body):
+        """The open response. A call the provider turned away is repeated, because nothing was generated yet."""
+        end, wait = time.monotonic() + RETRY_SECONDS, 2
+        while True:
+            request = urllib.request.Request(self.url + '/chat/completions', body, {
+                'Authorization': f'Bearer {self.key}', 'Content-Type': 'application/json', 'Accept': 'text/event-stream'})
+            try:
+                return urllib.request.urlopen(request, timeout=1800)
+            except urllib.error.HTTPError as error:
+                if error.code not in RETRIED or time.monotonic() > end:
+                    raise
+                after = error.headers.get('Retry-After', '')
+                error.close()
+            except OSError:
+                if time.monotonic() > end:
+                    raise
+                after = ''
+            self.count(retries=1)
+            time.sleep(min(int(after), 120) if after.isdigit() else wait * random.uniform(0.5, 1.5))
+            wait = min(wait * 2, 60)
+
+    def record(self, step, started, usage, provider, model, status):
+        usage = usage or {}
+        prompt, completion = usage.get('prompt_tokens_details') or {}, usage.get('completion_tokens_details') or {}
+        tokens = {'input_tokens': usage.get('prompt_tokens') or 0,
+                  'cached_tokens': prompt.get('cached_tokens') or usage.get('prompt_cache_hit_tokens') or 0,
+                  'output_tokens': usage.get('completion_tokens') or 0,
+                  'reasoning_tokens': completion.get('reasoning_tokens') or usage.get('reasoning_tokens') or 0}
+        self.count(calls=1, failed=status != 'ok', cost=usage.get('cost') or 0, **tokens)
+        line = json.dumps({'timestamp_utc': stamp(), 'seconds': round(time.time() - started, 1), 'step': step,
+                           'model': model or self.model, 'provider': provider or self.provider or self.url,
+                           'status': status, **tokens, 'provider_usage': usage})
+        with self.lock:
+            self.log.write(line + '\n')
+
+
+def handler(upstream, token):
+    class Proxy(BaseHTTPRequestHandler):
+        def log_message(self, *_):
+            pass
+
+        def allowed(self):
+            sent = self.headers.get('Authorization', '')
+            if hmac.compare_digest(sent.encode(), f'Bearer {token}'.encode()):
+                return True
+            self.answer(401, {'error': 'unauthorized'})
+            return False
+
+        def answer(self, status, value):
+            data = json.dumps(value).encode()
+            self.send_response(status)
+            self.send_header('Content-Type', 'application/json')
+            self.send_header('Content-Length', str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+        def do_GET(self):
+            if self.allowed():  # firstproof-ask.py starts extra samples while this load is low
+                self.answer(200, {'loads': [{'num_running_reqs': upstream.running, 'num_waiting_reqs': upstream.waiting}]})
+
+        def do_POST(self):
+            if not self.allowed():
+                return
+            request = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+            step, started = self.headers.get('X-Step', 'swarm'), time.time()
+            upstream.count(waiting=1)
+            with upstream.slots:
+                upstream.count(waiting=-1, running=1)
+                try:
+                    self.forward(step, started, upstream.body(request))
+                finally:
+                    upstream.count(running=-1)
+
+        def forward(self, step, started, body):
+            usage = provider = model = None
+            try:
+                response = upstream.open(body)
+            except urllib.error.HTTPError as error:
+                text = error.read(4000).decode(errors='replace').replace(upstream.key, '[key]')
+                upstream.record(step, started, None, None, None, f'HTTP {error.code}')
+                print(stamp(), step, f'HTTP {error.code}', text[:500], flush=True)
+                return self.answer(error.code, {'error': {'code': error.code, 'message': text}})
+            except OSError as error:
+                upstream.record(step, started, None, None, None, type(error).__name__)
+                return self.answer(502, {'error': {'code': 502, 'message': type(error).__name__}})
+            status = 'cut off'
+            with response:
+                self.send_response(200)
+                self.send_header('Content-Type', response.headers.get('Content-Type', 'text/event-stream'))
+                self.end_headers()  # HTTP/1.0: the end of the connection ends the stream
+                try:
+                    for line in response:
+                        self.wfile.write(line)
+                        if line.strip():
+                            self.wfile.flush()
+                        # Only the last events carry a usage report. Skip the work for all the others.
+                        if b'"usage"' in line or provider is None and line.startswith(b'data: {'):
+                            try:
+                                event = json.loads(line.removeprefix(b'data:'))
+                            except ValueError:
+                                continue
+                            provider, model = event.get('provider') or provider or '', event.get('model') or model
+                            usage = event.get('usage') or usage
+                    status = 'ok' if usage else 'no usage'
+                except OSError:
+                    pass  # either side hung up, and the caller repeats the call if it still needs it
+            upstream.record(step, started, usage, provider, model, status)
+
+    return Proxy
+
+
+def main():
+    source, output = Path(sys.argv[1]), Path(sys.argv[2])
+    env = {**DEFAULTS, **os.environ}
+    clock = time.time()
+    output.mkdir(parents=True, exist_ok=True)
+    problems = json.loads(source.read_text())['problems']
+    # The model sees neutral names. An id becomes a file name, so it must not leave the directory.
+    names = {f'problem-{number:02d}.tex': str(problem['id']) for number, problem in enumerate(problems, 1)}
+    for problem in names.values():
+        if not problem or problem.startswith('.') or '/' in problem:
+            sys.exit(f'unusable problem id {problem!r}')
+        if not (output / f'{problem}.tex').exists():
+            save(output / f'{problem}.tex', BLANK)
+
+    work = Path(env.get('WORK_ROOT', '/var/tmp/eureka'))
+    work.mkdir(mode=0o700, parents=True, exist_ok=True)
+    (work / 'questions').mkdir(exist_ok=True)
+    for name, problem in zip(names, problems):
+        (work / 'questions' / name).write_text(problem['latex'])
+    upstream, token = Upstream(env, output / 'tokens.jsonl'), secrets.token_hex(32)
+    server = ThreadingHTTPServer(('127.0.0.1', 0), handler(upstream, token))
+    server.daemon_threads = True
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    key = work / 'key'
+    key.touch(mode=0o600)
+    key.write_text(token)
+
+    # The provider's key stays in this process.
+    child_env = {name: value for name, value in env.items() if name not in ('API_KEY', 'OPENROUTER_API_KEY')}
+    child_env.update(BEAM_IMAGE='local', WORK=str(work / 'work'),
+                     BUDGET_SECONDS=str(int(float(env.get('HOURS', '23.5')) * 3600)))
+    command = ['bash', str(SCRIPTS / 'firstproof-run.sh'), '--base-url', f'http://127.0.0.1:{server.server_port}/v1',
+               '--api-key-file', str(key), '--model', ALIAS, str(work / 'questions'), str(work / 'answers')]
+    end = clock + int(child_env['BUDGET_SECONDS'])
+    stop = threading.Event()
+    for number in (signal.SIGTERM, signal.SIGINT):
+        signal.signal(number, lambda *_: stop.set())
+
+    def mirror():
+        for name, problem in names.items():
+            found, target = work / 'answers' / name, output / f'{problem}.tex'
+            if found.exists() and (text := found.read_text()) and text != target.read_text():
+                save(target, text)
+
+    def progress(status):
+        answered = sum((output / f'{problem}.tex').read_text() != BLANK for problem in names.values())
+        with upstream.lock:
+            total = {**upstream.total, 'cost': round(upstream.total['cost'], 2)}
+        save(output / 'progress.json', json.dumps({
+            'timestamp_utc': stamp(), 'status': f'{answered}/{len(names)} solutions written, {status}',
+            'hours': round((time.time() - clock) / 3600, 2), 'calls_running': upstream.running,
+            'calls_waiting': upstream.waiting, **total}, indent=1) + '\n')
+
+    log = open(output / 'run.log', 'a', buffering=1)
+    child, starts, beat = None, 0, 0
+    while not stop.is_set() and time.time() < end:
+        if child is None:
+            starts += 1
+            child = subprocess.Popen(command, env=child_env, stdin=subprocess.DEVNULL, stdout=log, stderr=log,
+                                     start_new_session=True)
+        elif child.poll() is not None:
+            if child.returncode == 0 or starts == 20:
+                break
+            print(stamp(), f'the run ended with status {child.returncode}, starting it again', file=log)
+            stop.wait(60)
+            child = None
+            continue
+        mirror()
+        if time.time() > beat + HEARTBEAT:
+            beat = time.time()
+            progress('working')
+        stop.wait(MIRROR)
+    if child is not None and child.poll() is None:
+        child.terminate()  # it copies the last finished articles
+        try:
+            child.wait(90 if not stop.is_set() else 8)
+        except subprocess.TimeoutExpired:
+            os.killpg(child.pid, signal.SIGKILL)
+    mirror()
+    progress('finished')
+
+
+if __name__ == '__main__':
+    main()

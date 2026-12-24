@@ -1,0 +1,7 @@
+{
+  "instance_type": "r7i.2xlarge",
+  "timeout_minutes": 1440,
+  "storage_gb": 200,
+  "env_vars": true,
+  "rationale": "No GPU: an open-weight model is called at a public provider. About 20 Lean processes check proofs at the same time and hold 2 to 5 GB each, so the run needs the 64 GB of an r7i.2xlarge. 200 GB holds the Docker build (Mathlib is copied between build stages) and the workspaces and logs of a 24-hour run."
+}

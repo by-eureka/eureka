@@ -2,7 +2,8 @@
 # Everything a run needs lives in STATE, apart from the packages listed in docs/firstproof-offline.md.
 STATE=$(realpath -m -- "${STATE:-$(dirname "${BASH_SOURCE[0]}")/../runs/firstproof}")
 PACKAGES=$STATE/packages
-BEAM_IMAGE=eureka-lean:firstproof
+# The submission container sets this to `local`: attempts then run without Docker, see harness/src/confine.rs.
+BEAM_IMAGE=${BEAM_IMAGE:-eureka-lean:firstproof}
 export ELAN_HOME=$STATE/elan CARGO_TARGET_DIR=$STATE/target XDG_CACHE_HOME=$STATE/tex-cache
 unset IMAGE EUREKA_DETECTOR
 source "$(dirname "${BASH_SOURCE[0]}")/env.sh"
@@ -27,6 +28,7 @@ image_archive() {
 }
 
 load_image() {
+    [ "$1" != local ] || return 0
     docker image inspect "$1" >/dev/null 2>&1 || docker load --quiet --input "$(image_archive "$1")" >/dev/null
 }
 

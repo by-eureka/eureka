@@ -120,8 +120,13 @@ collect() {
 }
 
 # A killed harness leaves its Lean sandboxes behind. All of them mount these packages.
+# Local ones are processes of high user ids, which harness/src/confine.rs hands out.
 sweep() {
     local id
+    if [ "$BEAM_IMAGE" = local ]; then
+        ps -eo pid=,uid= | awk '$2 >= 268435456 { print $1 }' | xargs -r kill -KILL 2>/dev/null || true
+        return 0
+    fi
     for id in $(docker ps -aq --filter label=harness.run); do
         if docker inspect --format '{{range .Mounts}}{{.Source}} {{end}}' "$id" | grep -qF "$PACKAGES "; then
             docker rm -f "$id" >/dev/null
@@ -210,13 +215,16 @@ finish() {
 }
 
 [ -s "$STATE/manifest.json" ] || die "$STATE is not prepared; run scripts/firstproof-prepare.sh first"
-need docker jq git curl prlimit pdfinfo tectonic setpriv flock
+need jq git curl prlimit pdfinfo tectonic setpriv flock
 [ "${ONESHOT:-0}" -eq 0 ] && [ "${DEFINITIONS:-0}" -eq 0 ] || need python3
 need_harness
-docker info >/dev/null || die "cannot use Docker as $(id -un)"
+if [ "$BEAM_IMAGE" != local ] || [ -z "$hosted" ]; then
+    need docker
+    docker info >/dev/null || die "cannot use Docker as $(id -un)"
+fi
 systemd-run --user --wait --pipe --quiet true ||
     die "the verifier needs a systemd user session; try: loginctl enable-linger $(id -un)"
-bwrap --unshare-all --ro-bind / / true || die "bubblewrap needs unprivileged user namespaces"
+bwrap --unshare-all --ro-bind / / -- true || die "bubblewrap needs unprivileged user namespaces"
 
 mkdir -p -- "$work"
 chmod 700 "$work"
