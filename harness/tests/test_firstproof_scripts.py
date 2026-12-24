@@ -300,7 +300,7 @@ class Run(Scripts):
             def do_POST(self):
                 body = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
                 prompt = body['messages'][0]['content']
-                kind = ('check' if '<claim>' in prompt else 'critic' if 'ERROR: found' in prompt
+                kind = ('revise' if '<report>' in prompt else 'check' if '<claim>' in prompt else 'critic' if 'ERROR: found' in prompt
                         else 'referee' if '<submission>' in prompt else 'repair' if '<log>' in prompt
                         else 'define' if '<question>' in prompt else 'write')
                 test.prompts.append((kind, body['reasoning_effort'], prompt))
@@ -309,7 +309,7 @@ class Run(Scripts):
                     time.sleep(1)
                     test.peak = max(test.peak, len(open_requests))
                     open_requests.discard(self)
-                reply = {'write': f'```latex\n{article}```', 'repair': prompt.partition('<document>\n')[2].partition('\n</document>')[0].replace(
+                reply = {'write': f'```latex\n{article}```', 'revise': article.replace('A proof', 'A better proof'), 'repair': prompt.partition('<document>\n')[2].partition('\n</document>')[0].replace(
                              r'\unknown', 'A repaired proof.', 1),
                          'define': '' if 'b c.tex' in prompt else 'A widget is a gadget.'}.get(kind)
                 if kind == 'referee':
@@ -386,6 +386,30 @@ class Run(Scripts):
                           'write', *['referee'] * 8, 'critic', *['check'] * 3, 'critic'])
         self.assertIn('Lemma 2 is false.', self.prompts[10][2])
         self.assertIn('a.tex 0 turned down by critic 1', (self.work / 'oneshot.log').read_text())
+        self.assertIn('answered a.tex in plain language', result.stdout)
+
+    def test_a_rejected_article_goes_back_to_its_author_with_the_report(self):
+        self.prepare(model=False)
+        self.questions.joinpath('b c.tex').unlink()
+        plain = BLANK.replace('No solution claimed.', 'A proof.')
+        # A referee turns down the first version and a critic the second. The third passes.
+        endpoint = self.chat(plain, ['accept', 'reject', *['accept'] * 16])
+        self.claims.extend(['found', 'fatal', 'fatal', 'mistaken'])
+        self.env |= {'ONESHOT': '1', 'REVISIONS': '2'}
+        result = self.run_script(*endpoint, MODE='crash')
+        better = plain.replace('A proof.', 'A better proof.')
+        self.assertEqual({p.name: p.read_text() for p in self.answers.iterdir()}, {'a.tex': better})
+        self.assertEqual([kind for kind, _, _ in self.prompts],
+                         ['write', *['referee'] * 2, 'revise', *['referee'] * 8, 'critic', *['check'] * 3,
+                          'revise', *['referee'] * 8, *['critic'] * 2])
+        first, second = [prompt for kind, _, prompt in self.prompts if kind == 'revise']
+        self.assertIn('VERDICT: reject\nReasons.', first)
+        self.assertIn('A proof.', first)
+        self.assertIn('Lemma 2 is false.', second)
+        self.assertIn('A better proof.', second)
+        log = (self.work / 'oneshot.log').read_text()
+        for line in ['a.tex 0 turned down by referee 2', 'a.tex 0 revision 1 turned down by critic 1', 'a.tex 0 revision 2 accepted']:
+            self.assertIn(line, log)
         self.assertIn('answered a.tex in plain language', result.stdout)
 
     def test_definition_notes_are_written_once_and_then_stay_the_same(self):

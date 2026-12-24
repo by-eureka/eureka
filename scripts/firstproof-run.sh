@@ -23,6 +23,7 @@
 #   DEFINITIONS       1 asks the model for the exact definitions behind each question first (default 0)
 #   ONESHOT           plain-language attempts per question, for the ones without a Lean proof (default 0, off)
 #   ONESHOT_JOBS      requests at once for those (default 24)
+#   REVISIONS         times that a rejected attempt goes back to its author with the report (default 0)
 #   GPUS, PORT        for the local server (default 8 and 30000)
 #   SGLANG_ARGS       replaces the model flags in firstproof-env.sh, split on spaces
 set -euo pipefail
@@ -153,7 +154,8 @@ ask() { # ACTION OUT [OPTION...]
 # Ask for whole articles next to the proof search. It waits out a server that restarts.
 start_helper() {
     [ "${ONESHOT:-0}" -gt 0 ] && [ -z "$helper" ] || return 0
-    ask answer "$work/oneshot" --notes "$work/definitions" --samples "$ONESHOT" --jobs "${ONESHOT_JOBS:-24}" >> "$work/oneshot.log" 2>&1 &
+    ask answer "$work/oneshot" --notes "$work/definitions" --samples "$ONESHOT" --jobs "${ONESHOT_JOBS:-24}" \
+        --revisions "${REVISIONS:-0}" >> "$work/oneshot.log" 2>&1 &
     helper=$!
 }
 

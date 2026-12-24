@@ -9,10 +9,11 @@ the swarm as --references.
 
 "answer" is for questions the swarm cannot prove. Each sample is one reply that has to hold a whole article. It is
 accepted only if it compiles offline, has at most 20 pages, and eight separate referee sessions in a row accept it.
-The first vote against it ends the sample. Then two critics are told that it contains a fatal error and look for it.
-Three checkers judge what a critic reports, and two of them are enough to turn the article down. Lean checks none of
-this. OUT/accepted gets the first accepted article of each question, which also ends its sampling. With --notes DIR the
-author and the readers also get the notes. At most --jobs samples run at once. After two hours a local server that has
+One vote against it is enough. Then two critics are told that it contains a fatal error and look for it. Three checkers
+judge what a critic reports, and two of them are enough to turn the article down. With --revisions N the author gets
+that report and writes a better article, up to N times, and each version goes through all of these checks. Lean checks
+none of this. OUT/accepted gets the first accepted article of each question, which also ends its sampling. With --notes
+DIR the author and the readers also get the notes. At most --jobs samples run at once. After two hours a local server that has
 fewer than 64 requests gets more of them.
 
 Repeat the command to resume. It keeps every finished reply and vote.
@@ -124,7 +125,8 @@ class Model:
         wait = self.args.retry_seconds
         while not path.exists():
             try:
-                save(path, self.request(prompt, effort, tokens, '/'.join(path.with_suffix('').parts[-3:])))
+                step = path.with_suffix('').relative_to(self.args.out).as_posix()
+                save(path, self.request(prompt, effort, tokens, step))
             except urllib.error.HTTPError as error:
                 if error.code in (400, 413, 422):
                     say(path, f'refused with HTTP {error.code}')
@@ -218,36 +220,37 @@ def with_notes(args, name, question):
     return f'{question.strip()}\n\n% Definition notes. They are not part of the question.\n\n{notes.read_text().strip()}'
 
 
-def answer(args, model, name, number):
-    accepted = args.out / 'accepted' / name
-    if accepted.exists():
-        return
-    question = with_notes(args, name, (args.questions / name).read_text())
-    work = args.out / 'samples' / name / f'{number:02d}'
-    tex = article(model.reply(work / 'reply.md', fill((PROMPTS / 'oneshot.md').read_text(), question=question,
-                                                      preamble=PREAMBLE), args.effort, args.max_output_tokens))
+def compiled(args, model, work, reply):
+    """The article in a reply, once it compiles, or an empty string and the reason."""
+    tex = article(reply)
     if not tex:
-        return say(name, number, 'no article')
+        return '', 'no article'
     # TeX stops at the first error, so a document with several needs a repair for each.
     for attempt in range(REPAIRS + 1):
         log = problem(tex) if tex else 'The reply holds no document.'
         if not log:
-            break
+            save(work / 'main.tex', tex)
+            return tex, ''
         save(work / f'compile-{attempt}.log', log)
         if not tex or attempt == REPAIRS:
-            return say(name, number, 'does not compile')
+            break
         tex = article(model.reply(work / f'repair-{attempt}.md', fill(REPAIR, preamble=PREAMBLE, log=log, article=tex),
                                   args.referee_effort, args.max_output_tokens))
-    save(work / 'main.tex', tex)
-    prompt = fill((PROMPTS / 'referee.md').read_text(), question=question, article=tex.strip())
+    return '', 'does not compile'
+
+
+def objection(args, model, work, accepted, parts):
+    """Who turned the article down and the report, or two empty strings."""
+    prompt = fill((PROMPTS / 'referee.md').read_text(), **parts)
     for vote in range(args.votes):
         if accepted.exists():
-            return
+            break
         reply = model.reply(work / f'vote-{vote}.md', prompt, args.referee_effort, args.max_output_tokens)
         if not says(reply, 'VERDICT', 'accept'):
-            return say(name, number, f'turned down by referee {vote + 1}')
-    parts = {'question': question, 'article': tex.strip()}
+            return f'referee {vote + 1}', reply
     for critic in range(CRITICS):
+        if accepted.exists():
+            break
         claim = model.reply(work / f'critic-{critic}.md', fill((PROMPTS / 'critic.md').read_text(), **parts),
                             args.effort, args.max_output_tokens)
         if not says(claim, 'ERROR', 'found'):
@@ -256,10 +259,32 @@ def answer(args, model, name, number):
         fatal = [says(model.reply(work / f'check-{critic}-{checker}.md', prompt, args.effort, args.max_output_tokens),
                       'CLAIM', 'fatal') for checker in range(CHECKERS)]
         if sum(fatal) * 2 > CHECKERS:
-            return say(name, number, f'turned down by critic {critic + 1}')
-    if not accepted.exists():
-        save(accepted, tex)
-        say(name, number, 'accepted')
+            return f'critic {critic + 1}', claim
+    return '', ''
+
+
+def answer(args, model, name, number):
+    accepted = args.out / 'accepted' / name
+    question = with_notes(args, name, (args.questions / name).read_text())
+    sample = work = args.out / 'samples' / name / f'{number:02d}'
+    prompt = fill((PROMPTS / 'oneshot.md').read_text(), question=question, preamble=PREAMBLE)
+    for revision in range(args.revisions + 1):
+        if accepted.exists():
+            return
+        version = f'{number} revision {revision}' if revision else number
+        tex, reason = compiled(args, model, work, model.reply(work / 'reply.md', prompt, args.effort, args.max_output_tokens))
+        if not tex:
+            return say(name, version, reason)
+        parts = {'question': question, 'article': tex.strip()}
+        reader, report = objection(args, model, work, accepted, parts)
+        if accepted.exists():
+            return
+        if not reader:
+            save(accepted, tex)
+            return say(name, version, 'accepted')
+        say(name, version, f'turned down by {reader}')
+        prompt = fill((PROMPTS / 'revise.md').read_text(), report=report.strip() or 'No report.', preamble=PREAMBLE, **parts)
+        work = sample / f'revision-{revision + 1}'
 
 
 def main():
@@ -271,6 +296,7 @@ def main():
     parser.add_argument('--base-url', required=True)
     parser.add_argument('--model', required=True)
     parser.add_argument('--samples', type=int, default=8)
+    parser.add_argument('--revisions', type=int, default=0)
     parser.add_argument('--votes', type=int, default=8)
     parser.add_argument('--jobs', type=int, default=8)
     parser.add_argument('--effort', default='max')
