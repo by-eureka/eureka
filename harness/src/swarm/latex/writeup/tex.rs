@@ -5,7 +5,6 @@ use anyhow::{Context, Result, ensure};
 use std::{
     env, fs,
     path::{Path, PathBuf},
-    process::Stdio,
     time::Duration,
 };
 use tokio::{process::Command, time::timeout};
@@ -104,7 +103,8 @@ fn page_count(metadata: &str) -> Result<u32> {
 // The script is constant. Neither the host paths nor the model's text
 // become shell input. Limit the size of both output files and the scratch FS.
 const BUILD: &str = r#"
-/tectonic --untrusted --only-cached --keep-logs -o . /in/main.tex >&2
+/usr/bin/cat > main.tex
+"$TECTONIC" --untrusted --only-cached --keep-logs -o . main.tex >&2
 /usr/bin/cat main.log >&2
 printf '\n=== PDF ===\n' >&2
 /usr/bin/pdfinfo main.pdf >&2
@@ -116,6 +116,8 @@ pub(super) async fn compile(tex: String, dir: &Path) -> Result<Document> {
     let pdf = dir.join("main.pdf");
     let log = dir.join("compiler.log");
     fs::write(&input, &tex)?;
+    // Everything keeps its own path, because a sandbox without mounts cannot move it.
+    let (bundle, tectonic) = (bundle()?, tectonic()?);
     let mut command = Command::new("prlimit");
     command
         .env_clear()
@@ -133,7 +135,16 @@ pub(super) async fn compile(tex: String, dir: &Path) -> Result<Document> {
             "--die-with-parent",
             "--clearenv",
         ])
-        .args(["--setenv", "HOME", "/home/check"])
+        .args([
+            "--setenv",
+            "HOME",
+            "/tmp/home",
+            "--setenv",
+            "XDG_CACHE_HOME",
+        ])
+        .arg(bundle.parent().context("missing cache directory")?)
+        .args(["--setenv", "TECTONIC"])
+        .arg(&tectonic)
         .args(["--setenv", "PATH", "/usr/bin"])
         .args(["--setenv", "LC_ALL", "C"])
         .args(["--setenv", "SOURCE_DATE_EPOCH", "946684800"])
@@ -152,18 +163,13 @@ pub(super) async fn compile(tex: String, dir: &Path) -> Result<Document> {
         command.args(["--ro-bind-try", path, path]);
     }
     command
-        .args(["--dev", "/dev", "--ro-bind"])
-        .arg(bundle()?)
-        .arg("/home/check/.cache/tectonic")
+        .args(["--dev", "/dev"])
+        .args(["--size", "100663296", "--tmpfs", "/tmp", "--ro-bind"])
+        .args([&bundle, &bundle])
         .arg("--ro-bind")
-        .arg(tectonic()?)
-        .arg("/tectonic")
-        .arg("--ro-bind")
-        .arg(input.canonicalize()?)
-        .arg("/in/main.tex")
-        .args(["--size", "100663296", "--tmpfs", "/tmp", "--chdir", "/tmp"])
-        .args(["--", "/usr/bin/sh", "-ec", BUILD])
-        .stdin(Stdio::null())
+        .args([&tectonic, &tectonic])
+        .args(["--chdir", "/tmp", "--", "/usr/bin/sh", "-ec", BUILD])
+        .stdin(fs::File::open(&input)?)
         .stdout(fs::File::create(&pdf)?)
         .stderr(fs::File::create(&log)?)
         .kill_on_drop(true);

@@ -290,13 +290,14 @@ impl Package {
         checkpoint(&frozen.join("groups.json"), &groups)?;
         publish(&frozen.join("Audit.lean"), CHECKER.as_bytes())?;
         let manifest: Value = serde_json::from_str(plan.profile.manifest())?;
-        let mut paths = vec!["/work/objects".to_string()];
+        // Relative to the project, which has another path in each kind of sandbox.
+        let mut paths = vec!["objects".to_string()];
         for dep in manifest["packages"]
             .as_array()
             .context("invalid pinned manifest")?
         {
             let name = dep["name"].as_str().context("invalid package name")?;
-            paths.push(format!("/work/.lake/packages/{name}/.lake/build/lib/lean"));
+            paths.push(format!(".lake/packages/{name}/.lake/build/lib/lean"));
         }
         let lean_path = format!("AUTOFORM_AUDIT_LEAN_PATH={}", paths.join(":"));
         let log = checked(
