@@ -19,7 +19,8 @@ Settings (environment):
                 (default: any host). It must allow replies of 262,144 tokens
   MAX_REQUESTS  model calls at once (default 96)
   HOURS         wall clock for everything (default 23.5, so that the last answers are out before the 24-hour limit)
-  JOBS, SEEDS, ONESHOT, ONESHOT_JOBS, REVISIONS, PAPERS, DEFINITIONS, EFFORT, ...   as in firstproof-run.sh
+  ONESHOT_JOBS  articles at once (default a quarter of MAX_REQUESTS)
+  JOBS, SEEDS, ONESHOT, REVISIONS, PAPERS, DEFINITIONS, EFFORT, ...   as in firstproof-run.sh
 """
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import hmac
@@ -43,8 +44,8 @@ RETRY_SECONDS = 1200          # how long the proxy keeps trying before the calle
 # OpenRouter sends 402 also while the running calls fill the spending budget, and 404 while the pinned host is away.
 RETRIED = {401, 402, 404, 408, 409, 425, 429, 500, 502, 503, 504, 520, 522, 524, 529}
 MIRROR, HEARTBEAT = 10, 60
-DEFAULTS = {'JOBS': '20', 'SEEDS': '3', 'DEFINITIONS': '1', 'ONESHOT': '32', 'ONESHOT_JOBS': '24', 'REVISIONS': '2',
-            'PAPERS': '1'}
+DEFAULTS = {'JOBS': '20', 'SEEDS': '3', 'DEFINITIONS': '1', 'ONESHOT': '32', 'REVISIONS': '2', 'PAPERS': '1',
+            'MAX_REQUESTS': '96'}
 
 
 def save(path, text):
@@ -65,7 +66,8 @@ class Upstream:
         self.url = env.get('BASE_URL', 'https://openrouter.ai/api/v1').rstrip('/')
         self.model = env.get('MODEL', 'deepseek/deepseek-v4.1-flash-1214')
         self.provider = env.get('PROVIDER', '')
-        self.slots = threading.Semaphore(int(env.get('MAX_REQUESTS', '96')))
+        self.limit = int(env.get('MAX_REQUESTS', '96'))
+        self.slots = threading.Semaphore(self.limit)
         self.log, self.lock = open(log, 'a', buffering=1), threading.Lock()
         self.running = self.waiting = 0
         self.total = {'calls': 0, 'failed': 0, 'retries': 0, 'input_tokens': 0, 'cached_tokens': 0, 'output_tokens': 0,
@@ -146,8 +148,10 @@ def handler(upstream, token):
             self.wfile.write(data)
 
         def do_GET(self):
-            if self.allowed():  # firstproof-ask.py starts extra samples while this load is low
-                self.answer(200, {'loads': [{'num_running_reqs': upstream.running, 'num_waiting_reqs': upstream.waiting}]})
+            if self.allowed():
+                # firstproof-ask.py starts extra articles below 64 requests, on a server that has room for 96.
+                scale = 96 / upstream.limit
+                self.answer(200, {'loads': [{'num_running_reqs': upstream.running * scale, 'num_waiting_reqs': upstream.waiting * scale}]})
 
         def do_POST(self):
             if not self.allowed():
@@ -205,6 +209,8 @@ def handler(upstream, token):
 def main():
     source, output = Path(sys.argv[1]), Path(sys.argv[2])
     env = {**DEFAULTS, **os.environ}
+    # Articles start at once and take an hour each. Without a limit they would hold every call and the proof search none.
+    env.setdefault('ONESHOT_JOBS', str(max(int(env['MAX_REQUESTS']) // 4, 1)))
     clock = time.time()
     output.mkdir(parents=True, exist_ok=True)
     problems = json.loads(source.read_text())['problems']

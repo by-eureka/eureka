@@ -114,6 +114,11 @@ class ProxyTest(unittest.TestCase):
             self.call('provider-key')
         self.assertEqual((caught.exception.code, Provider.seen), (401, []))
 
+    def test_the_load_is_scaled_to_the_calls_that_the_provider_allows(self):
+        self.upstream.limit, self.upstream.running, self.upstream.waiting = 24, 10, 5
+        request = urllib.request.Request(self.url + '/v1/loads', headers={'Authorization': 'Bearer local-token'})
+        self.assertEqual(json.load(urllib.request.urlopen(request, timeout=20)), {'loads': [{'num_running_reqs': 40, 'num_waiting_reqs': 20}]})
+
     def test_an_openrouter_call_names_one_host_and_no_fallback(self):
         upstream = driver.Upstream({'API_KEY': 'k', 'PROVIDER': 'deepinfra/fp8'}, self.log)
         body = json.loads(upstream.body({'stream': True}))
@@ -134,7 +139,8 @@ class DriverTest(unittest.TestCase):
                 'env > "$WORK.env"; for a; do last=$a; done; mkdir -p "$last"; sleep 1\n'
                 'echo "an article" > "$last/problem-02.tex"; exec sleep 60\n')
             (temp / 'input.json').write_text(json.dumps({'problems': [{'id': i, 'latex': 'Prove it.'} for i in ('a-1', 'b.2')]}))
-            env = {**os.environ, 'API_KEY': 'provider-key', 'WORK_ROOT': str(temp / 'w'), 'BASE_URL': 'http://127.0.0.1:9'}
+            env = {**os.environ, 'API_KEY': 'provider-key', 'WORK_ROOT': str(temp / 'w'), 'BASE_URL': 'http://127.0.0.1:9',
+                   'MAX_REQUESTS': '20'}
             run = subprocess.Popen([sys.executable, '-I', temp / 'scripts/first-proof.py', temp / 'input.json', temp / 'out'], env=env)
             try:
                 deadline = time.monotonic() + 40
@@ -148,6 +154,7 @@ class DriverTest(unittest.TestCase):
                 run.kill()
             self.assertIn('1/2 solutions written', json.loads((temp / 'out/progress.json').read_text())['status'])
             self.assertNotIn('provider-key', (temp / 'w/work.env').read_text())
+            self.assertIn('\nONESHOT_JOBS=5\n', (temp / 'w/work.env').read_text())
             self.assertEqual((temp / 'w/key').stat().st_mode & 0o777, 0o600)
 
 
