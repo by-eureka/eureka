@@ -195,14 +195,21 @@ def unversioned(number):
 
 
 def papers(args, model, name, _):
-    """Search, pick papers, copy passages. The second round knows what the first one found."""
+    """Copy passages from the papers that the question names, then search, pick papers and copy passages. The second round
+    knows what the first one found."""
     question = with_notes(args, name, (args.questions / name).read_text())
     work = args.out / 'replies' / Path(name).stem
-    listed, asked, sections = {}, [], []
+
+    def quoted(papers):
+        with ThreadPoolExecutor(PICKS) as pool:
+            return [*filter(None, pool.map(lambda p: passages(args, model, work, p, 'quote.md', question=question), papers))]
+
+    listed, asked = {unversioned(paper['id']): paper for paper in args.arxiv.named(question)}, []
+    sections = quoted(listed.values())
     for turn in range(ROUNDS):
-        earlier = '\n'.join(['Another round of searches already found these papers:', *(title for title, _ in sections),
-                           '', 'with these searches:', *asked, '',
-                           'Search for what is still missing.']) if turn else ''
+        earlier = '\n'.join(['These papers have already been read:', *(title for title, _ in sections), '',
+                             'These searches have already been made:', *asked, '',
+                             'Search for what is still missing.']) if listed or asked else ''
         reply = model.reply(work / f'search-{turn}.md', fill((PROMPTS / 'search.md').read_text(), question=question,
                                                             count=str(SEARCHES), found=earlier),
                             args.referee_effort, args.max_output_tokens)
@@ -212,9 +219,7 @@ def papers(args, model, name, _):
         asked, listed = asked + queries, listed | fresh
         if not fresh:
             continue
-        picked = pick(args, model, work / f'pick-{turn}.md', fresh, PICKS, question)
-        with ThreadPoolExecutor(PICKS) as pool:
-            sections += filter(None, pool.map(lambda p: passages(args, model, work, p, 'quote.md', question=question), picked))
+        sections += quoted(pick(args, model, work / f'pick-{turn}.md', fresh, PICKS, question))
     text, count = '', 0
     for title, body in sections:
         if len(text) + len(body) <= ROOM_FOR_QUOTES:

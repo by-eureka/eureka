@@ -6,7 +6,7 @@ Your reply must begin with one line, exactly one of:
 CITATION: wrong
 CITATION: right
 CITATION: unclear
-Use wrong only if the passages show that the published result does not give the cited version. Use unclear if the passages are about something else. Then give the reason, and for a wrong citation the correct statement with the arXiv number of the paper.
+Use wrong only if the cited version is false, or if the published theorem of that name says something else and nothing supports the cited version. Name the counterexample or the conflict. It is not enough that the passages are silent about a part of the cited version, or prove it in another setting. Use unclear then, and also if the passages are about something else. Then give the reason, and for a wrong citation the correct statement with the arXiv number of the paper.
 
 <cited>
 {cited}

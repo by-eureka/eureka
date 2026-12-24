@@ -87,6 +87,16 @@ class Papers(unittest.TestCase):
         self.assertEqual(site.search('the series', 5)[0]['title'], 'On series')
         self.assertEqual(len(self.asked), 1)
 
+    def test_papers_are_found_by_their_numbers(self):
+        self.site['/api/query'] = self.feed(('2301.00001v3', '2023-01-01', '2026-06-01'), ('2605.00001v1', '2026-05-01', '2026-05-01'))
+        site = arxiv.Arxiv(self.path, '20260430')
+        text = 'See arXiv:2301.00001v2, arxiv.org/abs/2605.00001, math/0101001, doi 10.1007/12301.00001 and pages 2399.12345.'
+        self.assertEqual([p['id'] for p in site.named(text)], ['2301.00001v1'])
+        self.assertEqual([p['id'] for p in site.search('arXiv:2301.00001v2 math/0101001 2605.00001', 1)], ['2301.00001v1'])
+        self.assertEqual(self.asked[0], '/api/query?id_list=2301.00001,2605.00001,math/0101001&max_results=3')
+        self.assertEqual(site.named('Theorem 1.2 of 2023.'), [])
+        self.assertEqual(len(self.asked), 2)
+
     @unittest.skipUnless(has_fts5(), 'this SQLite has no FTS5')
     def test_the_index_ranks_by_rare_words_and_knows_each_version(self):
         def paper(number, title, created, categories='math.CO', authors='A. Rhoades'):
@@ -107,6 +117,7 @@ class Papers(unittest.TestCase):
                                                      'abstract': 'On rings.', 'authors': 'B. C'}])
         self.assertEqual({p['id'] for p in arxiv.Arxiv(self.path, index=index).search('hilbert', 5)}, {'2301.00001v2', '2605.00001v1'})
         self.assertEqual((search('of the', 5), search('") OR title: *', 5)), ([], []))
+        self.assertEqual([p['id'] for p in search('math/0101001 2301.00001', 1)], ['2301.00001v1', 'math/0101001v1'])
         self.assertEqual(self.asked, [])
 
     def test_the_source_is_one_text_without_comments(self):
@@ -174,6 +185,14 @@ class Papers(unittest.TestCase):
         self.assertNotIn('unused', notes)
         self.assertEqual(len(prompts), 4)  # The second round finds nothing new, so nobody has to pick.
         self.assertIn('arXiv:2301.00001v1', prompts[-1])
+        # A paper that the question names is read before any search.
+        (questions / 'b.tex').write_text('Is the series of arXiv:2301.00001 a polynomial?')
+        prompts.clear()
+        with mock.patch.object(ask.Model, 'request', request):
+            ask.papers(args, ask.Model(args), 'b.tex', 0)
+        self.assertIn('<paper>', prompts[0])
+        self.assertIn('arXiv:2301.00001v1', prompts[1])
+        self.assertIn('is a polynomial', (self.path / 'out/b.md').read_text())
         args.papers = args.out
         self.assertIn('Published results, copied word for word', ask.with_notes(args, 'a.tex', 'Is it a polynomial?'))
 

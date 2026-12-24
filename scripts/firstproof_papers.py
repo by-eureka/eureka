@@ -21,9 +21,11 @@ import xml.etree.ElementTree as ElementTree
 SITE = 'https://export.arxiv.org'
 PAUSE = 3  # seconds between two requests, as arXiv asks of every client
 TRIES, LONGEST_WAIT = 6, 60
+NAMED = 10  # papers to look up by their numbers in one text
 LARGEST, LONGEST = 40 << 20, 400_000  # bytes to download or unpack, characters of a paper to read
 COMMON = set('a an and are as at by for from in into is its of on or over the to under via with'.split())
 ATOM = '{http://www.w3.org/2005/Atom}'
+NUMBER = re.compile(r'(?<![\w.])(?:\d\d(?:0[1-9]|1[0-2])\.\d{4,5}|[a-z-]+(?:\.[A-Z]{2})?/\d{7})(?!\d)')
 MACRO = re.compile(r'\\(?:(?:re)?newcommand|providecommand|DeclareMathOperator)\*?\s*\{?\s*(\\[A-Za-z]+)|\\def\s*(\\[A-Za-z]+)')
 
 
@@ -80,7 +82,11 @@ class Arxiv:
         return json.loads(path.read_text())
 
     def search(self, query, count):
-        """The most relevant papers for a few words: number with version, date, title, authors and abstract."""
+        """The most relevant papers for a few words: number with version, date, title, authors and abstract.
+        For arXiv numbers, these papers."""
+        named = self.named(query)
+        if named:
+            return named
         words = [word for word in re.findall(r'"[^"]+"|[^\W_]+', query.lower()) if word not in COMMON]
         if not words:
             return []
@@ -92,14 +98,30 @@ class Arxiv:
         return self.kept(name, lambda: self.entries(self.get('/api/query?' + urllib.parse.urlencode(
             {'search_query': limited, 'max_results': count, 'sortBy': 'relevance'}))), [])
 
+    def named(self, text):
+        """The papers whose arXiv numbers stand in the text."""
+        numbers = [*dict.fromkeys(NUMBER.findall(text))][:NAMED]
+        if not numbers:
+            return []
+        papers = self.select(f"number IN ({', '.join('?' * len(numbers))})", numbers) if self.index else []
+        rest = [number for number in numbers if not any(re.fullmatch(re.escape(number) + r'v\d+', p['id']) for p in papers)]
+        if rest:
+            name = f"named/{hashlib.sha256(' '.join([self.before, *rest]).encode()).hexdigest()[:16]}.json"
+            papers += self.kept(name, lambda: self.entries(self.get('/api/query?' + urllib.parse.urlencode(
+                {'id_list': ','.join(rest), 'max_results': len(rest)}))), [])
+        return [paper for paper in papers if not self.before or paper['date'].replace('-', '') <= self.before]
+
     def indexed(self, words, count):
         """Papers rank higher the more of the words they have and the rarer these are, above all in title and authors."""
+        return self.select('papers MATCH ? AND substr(dates, 1, 8) <= ? ORDER BY bm25(papers, 4, 3, 1) LIMIT ?',
+                           (' OR '.join(word if word[0] == '"' else f'"{word}"' for word in words),
+                            self.before or '99999999', count))
+
+    def select(self, condition, values):
         base = sqlite3.connect(f'{self.index.resolve().as_uri()}?mode=ro', uri=True)
         try:
-            found = base.execute('SELECT number, dates, title, abstract, authors FROM papers WHERE papers MATCH ? AND '
-                                 'substr(dates, 1, 8) <= ? ORDER BY bm25(papers, 4, 3, 1) LIMIT ?',
-                                 (' OR '.join(word if word[0] == '"' else f'"{word}"' for word in words),
-                                  self.before or '99999999', count)).fetchall()
+            found = base.execute('SELECT number, dates, title, abstract, authors FROM papers WHERE ' + condition,
+                                 values).fetchall()
         finally:
             base.close()
         papers = []

@@ -26,6 +26,7 @@
 #   REVISIONS         times that a rejected attempt goes back to its author with the report (default 0)
 #   PAPERS            1 also looks for published results on arXiv, which the articles of ONESHOT may cite (default 0).
 #                     It searches STATE/arxiv.db if scripts/arxiv-index.py has written that
+#   PAPERS_BEFORE     YYYYMMDD hides newer papers, for a fair test on questions whose answers are out by now
 #   GPUS, PORT        for the local server (default 8 and 30000)
 #   SGLANG_ARGS       replaces the model flags in firstproof-env.sh, split on spaces
 set -euo pipefail
@@ -156,15 +157,15 @@ ask() { # ACTION OUT [OPTION...]
 # Ask for whole articles next to the proof search. It waits out a server that restarts.
 start_helper() {
     [ "${ONESHOT:-0}" -gt 0 ] && [ -z "$helper" ] || return 0
-    local search=() papers=()
+    local search=(--before "${PAPERS_BEFORE:-}") papers=()
     if [ "${PAPERS:-0}" -gt 0 ]; then
-        [ ! -s "$STATE/arxiv.db" ] || search=(--arxiv-index "$STATE/arxiv.db")
-        papers=(--papers "$work/papers" ${search[@]+"${search[@]}"})
+        [ ! -s "$STATE/arxiv.db" ] || search+=(--arxiv-index "$STATE/arxiv.db")
+        papers=(--papers "$work/papers" "${search[@]}")
     fi
     (
         # Nobody waits for arXiv. Each new attempt and each revision reads the papers that are there by then.
         [ ${#papers[@]} -eq 0 ] ||
-            ask papers "$work/papers" --notes "$work/definitions" --jobs 32 ${search[@]+"${search[@]}"} &
+            ask papers "$work/papers" --notes "$work/definitions" --jobs 32 "${search[@]}" &
         ask answer "$work/oneshot" --notes "$work/definitions" ${papers[@]+"${papers[@]}"} --samples "$ONESHOT" \
             --jobs "${ONESHOT_JOBS:-24}" --revisions "${REVISIONS:-0}"
     ) >> "$work/oneshot.log" 2>&1 &
