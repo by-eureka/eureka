@@ -14,7 +14,7 @@ docker run --rm -v "$PWD/input.json:/data/input/input.json:ro" -v "$PWD/output:/
 
 ## What runs
 
-`first-proof.py` writes "No solution claimed." for every problem at once, then starts [firstproof-run.sh](../scripts/firstproof-run.sh). The [swarm](swarm.md) looks for Lean proofs, and `firstproof-ask.py` asks for whole articles in plain language, which eight referees and two critics read. A rejected article goes back to its author with the report, up to twice. An answer is replaced only by an article that passed all of its checks. The run ends by itself after 23.5 hours.
+`first-proof.py` writes "No solution claimed." for every problem at once, then starts [firstproof-run.sh](../scripts/firstproof-run.sh). The [swarm](swarm.md) looks for Lean proofs, and `firstproof-ask.py` asks for whole articles in plain language, which eight referees and two critics read. A rejected article goes back to its author with the report, up to twice. Author and readers see definition notes and [published results](firstproof-offline.md#quote-published-results) that the run finds on arXiv. An answer is replaced only by an article that passed all of its checks. The run ends by itself after 23.5 hours.
 
 | Output | Content |
 | --- | --- |

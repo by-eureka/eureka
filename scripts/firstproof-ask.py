@@ -2,10 +2,15 @@
 """Ask the model for whole texts, next to the swarm. firstproof-run.sh calls this for DEFINITIONS=1 and ONESHOT=N.
 
     firstproof-ask.py define --questions DIR --out DIR --base-url URL --api-key-file FILE --model ID
+    firstproof-ask.py papers --questions DIR --out DIR --base-url URL --api-key-file FILE --model ID
     firstproof-ask.py answer --questions DIR --out DIR --base-url URL --api-key-file FILE --model ID --samples N
 
 "define" writes OUT/<question>.md, a note with the exact definitions behind the terms in a question. Pass OUT to
 the swarm as --references.
+
+"papers" writes OUT/<question>.md, theorems and definitions from arXiv papers that a proof may cite. The model chooses the
+searches, the papers and the passages. A passage that is not word for word in the source of its paper is thrown away.
+With --before YYYYMMDD it finds only what was on arXiv by that day.
 
 "answer" is for questions the swarm cannot prove. Each sample is one reply that has to hold a whole article. It is
 accepted only if it compiles offline, has at most 20 pages, and eight separate referee sessions in a row accept it.
@@ -13,7 +18,7 @@ One vote against it is enough. Then two critics are told that it contains a fata
 judge what a critic reports, and two of them are enough to turn the article down. With --revisions N the author gets
 that report and writes a better article, up to N times, and each version goes through all of these checks. Lean checks
 none of this. OUT/accepted gets the first accepted article of each question, which also ends its sampling. With --notes
-DIR the author and the readers also get the notes. At most --jobs samples run at once. After two hours a local server that has
+DIR and --papers DIR the author and the readers also get the definitions and the published results. At most --jobs samples run at once. After two hours a local server that has
 fewer than 64 requests gets more of them.
 
 Repeat the command to resume. It keeps every finished reply and vote.
@@ -27,11 +32,15 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
+import sys
 import threading
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))  # python3 -I leaves it out
+import firstproof_papers  # noqa: E402
 
 PROMPTS = Path(__file__).resolve().parents[1] / 'examples/firstproof'
 BLANK = (PROMPTS / 'blank.tex').read_text()
@@ -39,6 +48,7 @@ PREAMBLE = BLANK[:BLANK.index('No solution claimed.')].strip()
 REPAIRS = 5
 CRITICS, CHECKERS = 2, 3
 ROOM, EXTRA = 64, 40
+ROUNDS, SEARCHES, RESULTS, PICKS, QUOTES, ROOM_FOR_QUOTES = 2, 8, 8, 6, 8, 60_000
 REPAIR = '''This LaTeX document fails an offline check. Fix only what the log reports. Change no mathematics, load no \
 packages beyond the ones in the preamble below, and stay within 20 pages. Reply with the whole document and nothing else.
 
@@ -177,6 +187,66 @@ def define(args, model, name, _):
     say(name, f'{len(text)} characters of definitions')
 
 
+def unversioned(number):
+    return re.sub(r'v\d+$', '', number)
+
+
+def papers(args, model, name, _):
+    """Search, pick papers, copy passages. The second round knows what the first one found."""
+    question = with_notes(args, name, (args.questions / name).read_text())
+    work = args.out / 'replies' / Path(name).stem
+    listed, asked, sections = {}, [], []
+    for turn in range(ROUNDS):
+        earlier = '\n'.join(['Another round of searches already found these papers:', *(title for title, _ in sections),
+                           '', 'with these searches:', *asked, '',
+                           'Search for what is still missing.']) if turn else ''
+        reply = model.reply(work / f'search-{turn}.md', fill((PROMPTS / 'search.md').read_text(), question=question,
+                                                            count=str(SEARCHES), found=earlier),
+                            args.referee_effort, args.max_output_tokens)
+        queries = [line.strip('`-* ') for line in reply.splitlines() if ':' in line][:SEARCHES]
+        found = [paper for query in queries for paper in args.arxiv.search(query, RESULTS)]
+        fresh = {number: paper for paper in found if (number := unversioned(paper['id'])) not in listed}
+        asked, listed = asked + queries, listed | fresh
+        if not fresh:
+            continue
+        shown = '\n\n'.join(f"{p['id']} ({p['date']}) {p['title']}\n{p['authors'][:200]}\n{p['abstract'][:1500]}"
+                            for p in fresh.values())
+        reply = model.reply(work / f'pick-{turn}.md', fill((PROMPTS / 'pick.md').read_text(), question=question,
+                                                          count=str(PICKS), papers=shown),
+                            args.referee_effort, args.max_output_tokens)
+        numbers = dict.fromkeys(map(unversioned, re.findall(r'[\w.\-/]+', reply)))
+        picked = [number for number in numbers if number in fresh][:PICKS]
+        with ThreadPoolExecutor(PICKS) as pool:
+            sections += [part for part in pool.map(lambda n: passages(args, model, work, question, fresh[n]), picked) if part]
+    text, count = '', 0
+    for title, body in sections:
+        if len(text) + len(body) <= ROOM_FOR_QUOTES:
+            text, count = f'{text}## {title}\n\n{body}\n\n', count + 1
+    if text:
+        save(args.out / f'{Path(name).stem}.md', text)
+    say(name, f'{len(asked)} searches, {len(listed)} papers listed, passages from {count}')
+
+
+def passages(args, model, work, question, paper):
+    """What a proof can cite from one paper, or None."""
+    source = args.arxiv.source(paper['id'])
+    if not source:
+        return None
+    reply = model.reply(work / f"{paper['id'].replace('/', '-')}.md",
+                        fill((PROMPTS / 'quote.md').read_text(), question=question, count=str(QUOTES), paper=source),
+                        args.referee_effort, args.max_output_tokens)
+    solid = firstproof_papers.squeeze(source)
+    quotes = [(name, text.strip()) for name, text in re.findall(r'<quote name="([^"\n]*)">(.*?)</quote>', reply, re.S)
+              if text.strip() and firstproof_papers.squeeze(text) in solid]
+    if not quotes:
+        return None
+    body = '\n\n'.join(f'{name}:\n{text}' for name, text in quotes)
+    macros = firstproof_papers.macros(body, source)
+    if macros:
+        body += '\n\nThe commands of this paper:\n' + '\n'.join(macros)
+    return f"arXiv:{paper['id']}, {paper['authors']}, {paper['title']} ({paper['date'][:4]})", body
+
+
 def article(reply):
     start, end = reply.find('\\documentclass'), reply.rfind('\\end{document}')
     return reply[start:end] + '\\end{document}\n' if 0 <= start < end else ''
@@ -213,11 +283,15 @@ def says(reply, label, word):
 
 
 def with_notes(args, name, question):
-    """The question, and its definition notes if there are any."""
-    notes = args.notes / f'{Path(name).stem}.md' if args.notes else None
-    if not notes or not notes.exists():
-        return question.strip()
-    return f'{question.strip()}\n\n% Definition notes. They are not part of the question.\n\n{notes.read_text().strip()}'
+    """The question with its definition notes and published results, if there are any."""
+    parts = [question.strip()]
+    for folder, title in ((args.notes, 'Definition notes. They are not part of the question.'),
+                          (args.papers, 'Published results, copied word for word from the papers. They are not part of '
+                                        'the question.')):
+        path = folder / f'{Path(name).stem}.md' if folder else None
+        if path and path.exists():
+            parts.append(f'% {title}\n\n{path.read_text().strip()}')
+    return '\n\n'.join(parts)
 
 
 def compiled(args, model, work, reply):
@@ -265,17 +339,19 @@ def objection(args, model, work, accepted, parts):
 
 def answer(args, model, name, number):
     accepted = args.out / 'accepted' / name
-    question = with_notes(args, name, (args.questions / name).read_text())
     sample = work = args.out / 'samples' / name / f'{number:02d}'
-    prompt = fill((PROMPTS / 'oneshot.md').read_text(), question=question, preamble=PREAMBLE)
+    template, parts, report = 'oneshot.md', {}, ''
     for revision in range(args.revisions + 1):
         if accepted.exists():
             return
+        # The search for papers may have finished since the last version.
+        parts['question'] = with_notes(args, name, (args.questions / name).read_text())
+        prompt = fill((PROMPTS / template).read_text(), report=report, preamble=PREAMBLE, **parts)
         version = f'{number} revision {revision}' if revision else number
         tex, reason = compiled(args, model, work, model.reply(work / 'reply.md', prompt, args.effort, args.max_output_tokens))
         if not tex:
             return say(name, version, reason)
-        parts = {'question': question, 'article': tex.strip()}
+        parts['article'] = tex.strip()
         reader, report = objection(args, model, work, accepted, parts)
         if accepted.exists():
             return
@@ -283,16 +359,18 @@ def answer(args, model, name, number):
             save(accepted, tex)
             return say(name, version, 'accepted')
         say(name, version, f'turned down by {reader}')
-        prompt = fill((PROMPTS / 'revise.md').read_text(), report=report.strip() or 'No report.', preamble=PREAMBLE, **parts)
+        template, report = 'revise.md', report.strip() or 'No report.'
         work = sample / f'revision-{revision + 1}'
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument('action', choices=['define', 'answer'])
+    parser.add_argument('action', choices=['define', 'papers', 'answer'])
     for flag in ['--questions', '--out', '--api-key-file']:
         parser.add_argument(flag, type=Path, required=True)
     parser.add_argument('--notes', type=Path)
+    parser.add_argument('--papers', type=Path)
+    parser.add_argument('--before', default='')
     parser.add_argument('--base-url', required=True)
     parser.add_argument('--model', required=True)
     parser.add_argument('--samples', type=int, default=8)
@@ -306,7 +384,9 @@ def main():
     parser.add_argument('--extra-after', type=float, default=7200)
     args = parser.parse_args()
     args.votes = max(args.votes, 1)
-    action, samples = (define, 1) if args.action == 'define' else (answer, args.samples)
+    action = {'define': define, 'papers': papers, 'answer': answer}[args.action]
+    samples = args.samples if action is answer else 1
+    args.arxiv = firstproof_papers.Arxiv(args.out / 'arxiv', args.before)
     names = sorted(path.name for path in args.questions.glob('*.tex'))
     model = Model(args)
     slots = Slots(args, model)

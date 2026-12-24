@@ -7,7 +7,7 @@ Read the report first and check each objection yourself. The referee can be wron
 - If an objection is wrong, keep the step and write out the detail that the referee missed.
 Then go through the rest of the article with the same care. A second gap that the report does not mention also gets the article rejected. You may discard the article and start again.
 
-The answer to this question is not in the literature. No published theorem settles it or its main step, so a citation that would do so is wrong. Cite only textbook results whose exact statement and hypotheses you are sure of. Prove everything else in full, above all the hardest step. If a step resists every attempt, state plainly which step is missing and present what you can prove.
+The answer to this question is not in the literature. No published theorem settles it or its main step, so a citation that would do so is wrong. Cite only textbook results whose exact statement and hypotheses you are sure of, and results that are quoted under "Published results" after the question. Write out every quoted result that you use, with its hypotheses, name its arXiv number, and check that it applies. Prove everything else in full, above all the hardest step. If a step resists every attempt, state plainly which step is missing and present what you can prove.
 
 Use every term of the question in its standard sense. If definition notes follow the question, check each definition against them. A counterexample has to satisfy the strongest version, or it only exploits a loophole.
 

@@ -98,6 +98,12 @@ These requests run next to the proof search. [One prompt](../examples/firstproof
 
 Set `REVISIONS=2` to give a rejected article a second and a third chance. Its author [gets the report](../examples/firstproof/revise.md) and writes a better article, which goes through all of the checks again.
 
+## Quote published results
+
+The author of an article may cite only textbook results, because a model that remembers a research paper often misstates it, and no referee can tell. Yet many questions need such a paper. With `PAPERS=1` and access to the internet, the model also [searches arXiv](../examples/firstproof/search.md), [picks papers](../examples/firstproof/pick.md) and [copies theorems and definitions](../examples/firstproof/quote.md) from their TeX source, in two rounds. A passage that is not in the source word for word is thrown away. The author may cite what is left, and the referees compare each citation with the quote. Nothing waits for this. Each new attempt and each revision reads the papers that have arrived by then. `firstproof-ask.py papers --before 20260430` finds only what was on arXiv by that day, for a fair test on old questions.
+
+## Limits of the readers
+
 At most 24 of these attempts run at once (`ONESHOT_JOBS`). In two rehearsals the proof search filled the server for about nine hours and then left more and more of it idle. So after two hours, further attempts start whenever the local server has fewer than 64 requests.
 
 **Lean checks none of this, so it is off by default.** I tried it with Flash 1214, and a model judged the articles against the authors' solutions. With 32 articles for each of 22 recent questions and eight votes, the referees turned down 478 of 479 wrong articles and accepted 11 of 23 right ones. That published nine answers, eight right and one wrong. With only three votes, a run on the ten Batch 3 questions had published a wrong article that relies on an open conjecture.

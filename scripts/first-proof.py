@@ -18,7 +18,7 @@ Settings (environment):
   PROVIDER      the one OpenRouter host to use, for example deepinfra/fp8 (default: none pinned)
   MAX_REQUESTS  model calls at once (default 96)
   HOURS         wall clock for everything (default 23.5, so that the last answers are out before the 24-hour limit)
-  JOBS, SEEDS, ONESHOT, ONESHOT_JOBS, REVISIONS, DEFINITIONS, EFFORT, ...   as in firstproof-run.sh
+  JOBS, SEEDS, ONESHOT, ONESHOT_JOBS, REVISIONS, PAPERS, DEFINITIONS, EFFORT, ...   as in firstproof-run.sh
 """
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import hmac
@@ -41,7 +41,8 @@ ALIAS = 'deepseek-flash'      # what the harness calls the model
 RETRY_SECONDS = 1200          # how long the proxy keeps trying before the caller sees the error
 RETRIED = {408, 409, 425, 429, 500, 502, 503, 504, 520, 522, 524, 529}
 MIRROR, HEARTBEAT = 10, 60
-DEFAULTS = {'JOBS': '20', 'SEEDS': '3', 'DEFINITIONS': '1', 'ONESHOT': '32', 'ONESHOT_JOBS': '24', 'REVISIONS': '2'}
+DEFAULTS = {'JOBS': '20', 'SEEDS': '3', 'DEFINITIONS': '1', 'ONESHOT': '32', 'ONESHOT_JOBS': '24', 'REVISIONS': '2',
+            'PAPERS': '1'}
 
 
 def save(path, text):

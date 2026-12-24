@@ -302,7 +302,7 @@ class Run(Scripts):
                 prompt = body['messages'][0]['content']
                 kind = ('revise' if '<report>' in prompt else 'check' if '<claim>' in prompt else 'critic' if 'ERROR: found' in prompt
                         else 'referee' if '<submission>' in prompt else 'repair' if '<log>' in prompt
-                        else 'define' if '<question>' in prompt else 'write')
+                        else 'search' if 'searches on arXiv' in prompt else 'define' if '<question>' in prompt else 'write')
                 test.prompts.append((kind, body['reasoning_effort'], prompt))
                 if test.running is not None:
                     open_requests.add(self)
@@ -439,6 +439,19 @@ class Run(Scripts):
         self.run_script(*endpoint, MODE='crash')
         self.assertEqual(self.prompts, [])
         self.assertTrue(all('--references' not in args for args in self.passes()))
+
+    def test_an_attempt_reads_the_papers_that_are_there(self):
+        self.prepare(model=False)
+        endpoint = self.chat(BLANK, ['reject'] * 2)
+        self.env |= {'ONESHOT': '1', 'PAPERS': '1'}
+        quoted = self.work / 'papers/a.md'
+        quoted.parent.mkdir(parents=True)
+        quoted.write_text('Theorem 1. Every widget is flat.')
+        self.run_script(*endpoint, MODE='crash')
+        # The stub names no searches, so nothing leaves the machine.
+        plain = [(kind, 'Every widget is flat.' in prompt) for kind, _, prompt in self.prompts if kind != 'search']
+        self.assertEqual(plain, [('write', True), ('referee', True), ('write', False), ('referee', False)])
+        self.assertIn('search', [kind for kind, _, _ in self.prompts])
 
     def test_plain_answers_are_off_by_default(self):
         self.prepare(model=False)
