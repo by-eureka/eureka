@@ -91,8 +91,8 @@ RUN harness swarm index --source /project/.lake/packages/mathlib/Mathlib \
 
 # Titles, authors and abstracts of the mathematical papers on arXiv, for the search for published results.
 FROM ubuntu:24.04 AS arxiv
-ARG ARXIV_REV=b71860cec1050ac05c0f0b096d631d5238d846cb
-ARG ARXIV_SHA256=b5086d3697578b80599fd6309f3e6f863aa71be44a3748a6c16a6f16f01aed8f
+ARG ARXIV_REV=7efd5e4f5a19d7e5919380145105be618504fecb
+ARG ARXIV_SHA256=8f964e55f740ba025774ae54f90e9c1637bba016f1a45adc537f763994e4a67d
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl python3 && rm -rf /var/lib/apt/lists/*
 COPY scripts/arxiv-index.py /tmp/
 # Without the index the run searches on arXiv itself, so a failed download does not fail the build.
