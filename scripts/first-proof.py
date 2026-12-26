@@ -44,7 +44,7 @@ ALIAS = 'deepseek-flash'      # what the harness calls the model
 RETRY_SECONDS = 1200          # how long the proxy keeps trying before the caller sees the error
 # OpenRouter sends 402 also while the running calls fill the spending budget, and 404 while the pinned host is away.
 RETRIED = {401, 402, 404, 408, 409, 425, 429, 500, 502, 503, 504, 520, 522, 524, 529}
-MIRROR, HEARTBEAT = 10, 60
+MIRROR, HEARTBEAT, REMIND = 10, 60, 60
 DEFAULTS = {'JOBS': '20', 'SEEDS': '3', 'DEFINITIONS': '1', 'ONESHOT': '21', 'REVISIONS': '2', 'PAPERS': '1',
             'MAX_REQUESTS': '96'}
 
@@ -71,6 +71,7 @@ class Upstream:
         self.slots = threading.Semaphore(self.limit)
         self.log, self.lock = open(log, 'a', buffering=1), threading.Lock()
         self.running = self.waiting = 0
+        self.refused, self.told = None, 0  # what the provider said last, and when to print that again
         self.total = {'calls': 0, 'failed': 0, 'retries': 0, 'input_tokens': 0, 'cached_tokens': 0, 'output_tokens': 0,
                       'reasoning_tokens': 0, 'cost': 0.0}
 
@@ -92,6 +93,16 @@ class Upstream:
                 request['provider'] = {'order': self.provider.split(','), 'allow_fallbacks': False}
         return json.dumps(request).encode()
 
+    def refuse(self, reason):
+        """A call that is repeated. A wrong key or an empty account has to show at once, not after 20 minutes."""
+        self.count(retries=1)
+        with self.lock:
+            self.refused, now = f'{stamp()} {reason}', time.monotonic()
+            if tell := now > self.told:
+                self.told = now + REMIND
+        if tell:
+            print(stamp(), f'the provider answered {reason}, trying again', flush=True)
+
     def open(self, body):
         """The open response. A call the provider turned away is repeated, because nothing was generated yet."""
         end, wait = time.monotonic() + RETRY_SECONDS, 2
@@ -103,13 +114,13 @@ class Upstream:
             except urllib.error.HTTPError as error:
                 if error.code not in RETRIED or time.monotonic() > end:
                     raise
-                after = error.headers.get('Retry-After', '')
+                after, reason = error.headers.get('Retry-After', ''), f'HTTP {error.code}'
                 error.close()
-            except OSError:
+            except OSError as error:
                 if time.monotonic() > end:
                     raise
-                after = ''
-            self.count(retries=1)
+                after, reason = '', type(error).__name__
+            self.refuse(reason)
             time.sleep(min(int(after), 120) if after.isdigit() else wait * random.uniform(0.5, 1.5))
             wait = min(wait * 2, 60)
 
@@ -262,7 +273,7 @@ def main():
         save(output / 'progress.json', json.dumps({
             'timestamp_utc': stamp(), 'status': f'{answered}/{len(names)} solutions written, {status}',
             'hours': round((time.time() - clock) / 3600, 2), 'calls_running': upstream.running,
-            'calls_waiting': upstream.waiting, **total}, indent=1) + '\n')
+            'calls_waiting': upstream.waiting, 'last_refusal': upstream.refused, **total}, indent=1) + '\n')
 
     log = open(output / 'run.log', 'a', buffering=1)
     child, beat = None, 0

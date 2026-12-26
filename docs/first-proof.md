@@ -20,7 +20,7 @@ docker run --rm -v "$PWD/input.json:/data/input/input.json:ro" -v "$PWD/output:/
 | --- | --- |
 | `<id>.tex` | the answer, at most 20 pages |
 | `tokens.jsonl` | one line per model call: step, model, provider, input, cached, output and reasoning tokens, and the provider's own report |
-| `progress.json` | rewritten every minute |
+| `progress.json` | rewritten every minute, with the answers so far, the token counts and the last call that the provider refused |
 | `run.log` | what happened when |
 
 All model calls pass through a proxy inside `first-proof.py`. It listens on 127.0.0.1 in a container that publishes no port. Only that process holds the provider's key. It pins one host, limits the calls at once and repeats calls that the provider turned away.

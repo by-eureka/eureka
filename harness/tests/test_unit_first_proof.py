@@ -1,6 +1,8 @@
 """scripts/first-proof.py: the proxy that holds the provider's key, and the files that First Proof reads."""
+import contextlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import importlib.util
+import io
 import json
 import os
 from pathlib import Path
@@ -95,6 +97,13 @@ class ProxyTest(unittest.TestCase):
                          [70, 60, 9, 5])
         self.assertEqual(line['provider_usage'], USAGE)
         self.assertEqual((self.upstream.total['retries'], self.upstream.total['cost'], self.upstream.running), (3, 0.25, 0))
+
+    def test_a_wrong_key_shows_at_once_and_then_once_a_minute(self):
+        Provider.replies = [401, 401, 402]
+        with contextlib.redirect_stdout(io.StringIO()) as shown:
+            self.call()
+        self.assertRegex(shown.getvalue(), r'^\S+Z the provider answered HTTP 401, trying again\n$')
+        self.assertRegex(self.upstream.refused, r'^\S+Z HTTP 402$')
 
     def test_an_error_inside_a_stream_is_passed_on_and_logged(self):
         Provider.replies = [200.5]
