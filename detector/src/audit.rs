@@ -357,9 +357,11 @@ impl Audit {
             plan.profile.library,
         );
         // One audit can take up half of a small machine, so local ones wait for each other.
-        let turn = fs::File::create(std::env::temp_dir().join("eureka-audit.lock"))?;
+        let mut _turn = None;
         if spec.image == confine::LOCAL {
-            turn.lock()?;
+            let lock = fs::File::create(std::env::temp_dir().join("eureka-audit.lock"))?;
+            lock.lock()?;
+            _turn = Some(lock);
         }
         let groups: Vec<_> = package
             .targets
