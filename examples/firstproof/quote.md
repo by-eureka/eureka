@@ -4,7 +4,7 @@ For each theorem, proposition, lemma, corollary or formula that can help, quote 
 
 Copy each passage character by character from the source. A passage that differs from the source in one symbol is thrown away. Do not shorten, correct, translate or explain anything inside a quote, and do not replace the authors' macros.
 
-Reply in this form and with nothing else. Name each passage as the paper does, for example "Theorem 1.2" or "Definition of the superspace ring, Section 2". Reply NONE if nothing helps.
+Reply in this form and with nothing else. Name each passage as the paper does, for example "Theorem 1.2" or "Standing assumptions, Section 2". Reply NONE if nothing helps.
 
 <quote name="...">
 ...

@@ -99,23 +99,23 @@ class Papers(unittest.TestCase):
 
     @unittest.skipUnless(has_fts5(), 'this SQLite has no FTS5')
     def test_the_index_ranks_by_rare_words_and_knows_each_version(self):
-        def paper(number, title, created, categories='math.CO', authors='A. Rhoades'):
-            return json.dumps({'id': number, 'title': title, 'authors': authors, 'abstract': 'On\n  rings.', 'categories': categories,
+        def paper(number, title, created, categories='math.CO', authors='A. Miller'):
+            return json.dumps({'id': number, 'title': title, 'authors': authors, 'abstract': 'On\n  graphs.', 'categories': categories,
                                'versions': [{'version': f'v{k}', 'created': date} for k, date in enumerate(created, 1)]}) + '\n'
         first, later = 'Mon, 2 Jan 2023 19:18:42 GMT', 'Fri, 1 May 2026 00:00:00 GMT'
-        dump = ''.join([paper('2301.00001', 'Hilbert series\n of a ring', [first, later]), paper('2605.00001', 'Hilbert series', [later]),
-                        paper('math/0101001', 'Coinvariants of rings', [first], authors='B. C'),
-                        paper('2301.00002', 'Hilbert series of galaxies', [first], 'astro-ph.GA')]).encode()
+        dump = ''.join([paper('2301.00001', 'Zeta functions\n of a graph', [first, later]), paper('2605.00001', 'Zeta functions', [later]),
+                        paper('math/0101001', 'Colourings of graphs', [first], authors='B. C'),
+                        paper('2301.00002', 'Zeta functions of galaxies', [first], 'astro-ph.GA')]).encode()
         index = self.path / 'arxiv.db'
         command = [sys.executable, '-I', str(ROOT / 'scripts/arxiv-index.py'), '--output', str(index), '--sha256']
         self.assertIn('checksum', subprocess.run([*command, 'x'], input=dump, capture_output=True).stderr.decode())
         self.assertFalse(index.exists())
         subprocess.run([*command, hashlib.sha256(dump).hexdigest()], input=dump, check=True, capture_output=True)
         search = arxiv.Arxiv(self.path, '20260430', index=index).search
-        self.assertEqual([p['id'] for p in search('the "Hilbert series" of rings, Rhoades (2023)', 5)], ['2301.00001v1', 'math/0101001v1'])
-        self.assertEqual(search('coinvariant', 5), [{'id': 'math/0101001v1', 'date': '2023-01-02', 'title': 'Coinvariants of rings',
-                                                     'abstract': 'On rings.', 'authors': 'B. C'}])
-        self.assertEqual({p['id'] for p in arxiv.Arxiv(self.path, index=index).search('hilbert', 5)}, {'2301.00001v2', '2605.00001v1'})
+        self.assertEqual([p['id'] for p in search('the "Zeta functions" of graphs, Miller (2023)', 5)], ['2301.00001v1', 'math/0101001v1'])
+        self.assertEqual(search('colouring', 5), [{'id': 'math/0101001v1', 'date': '2023-01-02', 'title': 'Colourings of graphs',
+                                                     'abstract': 'On graphs.', 'authors': 'B. C'}])
+        self.assertEqual({p['id'] for p in arxiv.Arxiv(self.path, index=index).search('zeta', 5)}, {'2301.00001v2', '2605.00001v1'})
         self.assertEqual((search('of the', 5), search('") OR title: *', 5)), ([], []))
         self.assertEqual([p['id'] for p in search('math/0101001 2301.00001', 1)], ['2301.00001v1', 'math/0101001v1'])
         self.assertEqual(self.asked, [])
