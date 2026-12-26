@@ -123,6 +123,15 @@ Some of the wrong articles use a definition that leaves out a condition. Without
 
 A definition note can be wrong too. In a later run the note for that question denied the condition, and all readers accepted a false counterexample. The run had found a paper with the right definition, but only after the author had started, and readers then got the same text as the author. Now they get the papers that have arrived since. With the paper in front of them, eight of eight quick referees and three of three at full effort turn that article down. Of 67 right articles, 66 still pass at full effort. All of these are questions that I had used before.
 
+The referees also turned down right articles. They accepted a cited theorem only from a textbook or from the quoted papers, so a known theorem from any other paper counted as unproved. Now such a theorem counts if the referee knows its exact statement and the article uses it correctly. I compared both rules on twelve right articles that had lost quick votes and on twelve wrong ones, all with the same notes and papers:
+
+| Quick votes to accept | Old rule | New rule |
+| --- | ---: | ---: |
+| 12 right articles | 56 of 96 | 82 of 96 |
+| 12 wrong articles | 38 of 96 | 38 of 96 |
+
+I picked the right ones because they had lost votes, so part of their gain is chance. But the three that had lost most, mostly because of a cited theorem, went from 3 to 23 of 24. At full effort 11 of the 12 right articles pass with either rule. The wrong ones got 15 of 63 votes with the old rule and 19 of 63 with the new one.
+
 These are small numbers and the wrong articles are the ones I happened to see, so expect some errors on new questions. Use `ONESHOT` together with `DEFINITIONS=1`. The log says which answers are in plain language, and `answers.work/oneshot/` holds every article and vote.
 
 ## Questions for the operator
