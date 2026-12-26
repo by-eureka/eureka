@@ -106,6 +106,10 @@ The author of an article may cite only textbook results, because a model that re
 
 An article that passed all eight referees can still misquote a known theorem. In two rehearsals the same wrong article got through that way. So the model [lists the results that the article cites](../examples/firstproof/cited.md), looks each one up, [copies what the papers say about it](../examples/firstproof/trace.md) and [compares](../examples/firstproof/compare.md). If two of three comparisons find that the papers contradict the citation, the article goes back to its author with the correct statement. A result that nobody finds is no reason to reject.
 
+A paper can also state more than it proves. One wrong article rested on a proposition that its paper states for any two summands and proves only when one of them is a lens space. All referees accepted that step, because they saw the quote and not the proof. So three readers get [the whole source of each quoted paper](../examples/firstproof/proof.md) that the article names. They check whether its proof covers the case in which the article uses the result. If two of them say no, the article goes back to its author with their report.
+
+I tried this on 47 pairs of an article and a paper that it cites. Three drafts for that question misuse a result of that paper, and all nine readers found it. Of the other 44 pairs, 25 come from right articles and official solutions. One of these was turned down: an official solution that says "arguing exactly as in" where the readers wanted the argument. I had changed the prompt once after a first round on the same pairs.
+
 ## Limits of the readers
 
 **Lean checks none of this, so it is off by default.** I tried it with Flash 1214, and a model judged the articles against the authors' solutions. With 32 articles for each of 22 recent questions and eight votes, the referees turned down 478 of 479 wrong articles and accepted 11 of 23 right ones. That published nine answers, eight right and one wrong. With only three votes, a run on the ten Batch 3 questions had published a wrong article that relies on an open conjecture.

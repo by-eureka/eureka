@@ -221,6 +221,27 @@ class Papers(unittest.TestCase):
             self.assertEqual(('misquotes' in report, 'It says polynomial.' in report), (expected, expected))
             self.assertEqual(left, [])
 
+    def test_a_result_that_its_paper_does_not_prove_in_this_case_turns_the_article_down(self):
+        """Only the readers of the whole paper can tell. They read the papers that the article names and that were quoted."""
+        self.site['/e-print/2301.00001v1'] = archive({'paper.tex': MAIN, 'sections/main.tex': SECTION})
+        quotes = '## arXiv:2301.00001v1, A. Author, On series (2023)\n\n## arXiv:2301.00002v1, A. Author, More on series (2023)'
+        for article, verdicts, expected in (('By arXiv:2301.00001 it is.', ['beyond', 'covered', 'beyond'], True),
+                                            ('By arXiv:2301.00001 it is.', ['beyond', 'unclear', 'covered'], False),
+                                            ('By arXiv:2301.00002 it is.', [], False), ('It is.', [], False)):
+            left = list(verdicts)
+
+            def request(_, prompt, effort, tokens, step):
+                self.assertIn('The series $\\Hilb$ is a polynomial.', prompt)
+                self.assertNotIn('More on series', prompt)
+                return f'USE: {left.pop()}\nThe proof needs a finite sum.'
+            work = Path(tempfile.mkdtemp())
+            args = types.SimpleNamespace(out=work, effort='max', referee_effort='low', max_output_tokens=9, arxiv=arxiv.Arxiv(work / 'arxiv'),
+                                         base_url='http://127.0.0.1:1/v1', retry_seconds=0)
+            with mock.patch.object(ask.Model, 'request', request):
+                report = ask.unproved(args, ask.Model(args), work, {'question': f'Is it?\n\n{quotes}', 'article': article}, 'Is it?')
+            self.assertEqual('needs a finite sum' in report, expected)
+            self.assertEqual(left, [])
+
     def test_nothing_is_accepted_before_the_search_for_papers_ends(self):
         """The papers arrive after the quick votes. The readers at full effort see them, and one that never ends holds
         nobody up for ever."""

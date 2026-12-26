@@ -15,16 +15,17 @@ With --before YYYYMMDD it finds only what was on arXiv by that day. --arxiv-inde
 "answer" is for questions the swarm cannot prove. Each sample is one reply that has to hold a whole article. It is
 accepted only if it compiles offline, has at most 20 pages, and eight separate referee sessions in a row accept it. One
 vote against it is enough. With --papers DIR the results that it cites are then looked up on arXiv, and a published
-statement that contradicts the cited one turns it down. Then up to three referees read it at full effort, and two of
-them have to accept it. Last, two critics are told that it contains a fatal error and look for it. They see neither
-notes nor papers, because readers trust a quote even where the paper words a definition loosely. Three checkers judge
-what a critic reports, and two of them are enough to turn the article down. With --revisions N the author gets that
-report and writes a better article, up to N times, and each version goes through all of these checks. Lean checks none
-of this. OUT/accepted gets the first accepted article of each question, which also ends its sampling. With --notes DIR
-and --papers DIR the author and the readers also get the definitions and the published results. The referees at full
-effort wait for the search for papers to end, at most --papers-wait seconds after the start, because a paper can show
-that a note is wrong. At most --jobs samples run at once. After two hours a local server that has fewer than 64 requests
-gets more of them.
+statement that contradicts the cited one turns it down. Three readers of each paper that it quotes check whether the
+paper proves the result in the case where the article uses it, and two of them can turn it down. Then up to three
+referees read it at full effort, and two of them have to accept it. Last, two critics are told that it contains a fatal
+error and look for it. They see neither notes nor papers, because readers trust a quote even where the paper words a
+definition loosely. Three checkers judge what a critic reports, and two of them are enough to turn the article down.
+With --revisions N the author gets that report and writes a better article, up to N times, and each version goes
+through all of these checks. Lean checks none of this. OUT/accepted gets the first accepted article of each question,
+which also ends its sampling. With --notes DIR and --papers DIR the author and the readers also get the definitions and
+the published results. The referees at full effort wait for the search for papers to end, at most --papers-wait seconds
+after the start, because a paper can show that a note is wrong. At most --jobs samples run at once. After two hours a
+local server that has fewer than 64 requests gets more of them.
 
 Repeat the command to resume. It keeps every finished reply and vote.
 """
@@ -357,6 +358,8 @@ def objection(args, model, work, accepted, parts, name, question):
     # search ends.
     wait_for_papers(args, name)
     parts['question'] = with_notes(args, name, question)
+    if args.papers and not accepted.exists() and (report := unproved(args, model, work, parts, question)):
+        return 'a paper that it cites', report
     if accepted.exists():
         return '', ''
 
@@ -420,6 +423,25 @@ def misquoted(args, model, work, parts):
     results = re.findall(r'<result name="([^"\n]*)">(.*?)</result>', reply, re.S)[:CITED]
     with ThreadPoolExecutor(CITED) as pool:
         return next(filter(None, pool.map(trace, enumerate(results))), '')
+
+
+def unproved(args, model, work, parts, question):
+    """The report on a quoted result that the article applies in a case that its paper does not prove, or an empty string.
+    Every other reader sees only the quote, and a published statement can say more than its proof shows."""
+    def read(number):
+        source = args.arxiv.source(number)
+        if not source:
+            return ''
+        prompt = fill((PROMPTS / 'proof.md').read_text(), question=question, article=parts['article'], paper=source)
+        folder = work / f"proof-{number.replace('/', '-')}"
+        with ThreadPoolExecutor(CHECKERS) as pool:
+            votes = pool.map(lambda k: model.reply(folder / f'{k}.md', prompt, args.effort, args.max_output_tokens), range(CHECKERS))
+        against = [vote for vote in votes if says(vote, 'USE', 'beyond')]
+        return against[0] if len(against) * 2 > CHECKERS else ''
+
+    quoted = re.findall(r'^## arXiv:(\S+),', parts['question'], re.M)
+    with ThreadPoolExecutor(ROUNDS * PICKS) as pool:
+        return next(filter(None, pool.map(read, [n for n in quoted if unversioned(n) in parts['article']])), '')
 
 
 def answer(args, model, name, number):
