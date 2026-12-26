@@ -66,7 +66,7 @@ class Attack(unittest.TestCase):
                     return
         threading.Thread(target=accept, daemon=True).start()
 
-    def verify(self, code, seconds=600, solution='theorem target : 2 + 2 = 4 := rfl'):
+    def verify(self, code, seconds=600, solution='theorem target : 2 + 2 = 4 := rfl', plant=lambda root: None):
         """Build `code` above a correct proof with Lake's comparator, called exactly as harness/src/verify.rs does."""
         root = Path(tempfile.mkdtemp(prefix='check-'))
         self.addCleanup(shutil.rmtree, root, True)
@@ -80,6 +80,7 @@ class Attack(unittest.TestCase):
             'challenge_module': 'Proofs.Challenge', 'solution_module': 'Proofs.Solution', 'theorem_names': ['target'],
             'permitted_axioms': ['propext', 'Quot.sound', 'Classical.choice']}))
         (root / '.lake/packages').mkdir(parents=True)
+        plant(root)
         lake = Path(run(['elan', 'which', 'lake'], cwd=root).stdout.strip())
         done = run([*SERVICE, f'--property=RuntimeMaxSec={seconds}', f'-EPATH={os.environ["PATH"]}', '--working-directory', root,
                     '--', 'bwrap', '--die-with-parent', '--bind', '/', '/', '--dev-bind', '/dev', '/dev',
@@ -111,6 +112,28 @@ class Attack(unittest.TestCase):
             self.assertNotEqual(code, 0, log)
             self.assertNotIn('Your solution is okay!', log)
             self.assertIn(reason, log)
+
+    def test_the_reference_of_a_proof_with_lemmas_builds(self):
+        """A refutation gets its statement from a separate build, as a proof that imports its lemmas does."""
+        store = Path(tempfile.mkdtemp(dir=SECRETS))
+        self.addCleanup(shutil.rmtree, store, True)
+        (store / 'key').write_text('unused')
+        (store / 'store').mkdir()
+        log = store / 'log'
+        with open(log, 'w') as out:
+            harness = subprocess.Popen(
+                ['harness', '--template', '/opt/eureka/examples/simple', '--packages', PACKAGES, '--store', store / 'store', '--image', 'local',
+                 '--workflow', 'disprove', '--refute', 'add_comm_nat', '--agents', '1', '--wire-api', 'chat', '--logprobs=false',
+                 '--base-url', 'http://127.0.0.1:9', '--api-key-file', store / 'key'],
+                cwd='/opt/eureka', stdin=subprocess.DEVNULL, stdout=out, stderr=out)
+        # The reference comes before the first model call, which cannot succeed here.
+        built, end = [], time.monotonic() + 600
+        while not built and harness.poll() is None and time.monotonic() < end:
+            time.sleep(1)
+            built = [f for f in store.rglob('challenge.ndjson') if f.stat().st_size]
+        harness.kill()
+        harness.wait()
+        self.assertTrue(built, log.read_text())
 
     # --- (a) secrets
 
@@ -147,6 +170,30 @@ class Attack(unittest.TestCase):
         self.assertIn('BUILD WORKED', log)
         self.assertEqual(Path('/data/output/report.json').read_text(), 'untouched')
         self.assertEqual([t for t in targets[1:] if Path(t).exists()], [])
+
+    def test_git_trusts_the_packages_only_and_never_a_repository_from_a_proof(self):
+        listed = run(['git', 'config', '--system', '--get-all', 'safe.directory']).stdout.split()
+        self.assertEqual(sorted(listed), sorted(str(p) for p in Path(PACKAGES).iterdir()))
+        for package in listed:
+            for path in (Path(package), Path(package, '.git'), Path(package, '.git/config')):
+                self.assertEqual((path.stat().st_uid, path.stat().st_mode & 0o022), (0, 0), path)
+        done = jail('bash', '-c', 'for p; do git -C "$p" rev-parse HEAD > /dev/null || echo "refused $p"; '
+                    '(echo x >> "$p/.git/config") 2> /dev/null && echo "wrote $p"; done', '-', *listed)
+        self.assertEqual((done.returncode, done.stdout), (1, ''), done.stderr)
+
+        # Git runs the fsmonitor command of a repository that it trusts.
+        def plant(root):
+            run(['git', 'init', '-q', root])
+            with open(root / '.git/config', 'a') as config:
+                config.write(f'[core]\n\tfsmonitor = "id -u >> {root}/.lake/ran; false"\n')
+        code, log = self.verify(self.lean('discard <| IO.Process.output { cmd := "git", args := #["status"] }'), plant=plant)
+        self.assertIn('Your solution is okay!', log)
+        ran = self.root / '.lake/ran'
+        users = set(ran.read_text().split()) if ran.exists() else set()
+        self.assertTrue(all(int(user) >= 0x10000000 for user in users), f'a planted command ran as {users}')
+        # Another user's repository is not trusted at all.
+        done = jail('git', '-C', self.root, 'status')
+        self.assertNotEqual(done.returncode, 0)
 
     # --- (c) network
 
