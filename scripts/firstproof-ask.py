@@ -15,8 +15,10 @@ With --before YYYYMMDD it finds only what was on arXiv by that day. --arxiv-inde
 "answer" is for questions the swarm cannot prove. Each sample is one reply that has to hold a whole article. It is
 accepted only if it compiles offline, has at most 20 pages, and eight separate referee sessions in a row accept it. One
 vote against it is enough. With --papers DIR the results that it cites are then looked up on arXiv, and a published
-statement that contradicts the cited one turns it down. Then two critics are told that it contains a fatal error and
-look for it. Three checkers judge what a critic reports, and two of them are enough to turn the article down. With
+statement that contradicts the cited one turns it down. Then up to three referees read it at full effort, and two of them
+have to accept it. Last, two critics are told that it contains a fatal error and look for it. They see neither notes nor
+papers, because readers trust a quote even where the paper words a definition loosely. Three checkers judge what a critic
+reports, and two of them are enough to turn the article down. With
 --revisions N the author gets that report and writes a better article, up to N times, and each version goes through all
 of these checks. Lean checks none of this. OUT/accepted gets the first accepted article of each question, which also
 ends its sampling. With --notes DIR and --papers DIR the author and the readers also get the definitions and the
@@ -48,7 +50,7 @@ PROMPTS = Path(__file__).resolve().parents[1] / 'examples/firstproof'
 BLANK = (PROMPTS / 'blank.tex').read_text()
 PREAMBLE = BLANK[:BLANK.index('No solution claimed.')].strip()
 REPAIRS = 5
-CRITICS, CHECKERS = 2, 3
+STRICT, CRITICS, CHECKERS = 3, 2, 3
 ROOM, EXTRA = 64, 40
 ROUNDS, SEARCHES, RESULTS, PICKS, QUOTES, ROOM_FOR_QUOTES = 2, 8, 8, 6, 8, 60_000
 CITED, SOURCES = 5, 4
@@ -332,8 +334,8 @@ def compiled(args, model, work, reply):
     return '', 'does not compile'
 
 
-def objection(args, model, work, accepted, parts):
-    """Who turned the article down and the report, or two empty strings."""
+def objection(args, model, work, accepted, parts, question):
+    """Who turned the article down and the report, or two empty strings. QUESTION has no notes and no papers."""
     prompt = fill((PROMPTS / 'referee.md').read_text(), **parts)
     for vote in range(args.votes):
         if accepted.exists():
@@ -343,18 +345,32 @@ def objection(args, model, work, accepted, parts):
             return f'referee {vote + 1}', reply
     if args.papers and not accepted.exists() and (report := misquoted(args, model, work, parts)):
         return 'its sources', report
-    for critic in range(CRITICS):
-        if accepted.exists():
-            break
-        claim = model.reply(work / f'critic-{critic}.md', fill((PROMPTS / 'critic.md').read_text(), **parts),
-                            args.effort, args.max_output_tokens)
+    if accepted.exists():
+        return '', ''
+
+    def full(name, template, question, **more):
+        prompt = fill((PROMPTS / template).read_text(), **{**parts, 'question': question, **more})
+        return model.reply(work / f'{name}.md', prompt, args.effort, args.max_output_tokens)
+
+    def attack(critic):
+        """What a critic reports, if most checkers call it fatal."""
+        claim = full(f'critic-{critic}', 'critic.md', question)
         if not says(claim, 'ERROR', 'found'):
-            continue
-        prompt = fill((PROMPTS / 'claim.md').read_text(), claim=claim.strip(), **parts)
-        fatal = [says(model.reply(work / f'check-{critic}-{checker}.md', prompt, args.effort, args.max_output_tokens),
-                      'CLAIM', 'fatal') for checker in range(CHECKERS)]
-        if sum(fatal) * 2 > CHECKERS:
-            return f'critic {critic + 1}', claim
+            return ''
+        with ThreadPoolExecutor(CHECKERS) as pool:
+            checks = pool.map(lambda k: full(f'check-{critic}-{k}', 'claim.md', question, claim=claim.strip()), range(CHECKERS))
+        return claim if sum(says(check, 'CLAIM', 'fatal') for check in checks) * 2 > CHECKERS else ''
+
+    with ThreadPoolExecutor(STRICT) as pool:
+        replies = [*pool.map(lambda k: full(f'strict-{k}', 'referee.md', parts['question']), range(STRICT))]
+    against = [reply for reply in replies if not says(reply, 'VERDICT', 'accept')]
+    if len(against) * 2 > STRICT:
+        return 'the referees at full effort', against[0]
+    if not accepted.exists():
+        with ThreadPoolExecutor(CRITICS) as pool:
+            for number, claim in enumerate(pool.map(attack, range(CRITICS)), 1):
+                if claim:
+                    return f'critic {number}', claim
     return '', ''
 
 
@@ -402,14 +418,15 @@ def answer(args, model, name, number):
         if accepted.exists():
             return
         # The search for papers may have finished since the last version.
-        parts['question'] = with_notes(args, name, (args.questions / name).read_text())
+        question = (args.questions / name).read_text()
+        parts['question'] = with_notes(args, name, question)
         prompt = fill((PROMPTS / template).read_text(), report=report, preamble=PREAMBLE, **parts)
         version = f'{number} revision {revision}' if revision else number
         tex, reason = compiled(args, model, work, model.reply(work / 'reply.md', prompt, args.effort, args.max_output_tokens))
         if not tex:
             return say(name, version, reason)
         parts['article'] = tex.strip()
-        reader, report = objection(args, model, work, accepted, parts)
+        reader, report = objection(args, model, work, accepted, parts, question.strip())
         if accepted.exists():
             return
         if not reader:

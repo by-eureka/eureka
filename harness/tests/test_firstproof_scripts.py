@@ -284,9 +284,11 @@ class Run(Scripts):
 
     def chat(self, article, verdicts):
         """A Chat endpoint that writes ARTICLE, repairs it on request, and gives one verdict per referee session.
-        A critic finds nothing unless self.claims says what it reports and what the checkers make of it."""
+        Referees at full effort accept unless self.strict says otherwise. A critic finds nothing unless self.claims holds
+        what the checkers make of its report."""
+        reported = {}
         test = self
-        self.prompts, self.verdicts, self.claims, self.running, self.peak = [], verdicts, [], None, 0
+        self.prompts, self.verdicts, self.strict, self.claims, self.running, self.peak = [], verdicts, [], [], None, 0
         open_requests = set()
 
         class Chat(http.server.BaseHTTPRequestHandler):
@@ -301,7 +303,7 @@ class Run(Scripts):
                 body = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
                 prompt = body['messages'][0]['content']
                 kind = ('revise' if '<report>' in prompt else 'check' if '<claim>' in prompt else 'critic' if 'ERROR: found' in prompt
-                        else 'referee' if '<submission>' in prompt else 'repair' if '<log>' in prompt
+                        else ('strict' if body['reasoning_effort'] == 'max' else 'referee') if '<submission>' in prompt else 'repair' if '<log>' in prompt
                         else 'search' if 'searches on arXiv' in prompt else 'define' if '<question>' in prompt else 'write')
                 test.prompts.append((kind, body['reasoning_effort'], prompt))
                 if test.running is not None:
@@ -314,10 +316,16 @@ class Run(Scripts):
                          'define': '' if 'b c.tex' in prompt else 'A widget is a gadget.'}.get(kind)
                 if kind == 'referee':
                     reply = f'VERDICT: {verdicts.pop(0)}\nReasons.'
+                elif kind == 'strict':
+                    reply = f'VERDICT: {test.strict.pop(0) if test.strict else "accept"}\nLemma 1 has a gap.'
                 elif kind == 'critic':
-                    reply = f'ERROR: {test.claims.pop(0) if test.claims else "none"}\nLemma 2 is false.'
+                    verdicts_on_claim = test.claims.pop(0) if test.claims else None
+                    reply = f'ERROR: {"found" if verdicts_on_claim else "none"}\nLemma {len(reported) + 2} is false.'
+                    if verdicts_on_claim:
+                        reported[reply.partition('\n')[2]] = verdicts_on_claim
                 elif kind == 'check':
-                    reply = f'CLAIM: {test.claims.pop(0)}\nReasons.'
+                    [verdicts_on_claim] = [v for text, v in reported.items() if text in prompt]
+                    reply = f'CLAIM: {verdicts_on_claim.pop(0)}\nReasons.'
                 self.send_response(200 if self.headers['Authorization'] == 'Bearer sk-hosted-secret' else 401)
                 self.end_headers()
                 event = {'choices': [{'delta': {'content': reply}, 'finish_reason': 'stop'}]}
@@ -346,11 +354,11 @@ class Run(Scripts):
         self.assertIn('1 of 2 questions answered', result.stdout)
         self.assertIn(', 1 of them without a Lean proof', result.stdout)
         self.assertEqual([kind for kind, _, _ in self.prompts],
-                         ['write', *['repair'] * 2, *['referee'] * 8, *['critic'] * 2,
+                         ['write', *['repair'] * 2, *['referee'] * 8, *['strict'] * 3, *['critic'] * 2,
                           'write', *['repair'] * 2, *['referee'] * 2,
                           'write', *['repair'] * 2, 'referee'])
         self.assertEqual({(kind, effort) for kind, effort, _ in self.prompts},
-                         {('write', 'max'), ('repair', 'low'), ('referee', 'low'), ('critic', 'max')})
+                         {('write', 'max'), ('repair', 'low'), ('referee', 'low'), ('strict', 'max'), ('critic', 'max')})
         self.assertIn('Question a.tex?', self.prompts[0][2])
         self.assertIn(r'\begin{document}', self.prompts[0][2])
         self.assertIn(repaired.strip(), self.prompts[3][2])
@@ -377,38 +385,42 @@ class Run(Scripts):
         self.questions.joinpath('b c.tex').unlink()
         plain = BLANK.replace('No solution claimed.', 'A proof.')
         endpoint = self.chat(plain, ['accept'] * 16)
-        # Two of three checkers confirm the first claim. Only one confirms the second.
-        self.claims.extend(['found', 'fatal', 'mistaken', 'fatal', 'found', 'mistaken', 'fatal', 'repairable'])
+        # Two of three checkers confirm a claim about the first article. Only one confirms the claim about the second.
+        self.claims.extend([['fatal', 'mistaken', 'fatal'], None, ['mistaken', 'fatal', 'repairable']])
+        self.env |= {'DEFINITIONS': '1'}
         result = self.run_script(*endpoint, MODE='crash')
         self.assertEqual({p.name: p.read_text() for p in self.answers.iterdir()}, {'a.tex': plain})
-        self.assertEqual([kind for kind, _, _ in self.prompts],
-                         ['write', *['referee'] * 8, 'critic', *['check'] * 3,
-                          'write', *['referee'] * 8, 'critic', *['check'] * 3, 'critic'])
-        self.assertIn('Lemma 2 is false.', self.prompts[10][2])
-        self.assertIn('a.tex 0 turned down by critic 1', (self.work / 'oneshot.log').read_text())
+        kinds = [kind for kind, _, _ in self.prompts]
+        article = ['write', *['referee'] * 8, *['strict'] * 3]
+        self.assertEqual((kinds[:13], kinds[18:30]), (['define', *article], article))
+        for part in kinds[13:18], kinds[30:]:
+            self.assertCountEqual(part, ['critic'] * 2 + ['check'] * 3)
+        # Critics and checkers see the bare question.
+        self.assertEqual({kind for kind, _, prompt in self.prompts if 'A widget is a gadget.' in prompt}, {'write', 'referee', 'strict'})
+        self.assertRegex((self.work / 'oneshot.log').read_text(), r'a\.tex 0 turned down by critic [12]\n')
         self.assertIn('answered a.tex in plain language', result.stdout)
 
     def test_a_rejected_article_goes_back_to_its_author_with_the_report(self):
         self.prepare(model=False)
         self.questions.joinpath('b c.tex').unlink()
         plain = BLANK.replace('No solution claimed.', 'A proof.')
-        # A referee turns down the first version and a critic the second. The third passes.
+        # A referee turns down the first version and two at full effort the second. The third has only one against it.
         endpoint = self.chat(plain, ['accept', 'reject', *['accept'] * 16])
-        self.claims.extend(['found', 'fatal', 'fatal', 'mistaken'])
+        self.strict.extend(['accept', 'reject', 'partial', 'reject'])
         self.env |= {'ONESHOT': '1', 'REVISIONS': '2'}
         result = self.run_script(*endpoint, MODE='crash')
         better = plain.replace('A proof.', 'A better proof.')
         self.assertEqual({p.name: p.read_text() for p in self.answers.iterdir()}, {'a.tex': better})
         self.assertEqual([kind for kind, _, _ in self.prompts],
-                         ['write', *['referee'] * 2, 'revise', *['referee'] * 8, 'critic', *['check'] * 3,
-                          'revise', *['referee'] * 8, *['critic'] * 2])
+                         ['write', *['referee'] * 2, 'revise', *['referee'] * 8, *['strict'] * 3,
+                          'revise', *['referee'] * 8, *['strict'] * 3, *['critic'] * 2])
         first, second = [prompt for kind, _, prompt in self.prompts if kind == 'revise']
         self.assertIn('VERDICT: reject\nReasons.', first)
         self.assertIn('A proof.', first)
-        self.assertIn('Lemma 2 is false.', second)
+        self.assertIn('Lemma 1 has a gap.', second)
         self.assertIn('A better proof.', second)
         log = (self.work / 'oneshot.log').read_text()
-        for line in ['a.tex 0 turned down by referee 2', 'a.tex 0 revision 1 turned down by critic 1', 'a.tex 0 revision 2 accepted']:
+        for line in ['a.tex 0 turned down by referee 2', 'a.tex 0 revision 1 turned down by the referees at full effort', 'a.tex 0 revision 2 accepted']:
             self.assertIn(line, log)
         self.assertIn('answered a.tex in plain language', result.stdout)
 

@@ -94,7 +94,7 @@ Some questions never get a Lean proof in time. Set `ONESHOT` to also ask the mod
 DEFINITIONS=1 ONESHOT=8 scripts/firstproof-run.sh questions answers
 ~~~
 
-These requests run next to the proof search. [One prompt](../examples/firstproof/oneshot.md) asks for the article. It has to compile offline within 20 pages, and the model gets up to five chances to repair it. Then eight separate sessions [referee it](../examples/firstproof/referee.md). One vote against it ends that attempt. An article with eight votes then goes to two [critics](../examples/firstproof/critic.md). Each is told that an expert found a fatal error in it and looks for that error at full effort. If one reports an error, three more sessions [judge the claim](../examples/firstproof/claim.md), and two of them are enough to turn the article down. With `DEFINITIONS=1` the author and all readers also see the definition notes. The first article that survives becomes the answer, and the swarm keeps working on the question. A Lean proof replaces it.
+These requests run next to the proof search. [One prompt](../examples/firstproof/oneshot.md) asks for the article. It has to compile offline within 20 pages, and the model gets up to five chances to repair it. Then eight separate sessions [referee it](../examples/firstproof/referee.md). One vote against it ends that attempt. These sessions are quick (low effort). An article with eight votes goes to three referees at full effort, and two of them have to accept it. Last come two [critics](../examples/firstproof/critic.md). Each is told that an expert found a fatal error in the article and looks for it at full effort. If one reports an error, three more sessions [judge the claim](../examples/firstproof/claim.md), and two of them are enough to turn the article down. With `DEFINITIONS=1` the author and the referees also see the definition notes. The critics see only the question. The first article that survives becomes the answer, and the swarm keeps working on the question. A Lean proof replaces it.
 
 Set `REVISIONS=2` to give a rejected article a second and a third chance. Its author [gets the report](../examples/firstproof/revise.md) and writes a better article, which goes through all of the checks again.
 
@@ -110,14 +110,14 @@ An article that passed all eight referees can still misquote a known theorem. In
 
 **Lean checks none of this, so it is off by default.** I tried it with Flash 1214, and a model judged the articles against the authors' solutions. With 32 articles for each of 22 recent questions and eight votes, the referees turned down 478 of 479 wrong articles and accepted 11 of 23 right ones. That published nine answers, eight right and one wrong. With only three votes, a run on the ten Batch 3 questions had published a wrong article that relies on an open conjecture.
 
-Then four critics read each of 37 articles that at least one referee had accepted in some run:
+So I collected articles that my runs or all eight quick referees had accepted, added right ones by other authors, and let referees at full effort read them, three per article:
 
-| Articles | Critics that reported an error | Checkers that called it fatal |
-| --- | ---: | ---: |
-| 24 right ones | 2 of 83 | 0 of 5 |
-| 13 wrong ones | 13 of 38 | 6 of 6 |
+| Articles | At least two of three accept |
+| --- | ---: |
+| 54 right ones | 49 |
+| 16 wrong ones | 4 |
 
-The critics find the error in both wrong articles above. They miss others. In two rehearsals a wrong article on a third question was published both times, because it uses a false theorem that the model believes. None of the critics objected to it.
+The critics catch other errors. One of those four articles copies a definition from a paper that words it loosely, and every referee trusts the quote. Four of four critics found that error when they saw the bare question, and one of six when they also saw the quote. In the same test they raised no false alarm on 18 right articles. That is why they see neither notes nor quotes. At least two wrong articles still pass everything.
 
 Some of the wrong articles use a definition that leaves out a condition. Without the definition notes, the referees accepted three of those on one Batch 3 question. I added the rule on counterexamples after seeing that.
 

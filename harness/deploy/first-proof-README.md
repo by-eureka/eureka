@@ -1,6 +1,6 @@
 # Eureka for First Proof Batch 4
 
-One container answers all problems in `/data/input/input.json`. It looks for Lean proofs and, next to them, for whole articles in plain language that eight referees and two critics have to accept. A problem without an accepted answer gets "No solution claimed."
+One container answers all problems in `/data/input/input.json`. It looks for Lean proofs and, next to them, for whole articles in plain language that eight quick referees, three thorough ones and two critics have to accept. A problem without an accepted answer gets "No solution claimed."
 
 ~~~bash
 docker build -t submitter-run .
