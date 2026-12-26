@@ -32,6 +32,7 @@ import secrets
 import signal
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import urllib.error
@@ -231,7 +232,9 @@ def main():
     server = ThreadingHTTPServer(('127.0.0.1', 0), handler(upstream, token))
     server.daemon_threads = True
     threading.Thread(target=server.serve_forever, daemon=True).start()
-    key = work / 'key'
+    # A directory of its own, because proof attempts and checks may pass through the parents of theirs.
+    private = tempfile.TemporaryDirectory(prefix='eureka-key-')
+    key = Path(private.name) / 'key'
     key.touch(mode=0o600)
     key.write_text(token)
 

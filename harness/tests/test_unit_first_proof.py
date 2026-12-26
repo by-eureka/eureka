@@ -4,6 +4,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import secrets
 import signal
 import subprocess
 import sys
@@ -130,16 +131,17 @@ class ProxyTest(unittest.TestCase):
 class DriverTest(unittest.TestCase):
     def test_every_problem_has_an_answer_from_the_start_and_after_a_stop(self):
         """A stand-in for firstproof-run.sh answers one problem. The stop comes while it still works."""
+        provider_key = secrets.token_hex(16)
         with tempfile.TemporaryDirectory() as temp:
             temp = Path(temp)
             (temp / 'scripts').mkdir()
             (temp / 'examples').symlink_to(ROOT / 'examples')
             (temp / 'scripts/first-proof.py').write_text(SCRIPT.read_text())
             (temp / 'scripts/firstproof-run.sh').write_text(
-                'env > "$WORK.env"; for a; do last=$a; done; mkdir -p "$last"; sleep 1\n'
+                'env > "$WORK.env"; echo "$@" > "$WORK.args"; for a; do last=$a; done; mkdir -p "$last"; sleep 1\n'
                 'echo "an article" > "$last/problem-02.tex"; exec sleep 60\n')
             (temp / 'input.json').write_text(json.dumps({'problems': [{'id': i, 'latex': 'Prove it.'} for i in ('a-1', 'b.2')]}))
-            env = {**os.environ, 'API_KEY': 'provider-key', 'WORK_ROOT': str(temp / 'w'), 'BASE_URL': 'http://127.0.0.1:9',
+            env = {**os.environ, 'API_KEY': provider_key, 'WORK_ROOT': str(temp / 'w'), 'BASE_URL': 'http://127.0.0.1:9',
                    'MAX_REQUESTS': '20'}
             run = subprocess.Popen([sys.executable, '-I', temp / 'scripts/first-proof.py', temp / 'input.json', temp / 'out'], env=env)
             try:
@@ -148,14 +150,24 @@ class DriverTest(unittest.TestCase):
                     self.assertLess(time.monotonic(), deadline)
                     time.sleep(0.1)
                 self.assertEqual((temp / 'out/a-1.tex').read_text(), driver.BLANK)
+                words = (temp / 'w/work.args').read_text().split()
+                key = Path(words[words.index('--api-key-file') + 1])
+                self.assertEqual([p.stat().st_mode & 0o777 for p in (key, key.parent)], [0o600, 0o700])
+                self.assertFalse(key.is_relative_to(temp / 'w'))
+                for command in Path('/proc').glob('[0-9]*/cmdline'):
+                    try:
+                        text = command.read_text(errors='replace')
+                    except OSError:
+                        continue  # it ended
+                    self.assertFalse(provider_key in text or key.read_text() in text, command)
                 run.send_signal(signal.SIGTERM)
                 self.assertEqual(run.wait(20), 0)
             finally:
                 run.kill()
             self.assertIn('1/2 solutions written', json.loads((temp / 'out/progress.json').read_text())['status'])
-            self.assertNotIn('provider-key', (temp / 'w/work.env').read_text())
+            self.assertNotIn(provider_key, (temp / 'w/work.env').read_text())
             self.assertIn('\nONESHOT_JOBS=5\n', (temp / 'w/work.env').read_text())
-            self.assertEqual((temp / 'w/key').stat().st_mode & 0o777, 0o600)
+            self.assertFalse(key.exists())
 
 
 @unittest.skipUnless((ROOT / '.git').exists(), 'needs a Git checkout')

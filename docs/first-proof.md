@@ -33,11 +33,13 @@ A plain container can start none of the three. [harness/src/bin/confine.rs](../h
 | --- | --- |
 | Proof code reads the key, other attempts or the answers | Every attempt and every check has its own user. Landlock allows reading only the system, the Lean packages and its own project |
 | It changes trusted files | Landlock allows writing only in the build directory, or in an attempt's own project |
-| It uses the network | Landlock denies TCP, and a seccomp filter denies every socket other than `AF_UNIX` |
+| It uses the network | Landlock denies TCP, and a seccomp filter denies every socket other than `AF_UNIX`, `io_uring` and the x32 system calls |
 | It keeps running | At the end or the deadline, everything of that user is killed in one call |
+| It leaves a process behind that changes a build after the check has read or built it | Each step of a check ends with everything that it started, before the next step begins |
 | It takes all the memory | Each check has a limit (12 GiB unless the caller sets one), and so has each attempt. Below 3 GiB of free memory, on the machine or under the container's own limit, the largest attempt ends |
+| It fills the disk | Below 10 GiB of free space, the attempt that holds the most ends and loses its files above 1 MiB |
 
-The launcher needs Landlock ABI 4 (Linux 6.7) and refuses to run anything on an older kernel. It also refuses every option it does not know. It accepts these options without enforcing them:
+The launcher needs Landlock ABI 4 (Linux 6.7) and refuses to run anything on an older kernel. It also refuses every option it does not know, a `--tmpfs` that would have to hide something readable, and a check that would own a system directory or `/data`. It accepts these options without enforcing them:
 
 - `--size`: a temporary directory has no size limit. The callers limit the size of each file and the run time.
 - `--share-net`: the network stays closed. Lake would allow it for resolving dependencies, which the image already has.
@@ -49,6 +51,7 @@ Compared with Bubblewrap and systemd, this protection is missing:
 
 - Hidden paths give an error instead of being absent, and `/proc` lists the other processes. Their memory and environment stay closed.
 - There is no CPU limit.
+- A command of an attempt can leave processes behind, as in a Docker container, because Lean's server has to survive it. They end with the attempt and cannot reach the files of a check.
 - Before Linux 6.12 (Landlock ABI 6), nothing but the separate users stops signals and abstract sockets between processes.
 
 ## Test the image

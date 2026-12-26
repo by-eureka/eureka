@@ -9,8 +9,10 @@
 //!   whatever that user still runs at the end.
 //!
 //! It refuses an option it does not know, and it never runs a command without the limits
-//! that the options ask for. Unlike Bubblewrap it denies hidden paths instead of covering
-//! them, and other processes stay visible in /proc (their memory and environment do not).
+//! that the options ask for. Nothing that a confined command starts outlives it, except in an
+//! attempt (`--uid`), whose processes the harness ends with the attempt. Unlike Bubblewrap it
+//! denies hidden paths instead of covering them, and other processes stay visible in /proc
+//! (their memory and environment do not).
 use anyhow::{Context, Result, bail, ensure};
 use harness::confine::{
     allow_traversal, become_user, check, give, is_root, kill_user, user_memory,
@@ -48,6 +50,8 @@ const DEVICES: &[&str] = &[
 ];
 /// Each check runs as `CHECK_USERS + its launcher's process id`, so no two share a user.
 const CHECK_USERS: u32 = 0x1000_0000;
+/// No check may own these, or anything around or inside `/data`, `/dev`, `/sys` and `SYSTEM`.
+const SHARED: &[&str] = &["/tmp", "/var/tmp", "/home", "/root", "/run"];
 const DEFAULT_SECONDS: u64 = 3600;
 const DEFAULT_MIB: u64 = 12 * 1024;
 /// The kernel kills these processes before the controller if memory runs out.
@@ -100,8 +104,12 @@ struct Jail {
     die_with_parent: bool,
     /// Something asked for a private /tmp.
     scratch: bool,
+    /// Other paths that must look empty. This program can only refuse to open them.
+    hidden: Vec<PathBuf>,
     dir: Option<PathBuf>,
     user: Option<u32>,
+    /// A command of an attempt, whose Lean server has to survive it.
+    attempt: bool,
     command: Vec<OsString>,
 }
 
@@ -144,7 +152,21 @@ impl Jail {
                         _ => jail.read.push(target),
                     }
                 }
-                "--tmpfs" => jail.scratch |= next(&mut args, &option)? == "/tmp",
+                "--tmpfs" => {
+                    let name = PathBuf::from(next(&mut args, &option)?);
+                    if name == Path::new("/tmp") {
+                        jail.scratch = true;
+                    } else {
+                        // This program cannot close again what is open below it already.
+                        let below = |open: &PathBuf| open.starts_with(&name);
+                        ensure!(
+                            !jail.read.iter().chain(&jail.write).any(below),
+                            "cannot empty {}",
+                            name.display()
+                        );
+                        jail.hidden.push(name);
+                    }
+                }
                 // /dev always means `DEVICES`, and /proc is the container's.
                 "--dev" | "--proc" | "--dir" => {
                     next(&mut args, &option)?;
@@ -159,7 +181,10 @@ impl Jail {
                 // Stricter than asked. Lake offers its dependency step a network, but every
                 // dependency is in the image already.
                 "--share-net" => {}
-                "--uid" => jail.user = Some(number(&next(&mut args, &option)?, &option)?),
+                "--uid" => {
+                    jail.user = Some(number(&next(&mut args, &option)?, &option)?);
+                    jail.attempt = true;
+                }
                 "--die-with-parent" => jail.die_with_parent = true,
                 // The image has the merged /usr that callers set up with this.
                 "--symlink" => {
@@ -187,6 +212,15 @@ impl Jail {
             !(jail.open && jail.offline),
             "--bind / / cannot be combined with --unshare-all"
         );
+        for name in &jail.hidden {
+            let target = name.canonicalize().unwrap_or_else(|_| name.clone());
+            let mut open = jail.read.iter().chain(&jail.write);
+            ensure!(
+                !jail.open && !open.any(|open| target.starts_with(open)),
+                "cannot empty {}",
+                name.display()
+            );
+        }
         Ok(jail)
     }
 
@@ -257,7 +291,8 @@ impl Jail {
             .then(|| self.rules(scratch.as_ref().map(|dir| dir.path())))
             .transpose()?;
         let filter = self.offline.then(offline_filter);
-        let (user, die) = (self.user, self.die_with_parent || scratch.is_some());
+        let supervised = !self.open && !self.attempt;
+        let (user, die) = (self.user, self.die_with_parent || supervised);
         // SAFETY: the closure makes system calls only. It allocates nothing after fork.
         unsafe {
             command.pre_exec(move || {
@@ -288,11 +323,12 @@ impl Jail {
                 Ok(())
             });
         }
-        if scratch.is_none() {
+        if !supervised {
             return Err(command.exec()).with_context(|| format!("start {:?}", self.command[0]));
         }
         // What the command leaves behind becomes a child of this process and ends with it. It
-        // could otherwise hold the caller's pipes open until the deadline.
+        // could otherwise change a build before the next step reads it, or hold the caller's
+        // pipes open until the deadline.
         // SAFETY: plain numbers only.
         check(unsafe { libc::prctl(libc::PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0) })?;
         let status = command
@@ -387,6 +423,7 @@ fn landlock_abi() -> Result<i64> {
 fn offline_filter() -> Vec<libc::sock_filter> {
     const LOAD: u16 = (libc::BPF_LD | libc::BPF_W | libc::BPF_ABS) as u16;
     const EQUAL: u16 = (libc::BPF_JMP | libc::BPF_JEQ | libc::BPF_K) as u16;
+    const AT_LEAST: u16 = (libc::BPF_JMP | libc::BPF_JGE | libc::BPF_K) as u16;
     const RETURN: u16 = (libc::BPF_RET | libc::BPF_K) as u16;
     #[cfg(target_arch = "x86_64")]
     const ARCH: u32 = 0xC000_003E;
@@ -399,6 +436,9 @@ fn offline_filter() -> Vec<libc::sock_filter> {
         op(EQUAL, 1, 0, ARCH),
         op(RETURN, 0, 0, libc::SECCOMP_RET_KILL_PROCESS),
         op(LOAD, 0, 0, 0), // system call
+        // x86-64 has every call a second time from here on, for the x32 ABI. The names below
+        // would not match those.
+        op(AT_LEAST, 6, 0, 0x4000_0000),
         op(EQUAL, 5, 0, libc::SYS_io_uring_setup as u32),
         op(EQUAL, 0, 3, libc::SYS_socket as u32),
         op(LOAD, 0, 0, 16), // the family
@@ -483,6 +523,13 @@ fn service(mut args: VecDeque<OsString>) -> Result<u8> {
     if dir.is_none() && Path::new(&command[0]).file_name() == Some(OsStr::new("bwrap")) {
         trees = Jail::parse(command[1..].iter().cloned().collect())?.write;
     }
+    for tree in &trees {
+        ensure!(
+            !shared(tree),
+            "{} is not a check's own directory",
+            tree.display()
+        );
+    }
     let user = CHECK_USERS + std::process::id();
     for tree in &trees {
         give(tree, user)?;
@@ -496,6 +543,17 @@ fn service(mut args: VecDeque<OsString>) -> Result<u8> {
     }
     killed?;
     result
+}
+
+/// Whether a check that owned `tree` could change what others rely on.
+fn shared(tree: &Path) -> bool {
+    let closed = SYSTEM.iter().chain(&["/data", "/dev", "/sys"]);
+    closed.map(Path::new).any(|path| overlap(path, tree))
+        || SHARED.iter().any(|path| Path::new(path).starts_with(tree))
+}
+
+fn overlap(a: &Path, b: &Path) -> bool {
+    a.starts_with(b) || b.starts_with(a)
 }
 
 fn supervise(

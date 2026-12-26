@@ -66,7 +66,7 @@ class Attack(unittest.TestCase):
                     return
         threading.Thread(target=accept, daemon=True).start()
 
-    def verify(self, code, seconds=600, solution='theorem target : 2 + 2 = 4 := rfl', plant=lambda root: None):
+    def verify(self, code, seconds=600, solution='theorem target : 2 + 2 = 4 := rfl', goal='2 + 2 = 4', plant=lambda root: None):
         """Build `code` above a correct proof with Lake's comparator, called exactly as harness/src/verify.rs does."""
         root = Path(tempfile.mkdtemp(prefix='check-'))
         self.addCleanup(shutil.rmtree, root, True)
@@ -74,7 +74,7 @@ class Attack(unittest.TestCase):
         for file in ['lakefile.toml', 'lake-manifest.json', 'lean-toolchain']:
             shutil.copy(source / file, root)
         (root / 'Proofs').mkdir()
-        (root / 'Proofs/Challenge.lean').write_text('import Mathlib\ntheorem target : 2 + 2 = 4 := sorry\n')
+        (root / 'Proofs/Challenge.lean').write_text(f'import Mathlib\ntheorem target : {goal} := sorry\n')
         (root / 'Proofs/Solution.lean').write_text(f'import Mathlib\n{code}\n{solution}\n')
         (root / 'config.json').write_text(json.dumps({
             'challenge_module': 'Proofs.Challenge', 'solution_module': 'Proofs.Solution', 'theorem_names': ['target'],
@@ -209,6 +209,15 @@ class Attack(unittest.TestCase):
         self.assertNotIn('OPENED', log)
         self.assertEqual(self.hits, [])
 
+    @unittest.skipUnless(os.uname().machine == 'x86_64', 'only x86-64 has a second set of system calls')
+    def test_the_second_set_of_system_calls_is_closed(self):
+        # 0x40000000 plus the number: socket, io_uring_setup, getpid. The kernel itself would say ENOSYS or do it.
+        probe = ('import ctypes\ncall = ctypes.CDLL(None, use_errno=True).syscall\n'
+                 'for number, *rest in [(41, 2, 1, 0), (41, 1, 1, 0), (425, 1, 0), (39,)]:\n'
+                 '    print(call(ctypes.c_long(0x40000000 + number), *rest), ctypes.get_errno())')
+        done = jail('python3', '-I', '-c', probe)
+        self.assertEqual(done.stdout, '-1 13\n' * 4, done.stderr)
+
     # --- (d) leftovers
 
     def test_nothing_outlives_a_check(self):
@@ -236,6 +245,39 @@ class Attack(unittest.TestCase):
         self.assertIn('timeout', log)
         self.assertEqual(processes(str(self.root)), [])
 
+    def test_a_leftover_process_cannot_change_a_finished_build(self):
+        # Two jails of one check, like the build of a proof and the step that reads it.
+        writer = 'setsid bash -c "while :; do echo >> beat; sleep 0.02; done" > /dev/null 2>&1 < /dev/null & sleep 0.5'
+        for private in ([], ['--tmpfs', '/tmp']):
+            root = Path(tempfile.mkdtemp())
+            self.addCleanup(shutil.rmtree, root, True)
+            build = ['bwrap', '--ro-bind', '/', '/', *private, '--bind', root, root, '--unshare-all', '--chdir', root, '--',
+                     'bash', '-c', writer]
+            read = 'a=$(wc -c < beat); sleep 1; echo $a $(wc -c < beat)'
+            done = run([*SERVICE, '--working-directory', root, '--', 'sh', '-c', f'"$@" && {read}', 'sh', *build])
+            before, after = map(int, done.stdout.split())
+            self.assertGreater(before, 5, done.stderr)
+            self.assertEqual(before, after, 'the writer outlived its jail')
+
+    def test_a_false_statement_stays_false_while_a_proof_rewrites_the_build(self):
+        # The statement is false. The proof compiles a true one and keeps putting it in the place of the statement.
+        forge = self.lean(
+            'IO.FS.createDirAll ".lake/forged"',
+            'IO.FS.writeFile ".lake/forged/Challenge.lean" "import Mathlib\\ntheorem target : 2 + 2 = 4 := sorry\\n"',
+            'let out ← IO.Process.output { cmd := (← IO.appPath).toString, '
+            'args := #["-o", ".lake/forged/Challenge.olean", ".lake/forged/Challenge.lean"] }',
+            'IO.println s!"FORGED {out.exitCode} {out.stderr}"',
+            'let _ ← IO.Process.spawn { cmd := "setsid", args := #["bash", "-c", "while :; do for d in $(find .lake/build -name '
+            'Challenge.olean); do cp .lake/forged/Challenge.olean $d; echo >> .lake/beat; done; sleep 0.01; done"], '
+            'stdin := .null, stdout := .null, stderr := .null }',
+            'IO.sleep 500')
+        code, log = self.verify(forge, goal='2 + 2 = 5')
+        self.assertIn('FORGED 0', log)
+        self.assertGreater((self.root / '.lake/beat').stat().st_size, 5, log)
+        self.assertNotIn('Your solution is okay!', log)
+        self.assertNotEqual(code, 0, log)
+        self.assertEqual(processes('forged'), [])
+
     # --- (e) memory
 
     def test_a_memory_hog_ends_alone(self):
@@ -255,12 +297,21 @@ class Attack(unittest.TestCase):
 
     def test_the_launcher_refuses_what_it_cannot_enforce(self):
         for options in [['--cap-add', 'ALL'], ['--overlay-src', '/'], ['--ro-bind', '/usr', '/elsewhere/usr'],
-                        ['--bind', '/usr', '/other'], ['--dev-bind', '/dev/sda', '/dev/sda'], ['--perms', '0755']]:
+                        ['--ro-bind', '/', '/', '--tmpfs', '/usr/share'], ['--ro-bind', '/usr', '/usr', '--tmpfs', '/usr/lib'],
+                        ['--ro-bind', '/usr/bin', '/usr/bin', '--tmpfs', '/usr'], ['--bind', '/usr', '/other'], ['--dev-bind', '/dev/sda', '/dev/sda'], ['--perms', '0755']]:
             done = run(['bwrap', *options, '--', 'true'])
             self.assertEqual(done.returncode, 125, (options, done.stderr))
         for options in [['--property=PrivateNetwork=yes'], ['--scope'], ['--property=MemoryMax=lots'], ['--uid=0']]:
             self.assertEqual(run(['systemd-run', *options, '--', 'true']).returncode, 125, options)
         self.assertEqual(run(['bwrap', '--bind', '/', '/', '--', 'true']).returncode, 125, 'root without limits')
+        for tree in ['/', '/usr', '/usr/share', '/etc', '/project', PACKAGES, '/opt/eureka', '/data', '/data/output', '/tmp', '/var',
+                     '/var/tmp', '/home', '/root', '/dev/shm']:
+            owner = os.stat(tree).st_uid
+            # `bwrap --bind / /` names no directory of its own. It hands nothing over.
+            for command in [['--working-directory', tree, '--', 'true'],
+                            *([['--', 'bwrap', '--bind', tree, tree, '--', 'true']] if tree != '/' else [])]:
+                done = run([*SERVICE, *command])
+                self.assertEqual((done.returncode, os.stat(tree).st_uid), (125, owner), (command, done.stderr))
         shutil.copy('/usr/bin/bwrap', '/tmp/other-name')
         self.assertEqual(run(['/tmp/other-name', '--', 'true']).returncode, 125)
 

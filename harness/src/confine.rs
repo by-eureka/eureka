@@ -9,7 +9,7 @@ use std::io::Error;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
 use std::os::unix::process::CommandExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{LazyLock, Mutex};
@@ -24,18 +24,32 @@ const ATTEMPT_USERS: u32 = 0x2000_0000;
 /// Below this much free memory the largest attempt ends, so that the kernel never has to choose.
 static RESERVE: AtomicU64 = AtomicU64::new(3 << 30);
 static NEXT: AtomicU32 = AtomicU32::new(0);
-/// The live attempts of this process, with their memory limits.
-static ATTEMPTS: LazyLock<Mutex<BTreeMap<u32, u64>>> = LazyLock::new(|| {
+/// Below this much free disk space the attempt that holds the most of it ends.
+const DISK_RESERVE: u64 = 10 << 30;
+/// An attempt that ends for its disk space keeps only files up to this size.
+const KEPT: u64 = 1 << 20;
+/// The live attempts of this process.
+static ATTEMPTS: LazyLock<Mutex<BTreeMap<u32, Attempt>>> = LazyLock::new(|| {
     thread::spawn(watch);
     Mutex::default()
 });
 
-/// A user no other live attempt has, with its memory watched until `release`.
-pub fn attempt_user(memory: u64) -> u32 {
+#[derive(Clone)]
+struct Attempt {
+    memory: u64,
+    dirs: Vec<PathBuf>,
+}
+
+/// A user no other live attempt has. Its memory and what it writes to `dirs` are watched until `release`.
+pub fn attempt_user(memory: u64, dirs: &[&Path]) -> u32 {
     let user = ATTEMPT_USERS
         + (std::process::id() % 0x1_0000) * 0x1000
         + NEXT.fetch_add(1, Ordering::Relaxed) % 0x1000;
-    ATTEMPTS.lock().unwrap().insert(user, memory);
+    let dirs = dirs.iter().map(PathBuf::from).collect();
+    ATTEMPTS
+        .lock()
+        .unwrap()
+        .insert(user, Attempt { memory, dirs });
     user
 }
 
@@ -52,10 +66,14 @@ pub fn release(user: u32) -> Result<()> {
 fn watch() {
     loop {
         thread::sleep(Duration::from_secs(1));
-        let limits = ATTEMPTS.lock().unwrap().clone();
-        if limits.is_empty() {
+        let attempts = ATTEMPTS.lock().unwrap().clone();
+        if attempts.is_empty() {
             continue;
         }
+        if let Err(error) = free_disk(&attempts, DISK_RESERVE) {
+            eprintln!("{error:#}");
+        }
+        let limits = attempts.iter().map(|(user, a)| (*user, a.memory)).collect();
         let (Ok(used), Ok(free)) = (user_memory(), free_memory()) else {
             continue;
         };
@@ -70,6 +88,58 @@ fn watch() {
             }
         }
     }
+}
+
+/// If the disk is nearly full, end the attempt that holds the most of it and drop its large files.
+fn free_disk(attempts: &BTreeMap<u32, Attempt>, reserve: u64) -> Result<()> {
+    let first = attempts.values().next().context("no attempt")?;
+    if disk_space(&first.dirs[0])? >= reserve {
+        return Ok(());
+    }
+    let size = |attempt: &Attempt| attempt.dirs.iter().map(|dir| large_files(dir, false)).sum();
+    let sizes = attempts.iter().map(|(user, a)| (size(a), user, a));
+    if let Some((size, user, attempt)) = sizes.max_by_key(|(size, ..): &(u64, _, _)| *size)
+        && size > 0
+    {
+        eprintln!(
+            "attempt user {user} stopped, the disk is full and it holds {} MiB",
+            size >> 20
+        );
+        kill_user(*user)?;
+        attempt
+            .dirs
+            .iter()
+            .for_each(|dir| _ = large_files(dir, true));
+    }
+    Ok(())
+}
+
+fn disk_space(path: &Path) -> Result<u64> {
+    let path = std::ffi::CString::new(path.as_os_str().as_bytes())?;
+    // SAFETY: a valid path and a buffer of the right type.
+    let space = unsafe {
+        let mut space = std::mem::zeroed::<libc::statvfs>();
+        check(libc::statvfs(path.as_ptr(), &mut space))?;
+        space
+    };
+    Ok(space.f_bavail * space.f_frsize)
+}
+
+/// Bytes on disk in files above `KEPT`, without following links. Files can vanish meanwhile.
+fn large_files(dir: &Path, remove: bool) -> u64 {
+    let mut total = 0;
+    for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
+        let Ok(meta) = entry.metadata() else { continue };
+        if meta.is_dir() {
+            total += large_files(&entry.path(), remove);
+        } else if meta.is_file() && meta.blocks() * 512 > KEPT {
+            total += meta.blocks() * 512;
+            if remove {
+                _ = fs::remove_file(entry.path());
+            }
+        }
+    }
+    total
 }
 
 /// Attempts over their own limit, or the largest one if the machine runs out.
@@ -250,6 +320,41 @@ mod tests {
         assert_eq!(headroom("100\n", "80\n", stat), Some(50));
         assert_eq!(headroom("100\n", "150\n", stat), Some(0));
         assert_eq!(headroom("max\n", "80\n", stat), None);
+    }
+
+    #[test]
+    fn a_full_disk_costs_the_largest_attempt_its_large_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let (small, large) = (dir.path().join("small"), dir.path().join("large"));
+        for (root, size) in [(&small, 2), (&large, 3)] {
+            fs::create_dir_all(root.join("deep")).unwrap();
+            fs::write(root.join("Solution.lean"), "theorem").unwrap();
+            fs::write(root.join("deep/a.olean"), vec![1; size * KEPT as usize]).unwrap();
+        }
+        let link = large.join("link");
+        std::os::unix::fs::symlink(small.join("deep/a.olean"), link).unwrap();
+        // No process has these users, and only root could become one of them.
+        let attempts = [(1 << 30, small.clone()), ((1 << 30) + 1, large.clone())]
+            .map(|(user, dir)| {
+                (
+                    user,
+                    Attempt {
+                        memory: 0,
+                        dirs: vec![dir],
+                    },
+                )
+            })
+            .into();
+        free_disk(&attempts, 0).unwrap();
+        assert!(large_files(&large, false) >= 3 * KEPT);
+        if is_root() {
+            free_disk(&attempts, u64::MAX).unwrap();
+        } else {
+            free_disk(&attempts, u64::MAX).unwrap_err();
+            assert!(large_files(&large, true) >= 3 * KEPT);
+        }
+        assert_eq!(large_files(&large, false), 0);
+        assert!(large.join("Solution.lean").exists() && small.join("deep/a.olean").exists());
     }
 
     #[test]

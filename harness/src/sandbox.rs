@@ -161,7 +161,7 @@ impl Sandbox {
             std::os::unix::fs::symlink(&packages, &link)?;
         }
         let home = tempfile::Builder::new().prefix("attempt-").tempdir()?;
-        let user = confine::attempt_user(spec.memory_mib << 20);
+        let user = confine::attempt_user(spec.memory_mib << 20, &[&work, home.path()]);
         for path in [work.as_path(), home.path()] {
             let shared = confine::give(path, user).and_then(|()| confine::allow_traversal(path));
             if let Err(error) = shared {
