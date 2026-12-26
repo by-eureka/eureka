@@ -314,6 +314,46 @@ mod tests {
         assert_eq!(over(&limits, &BTreeMap::from([(0, 99)]), 0, 3), [0; 0]);
     }
 
+    /// Two processes, as in a run: this one has the workers, and it starts itself again with the audit.
+    /// Both take memory as short long before it is.
+    #[test]
+    #[ignore = "requires root, as in the First Proof image"]
+    fn workers_make_room_for_the_audit_of_a_finished_proof() {
+        const NAME: &str = "confine::tests::workers_make_room_for_the_audit_of_a_finished_proof";
+        const GIB: u64 = 1 << 30;
+        let dir = tempfile::tempdir().unwrap();
+        let hog = |gib: f64| {
+            let user = attempt_user(32 * GIB, &[dir.path()]);
+            let code = format!(
+                "import time\nheld = []\nfor _ in range({}):\n    held.append(b'1' * (1 << 26))\n    \
+                 time.sleep(0.1)\ntime.sleep(8)",
+                (gib * 16.) as u32
+            );
+            let mut hog = Command::new("python3");
+            hog.args(["-I", "-c", &code]);
+            // SAFETY: system calls only.
+            unsafe { hog.pre_exec(move || become_user(user)) };
+            hog.spawn().unwrap()
+        };
+        if let Ok(free) = std::env::var("AUDIT_FREE") {
+            keep_free(free.parse::<u64>().unwrap() - 5 * GIB);
+            assert!(hog(2.5).wait().unwrap().success(), "the audit ended early");
+            return;
+        }
+        let free = free_memory().unwrap();
+        keep_free(free - 3 * GIB);
+        let workers = [0.7; 4].map(hog);
+        let audit = Command::new(std::env::current_exe().unwrap())
+            .args(["--ignored", "--exact", NAME])
+            .env("AUDIT_FREE", free.to_string())
+            .status()
+            .unwrap();
+        let ended = workers.map(|mut worker| !worker.wait().unwrap().success());
+        keep_free(3 * GIB);
+        assert!(audit.success());
+        assert!(ended.contains(&true), "memory never ran short");
+    }
+
     #[test]
     fn a_container_limit_counts_without_the_cached_files() {
         let stat = "anon 50\nfile 30\nactive_file 10\ninactive_file 20\n";
@@ -360,7 +400,8 @@ mod tests {
     #[test]
     fn memory_is_added_up_per_user() {
         let me = fs::metadata("/proc/self").unwrap().uid();
-        assert!(user_memory().unwrap()[&me] > 1 << 20);
+        let held = std::hint::black_box(vec![1u8; 4 << 20]);
+        assert!(user_memory().unwrap()[&me] > held.len() as u64 / 2);
         assert!(free_memory().unwrap() > 0);
     }
 }
