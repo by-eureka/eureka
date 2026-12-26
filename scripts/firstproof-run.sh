@@ -163,7 +163,7 @@ start_helper() {
         papers=(--papers "$work/papers" "${search[@]}")
     fi
     (
-        # Nobody waits for arXiv. Each new attempt and each revision reads the papers that are there by then.
+        # The authors do not wait for arXiv. Each new attempt and each revision reads the papers that are there by then.
         [ ${#papers[@]} -eq 0 ] ||
             ask papers "$work/papers" --notes "$work/definitions" --jobs 32 "${search[@]}" &
         ask answer "$work/oneshot" --notes "$work/definitions" ${papers[@]+"${papers[@]}"} --samples "$ONESHOT" \

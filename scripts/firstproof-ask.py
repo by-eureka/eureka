@@ -15,14 +15,15 @@ With --before YYYYMMDD it finds only what was on arXiv by that day. --arxiv-inde
 "answer" is for questions the swarm cannot prove. Each sample is one reply that has to hold a whole article. It is
 accepted only if it compiles offline, has at most 20 pages, and eight separate referee sessions in a row accept it. One
 vote against it is enough. With --papers DIR the results that it cites are then looked up on arXiv, and a published
-statement that contradicts the cited one turns it down. Then up to three referees read it at full effort, and two of them
-have to accept it. Last, two critics are told that it contains a fatal error and look for it. They see neither notes nor
-papers, because readers trust a quote even where the paper words a definition loosely. Three checkers judge what a critic
-reports, and two of them are enough to turn the article down. With
---revisions N the author gets that report and writes a better article, up to N times, and each version goes through all
-of these checks. Lean checks none of this. OUT/accepted gets the first accepted article of each question, which also
-ends its sampling. With --notes DIR and --papers DIR the author and the readers also get the definitions and the
-published results. At most --jobs samples run at once. After two hours a local server that has fewer than 64 requests
+statement that contradicts the cited one turns it down. Then up to three referees read it at full effort, and two of
+them have to accept it. Last, two critics are told that it contains a fatal error and look for it. They see neither
+notes nor papers, because readers trust a quote even where the paper words a definition loosely. Three checkers judge
+what a critic reports, and two of them are enough to turn the article down. With --revisions N the author gets that
+report and writes a better article, up to N times, and each version goes through all of these checks. Lean checks none
+of this. OUT/accepted gets the first accepted article of each question, which also ends its sampling. With --notes DIR
+and --papers DIR the author and the readers also get the definitions and the published results. The referees at full
+effort wait for the search for papers to end, at most --papers-wait seconds after the start, because a paper can show
+that a note is wrong. At most --jobs samples run at once. After two hours a local server that has fewer than 64 requests
 gets more of them.
 
 Repeat the command to resume. It keeps every finished reply and vote.
@@ -235,6 +236,7 @@ def papers(args, model, name, _):
             text, count = f'{text}## {title}\n\n{body}\n\n', count + 1
     if text:
         save(args.out / f'{Path(name).stem}.md', text)
+    save(args.out / 'searched' / Path(name).stem, '')
     say(name, f'{len(asked)} searches, {len(listed)} papers listed, passages from {count}')
 
 
@@ -315,6 +317,12 @@ def with_notes(args, name, question):
     return '\n\n'.join(parts)
 
 
+def wait_for_papers(args, name):
+    """Wait until the search for papers is over, or until --papers-wait seconds after the start. Its process can fail."""
+    while args.papers and not (args.papers / 'searched' / Path(name).stem).exists() and time.monotonic() < args.papers_end:
+        time.sleep(min(args.retry_seconds, 10))
+
+
 def compiled(args, model, work, reply):
     """The article in a reply, once it compiles, or an empty string and the reason."""
     tex = article(reply)
@@ -334,7 +342,7 @@ def compiled(args, model, work, reply):
     return '', 'does not compile'
 
 
-def objection(args, model, work, accepted, parts, question):
+def objection(args, model, work, accepted, parts, name, question):
     """Who turned the article down and the report, or two empty strings. QUESTION has no notes and no papers."""
     prompt = fill((PROMPTS / 'referee.md').read_text(), **parts)
     for vote in range(args.votes):
@@ -345,6 +353,10 @@ def objection(args, model, work, accepted, parts, question):
             return f'referee {vote + 1}', reply
     if args.papers and not accepted.exists() and (report := misquoted(args, model, work, parts)):
         return 'its sources', report
+    # A definition note can be wrong and mislead every reader. A paper can show it, so nothing is accepted before the
+    # search ends.
+    wait_for_papers(args, name)
+    parts['question'] = with_notes(args, name, question)
     if accepted.exists():
         return '', ''
 
@@ -425,8 +437,8 @@ def answer(args, model, name, number):
         tex, reason = compiled(args, model, work, model.reply(work / 'reply.md', prompt, args.effort, args.max_output_tokens))
         if not tex:
             return say(name, version, reason)
-        parts['article'] = tex.strip()
-        reader, report = objection(args, model, work, accepted, parts, question.strip())
+        parts |= {'article': tex.strip(), 'question': with_notes(args, name, question)}
+        reader, report = objection(args, model, work, accepted, parts, name, question.strip())
         if accepted.exists():
             return
         if not reader:
@@ -444,6 +456,7 @@ def main():
         parser.add_argument(flag, type=Path, required=True)
     parser.add_argument('--notes', type=Path)
     parser.add_argument('--papers', type=Path)
+    parser.add_argument('--papers-wait', type=float, default=7200)
     parser.add_argument('--before', default='')
     parser.add_argument('--arxiv-index', type=Path)
     parser.add_argument('--base-url', required=True)
@@ -459,6 +472,7 @@ def main():
     parser.add_argument('--extra-after', type=float, default=7200)
     args = parser.parse_args()
     args.votes = max(args.votes, 1)
+    args.papers_end = time.monotonic() + args.papers_wait
     action = {'define': define, 'papers': papers, 'answer': answer}[args.action]
     samples = args.samples if action is answer else 1
     # The searches for a question end after three hours. Looking up the citations of a finished article is worth it any time.

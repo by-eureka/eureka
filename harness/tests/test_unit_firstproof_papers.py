@@ -11,6 +11,8 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import threading
+import time
 import types
 import unittest
 from unittest import mock
@@ -218,6 +220,53 @@ class Papers(unittest.TestCase):
                 report = ask.misquoted(args, ask.Model(args), work, {'question': 'Is it a polynomial?', 'article': 'By A it is a monomial.'})
             self.assertEqual(('misquotes' in report, 'It says polynomial.' in report), (expected, expected))
             self.assertEqual(left, [])
+
+    def test_nothing_is_accepted_before_the_search_for_papers_ends(self):
+        """The papers arrive after the quick votes. The readers at full effort see them, and one that never ends holds
+        nobody up for ever."""
+        for ends in (True, False):
+            work = Path(tempfile.mkdtemp())
+            (work / 'questions').mkdir()
+            (work / 'questions/a.tex').write_text('Is it a polynomial?')
+            args = types.SimpleNamespace(out=work / 'out', questions=work / 'questions', notes=None, papers=work / 'papers', effort='max',
+                                         referee_effort='low', max_output_tokens=9, votes=2, revisions=0, retry_seconds=0.01,
+                                         base_url='http://127.0.0.1:1/v1', papers_end=time.monotonic() + (60 if ends else 0.2))
+            prompts, waited = [], []
+
+            def pause(seconds):
+                waited.append(seconds)
+                if ends and len(waited) == 3:
+                    ask.save(args.papers / 'a.md', 'The definition asks for more.')
+                    ask.save(args.papers / 'searched/a', '')
+                time.monotonic() < args.papers_end and threading.Event().wait(0.01)
+
+            def request(_, prompt, effort, tokens, step):
+                prompts.append((Path(step).name, 'asks for more' in prompt))
+                return 'ERROR: none' if 'critic' in step else 'NONE' if 'cited' in step else 'VERDICT: accept'
+            with (mock.patch.object(ask.Model, 'request', request), mock.patch.object(ask.time, 'sleep', pause),
+                  mock.patch.object(ask, 'compiled', lambda *_: ('An article.', ''))):
+                ask.answer(args, ask.Model(args), 'a.tex', 0)
+            self.assertTrue((args.out / 'accepted/a.tex').exists())
+            seen = {name.partition('-')[0]: papers for name, papers in prompts if name != 'reply'}
+            self.assertEqual(seen, {'vote': False, 'cited': False, 'strict': ends, 'critic': False})
+            self.assertGreaterEqual(len(waited), 3)
+
+    def test_the_readers_see_papers_that_came_while_the_author_wrote(self):
+        work = Path(tempfile.mkdtemp())
+        (work / 'questions').mkdir()
+        (work / 'questions/a.tex').write_text('Is it a polynomial?')
+        args = types.SimpleNamespace(out=work / 'out', questions=work / 'questions', notes=None, papers=work / 'papers', effort='max',
+                                     referee_effort='low', max_output_tokens=9, votes=2, revisions=0, retry_seconds=0,
+                                     base_url='http://127.0.0.1:1/v1', papers_end=0)
+        prompts = []
+
+        def request(_, prompt, effort, tokens, step):
+            prompts.append('asks for more' in prompt)
+            ask.save(args.papers / 'a.md', 'The definition asks for more.')
+            return 'VERDICT: reject'
+        with mock.patch.object(ask.Model, 'request', request), mock.patch.object(ask, 'compiled', lambda *_: ('An article.', '')):
+            ask.answer(args, ask.Model(args), 'a.tex', 0)
+        self.assertEqual(prompts, [False, True])
 
     def test_only_a_finished_reply_is_kept(self):
         """A stream that breaks or stays empty is asked for again. One that ran out of tokens is not."""

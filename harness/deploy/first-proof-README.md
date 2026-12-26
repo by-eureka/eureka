@@ -22,7 +22,7 @@ The weights are under the MIT license and are not fine-tuned.
 
 Lean 4 with Mathlib checks the formal proofs. That needs no model.
 
-The container talks to two hosts: the model provider and `export.arxiv.org`, from where it reads papers with theorems that an article may cite, at most one request every three seconds. It finds them in a local index of arXiv titles and abstracts, which the build makes from a public dump. Nothing waits for arXiv, so the run also works while it is down.
+The container talks to two hosts: the model provider and `export.arxiv.org`, from where it reads papers with theorems that an article may cite, at most one request every three seconds. It finds them in a local index of arXiv titles and abstracts, which the build makes from a public dump. The proof search and the authors do not wait for arXiv. No article is accepted before the search for papers is over, because a paper can show that a definition note is wrong. If arXiv is slow or down, that wait ends two hours after the start.
 
 ## Output
 
