@@ -526,7 +526,7 @@ class Run(Scripts):
         quoted = self.work / 'papers/a.md'
         quoted.parent.mkdir(parents=True)
         quoted.write_text('Theorem 1. Every widget is flat.')
-        self.run_script(*endpoint, MODE='crash')
+        self.assertIn('no index of arXiv', self.run_script(*endpoint, MODE='crash').stdout)
         # The stub names no searches, so nothing leaves the machine.
         plain = [(kind, 'Every widget is flat.' in prompt) for kind, _, prompt in self.prompts if kind != 'search']
         self.assertEqual(plain, [('write', True), ('referee', True), ('write', False), ('referee', False)])

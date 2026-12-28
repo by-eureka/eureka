@@ -91,14 +91,18 @@ RUN harness swarm index --source /project/.lake/packages/mathlib/Mathlib \
 
 # Titles, authors and abstracts of the mathematical papers on arXiv, for the search for published results.
 FROM ubuntu:24.04 AS arxiv
-ARG ARXIV_REV=7efd5e4f5a19d7e5919380145105be618504fecb
-ARG ARXIV_SHA256=8f964e55f740ba025774ae54f90e9c1637bba016f1a45adc537f763994e4a67d
+ARG ARXIV_REV=4a6b099c27e55ae2bdf4e1bc92398412c5cde59d
+ARG ARXIV_SHA256=a12eddb3f32a4785840825ab3303ca486ba9d37aa51ea0d74e320b0f8737b8ef
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl python3 && rm -rf /var/lib/apt/lists/*
 COPY scripts/arxiv-index.py /tmp/
-# Without the index the run searches on arXiv itself, so a failed download does not fail the build.
-RUN curl --fail --silent --show-error --location --retry 3 \
-      "https://huggingface.co/datasets/labofsahil/arXiv-metadata-Dataset/resolve/${ARXIV_REV}/arxiv-metadata.json" | \
-    python3 -I /tmp/arxiv-index.py --sha256 "$ARXIV_SHA256" --output /tmp/arxiv.db || { echo 'NO ARXIV INDEX'; : > /tmp/arxiv.db; }
+# Each update of the dump deletes the old revisions, so the newest one is the second choice. The run reads titles and
+# abstracts from it and nothing else. Without any index it searches on arXiv itself, so a failed download does not fail the build.
+RUN for pin in "$ARXIV_REV --sha256 $ARXIV_SHA256" main; do \
+      set -- $pin; rev=$1; shift; \
+      curl --fail --silent --show-error --location --retry 3 \
+        "https://huggingface.co/datasets/labofsahil/arXiv-metadata-Dataset/resolve/$rev/arxiv-metadata.json" | \
+      python3 -I /tmp/arxiv-index.py "$@" --output /tmp/arxiv.db && break; \
+    done; [ -s /tmp/arxiv.db ] || { echo 'NO ARXIV INDEX'; : > /tmp/arxiv.db; }
 
 FROM ubuntu:24.04
 ARG TECTONIC_VERSION=0.17.0

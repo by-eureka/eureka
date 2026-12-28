@@ -111,7 +111,11 @@ class Papers(unittest.TestCase):
         index = self.path / 'arxiv.db'
         command = [sys.executable, '-I', str(ROOT / 'scripts/arxiv-index.py'), '--output', str(index), '--sha256']
         self.assertIn('checksum', subprocess.run([*command, 'x'], input=dump, capture_output=True).stderr.decode())
+        self.assertNotEqual(subprocess.run(command[:-1], input=b'', capture_output=True).returncode, 0)
+        self.assertNotEqual(subprocess.run(command[:-1], input=dump[:-9], capture_output=True).returncode, 0)
         self.assertFalse(index.exists())
+        subprocess.run(command[:-1], input=dump, check=True, capture_output=True)
+        index.unlink()
         subprocess.run([*command, hashlib.sha256(dump).hexdigest()], input=dump, check=True, capture_output=True)
         search = arxiv.Arxiv(self.path, '20260430', index=index).search
         self.assertEqual([p['id'] for p in search('the "Zeta functions" of graphs, Miller (2023)', 5)], ['2301.00001v1', 'math/0101001v1'])

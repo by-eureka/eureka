@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Build a search index of the mathematical papers on arXiv from a dump of its metadata.
 
-    curl -fL URL | arxiv-index.py --sha256 HEX --output arxiv.db
+    curl -fL URL | arxiv-index.py [--sha256 HEX] --output arxiv.db
 
 The dump has one JSON object per line, as on https://www.kaggle.com/datasets/Cornell-University/arxiv. firstproof-ask.py
 searches the index, because arXiv's own search is often busy for minutes. SQLite needs its FTS5 module.
@@ -29,7 +29,7 @@ def rows(lines, digest):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument('--sha256', required=True)
+    parser.add_argument('--sha256')
     parser.add_argument('--output', type=Path, required=True)
     args = parser.parse_args()
     part, digest = args.output.with_name(f'.{args.output.name}.part'), hashlib.sha256()
@@ -43,9 +43,9 @@ def main():
     base.commit()
     count = base.execute('SELECT count(*) FROM papers').fetchone()[0]
     base.close()
-    if digest.hexdigest() != args.sha256:
+    if not count or args.sha256 not in (None, digest.hexdigest()):
         part.unlink()
-        sys.exit(f'the dump has the checksum {digest.hexdigest()}')
+        sys.exit(f'{count} papers in the dump with the checksum {digest.hexdigest()}')
     part.replace(args.output)
     print(f'{count} papers in {args.output}')
 

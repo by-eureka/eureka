@@ -178,7 +178,11 @@ start_helper() {
     [ "${ONESHOT:-0}" -gt 0 ] && [ -z "$helper" ] || return 0
     local search=(--before "${PAPERS_BEFORE:-}") papers=()
     if [ "${PAPERS:-0}" -gt 0 ]; then
-        [ ! -s "$STATE/arxiv.db" ] || search+=(--arxiv-index "$STATE/arxiv.db")
+        if [ -s "$STATE/arxiv.db" ]; then
+            search+=(--arxiv-index "$STATE/arxiv.db")
+        else
+            say "no index of arXiv in $STATE, so the search for papers asks arXiv itself, which finds less"
+        fi
         papers=(--papers "$work/papers" "${search[@]}")
     fi
     (
