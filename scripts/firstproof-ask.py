@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""Ask the model for whole texts, next to the swarm. firstproof-run.sh calls this for DEFINITIONS=1 and ONESHOT=N.
+"""Ask the model for whole texts, next to the swarm. firstproof-run.sh calls this for DEFINITIONS=N and ONESHOT=N.
 
-    firstproof-ask.py define --questions DIR --out DIR --base-url URL --api-key-file FILE --model ID
+    firstproof-ask.py define --questions DIR --out DIR --base-url URL --api-key-file FILE --model ID --samples N
     firstproof-ask.py papers --questions DIR --out DIR --base-url URL --api-key-file FILE --model ID
     firstproof-ask.py answer --questions DIR --out DIR --base-url URL --api-key-file FILE --model ID --samples N
 
-"define" writes OUT/<question>.md, a note with the exact definitions behind the terms in a question. Pass OUT to
-the swarm as --references.
+"define" writes OUT/<question>.md, N independent notes with the exact definitions behind the terms in a question. Pass
+OUT to the swarm as --references.
 
 "papers" writes OUT/<question>.md, theorems and definitions from arXiv papers that a proof may cite. The model chooses the
 searches, the papers and the passages. A passage that is not word for word in the source of its paper is thrown away.
@@ -30,7 +30,7 @@ local server that has fewer than 64 requests gets more of them.
 Repeat the command to resume. It keeps every finished reply and vote.
 """
 import argparse
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextlib import contextmanager
 import json
 import os
@@ -193,12 +193,26 @@ class Slots:
 
 
 def define(args, model, name, _):
+    """Join --samples notes. One note alone can leave out a condition or deny it, and every reader then trusts it."""
     prompt = fill((PROMPTS / 'definitions.md').read_text(), question=(args.questions / name).read_text().strip())
-    reply = args.out / 'replies' / name
-    text = model.reply(reply, prompt, args.effort, args.max_output_tokens).strip()
-    if text:
-        save(args.out / f'{Path(name).stem}.md', text + '\n')
-    say(name, f'{len(text)} characters of definitions')
+    notes = {}
+
+    def ask(number):
+        reply = args.out / 'replies' / name / f'{number}.md'
+        return number, model.reply(reply, prompt, args.effort, args.max_output_tokens).strip()
+
+    with ThreadPoolExecutor(args.samples) as pool:
+        for run in as_completed([pool.submit(ask, number) for number in range(args.samples)]):
+            number, text = run.result()
+            if not text:
+                continue
+            notes[number] = text
+            parts = [notes[number] for number in sorted(notes)]
+            if len(parts) > 1:
+                parts = [f'# Note {k} of {len(parts)}, written independently of the others\n\n{part}' for k, part in enumerate(parts, 1)]
+            # The caller does not wait forever, so save what is there.
+            save(args.out / f'{Path(name).stem}.md', '\n\n'.join(parts) + '\n')
+    say(name, f'{len(notes)} definition notes, {sum(map(len, notes.values()))} characters')
 
 
 def unversioned(number):

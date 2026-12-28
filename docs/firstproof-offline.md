@@ -84,17 +84,17 @@ The exit status is 0 if at least one pass finished, even with abstentions. Look 
 
 ## Look up definitions first
 
-Set `DEFINITIONS=1` to begin with [one request per question](../examples/firstproof/definitions.md) for the exact definitions behind its terms. The replies become the [reference notes](swarm.md#start-from-latex) of the run. The first pass waits for them, at most 45 minutes. I reviewed the statements of the ten Batch 3 questions twice with notes and twice without, and a model judged the approved ones against the published solutions. Without notes, 12 of 17 were wrong. With notes, 6 of 12 were, and three of those reviews had not finished. The number of right ones stayed about the same.
+Set `DEFINITIONS=3` to begin with [three requests per question](../examples/firstproof/definitions.md) for the exact definitions behind its terms. The replies are joined and become the [reference notes](swarm.md#start-from-latex) of the run. The first pass waits for them, at most 45 minutes. I reviewed the statements of the ten Batch 3 questions twice with notes and twice without, and a model judged the approved ones against the published solutions. Without notes, 12 of 17 were wrong. With notes, 6 of 12 were, and three of those reviews had not finished. The number of right ones stayed about the same.
 
 ## Answer in plain language too
 
 Some questions never get a Lean proof in time. Set `ONESHOT` to also ask the model for whole articles, for example eight per question.
 
 ~~~bash
-DEFINITIONS=1 ONESHOT=8 scripts/firstproof-run.sh questions answers
+DEFINITIONS=3 ONESHOT=8 scripts/firstproof-run.sh questions answers
 ~~~
 
-These requests run next to the proof search. [One prompt](../examples/firstproof/oneshot.md) asks for the article. It has to compile offline within 20 pages, and the model gets up to five chances to repair it. Then eight separate sessions [referee it](../examples/firstproof/referee.md). One vote against it ends that attempt. These sessions are quick (low effort). An article with eight votes goes to three referees at full effort, and two of them have to accept it. Last come two [critics](../examples/firstproof/critic.md). Each is told that an expert found a fatal error in the article and looks for it at full effort. If one reports an error, three more sessions [judge the claim](../examples/firstproof/claim.md), and two of them are enough to turn the article down. With `DEFINITIONS=1` the author and the referees also see the definition notes. The critics see only the question. The first article that survives becomes the answer, and the swarm keeps working on the question. A Lean proof replaces it.
+These requests run next to the proof search. [One prompt](../examples/firstproof/oneshot.md) asks for the article. It has to compile offline within 20 pages, and the model gets up to five chances to repair it. Then eight separate sessions [referee it](../examples/firstproof/referee.md). One vote against it ends that attempt. These sessions are quick (low effort). An article with eight votes goes to three referees at full effort, and two of them have to accept it. Last come two [critics](../examples/firstproof/critic.md). Each is told that an expert found a fatal error in the article and looks for it at full effort. If one reports an error, three more sessions [judge the claim](../examples/firstproof/claim.md), and two of them are enough to turn the article down. With `DEFINITIONS=3` the author and the referees also see the definition notes. The critics see only the question. The first article that survives becomes the answer, and the swarm keeps working on the question. A Lean proof replaces it.
 
 Set `REVISIONS=2` to give a rejected article a second and a third chance. Its author [gets the report](../examples/firstproof/revise.md) and writes a better article, which goes through all of the checks again.
 
@@ -127,6 +127,17 @@ Some of the wrong articles use a definition that leaves out a condition. Without
 
 A definition note can be wrong too. In a later run the note for that question denied the condition, and all readers accepted a false counterexample. The run had found a paper with the right definition, but only after the author had started, and readers then got the same text as the author. Now they get the papers that have arrived since. With the paper in front of them, eight of eight quick referees and three of three at full effort turn that article down. Of 67 right articles, 66 still pass at full effort. All of these are questions that I had used before.
 
+More notes help the reviewers of a Lean statement, but hardly the readers of an article. I let both kinds of referees read the same articles with [three notes](#look-up-definitions-first) instead of one:
+
+| Articles that pass | One note | Three notes |
+| --- | ---: | ---: |
+| 67 right ones, all eight quick votes | 55 | 60 |
+| 67 right ones, two of three at full effort | 66 | 65 |
+| 12 wrong ones, all eight quick votes | 2 | 3 |
+| 12 wrong ones, two of three at full effort | 4 | 3 |
+
+Two of the wrong ones pass both rounds with either number of notes, and a third does with three. These differences are small enough to be chance.
+
 The referees also turned down right articles. They accepted a cited theorem only from a textbook or from the quoted papers, so a known theorem from any other paper counted as unproved. Now such a theorem counts if the referee knows its exact statement and the article uses it correctly. I compared both rules on twelve right articles that had lost quick votes and on twelve wrong ones, all with the same notes and papers:
 
 | Quick votes to accept | Old rule | New rule |
@@ -136,7 +147,7 @@ The referees also turned down right articles. They accepted a cited theorem only
 
 I picked the right ones because they had lost votes, so part of their gain is chance. But the three that had lost most, mostly because of a cited theorem, went from 3 to 23 of 24. At full effort 11 of the 12 right articles pass with either rule. The wrong ones got 15 of 63 votes with the old rule and 19 of 63 with the new one.
 
-These are small numbers and the wrong articles are the ones I happened to see, so expect some errors on new questions. Use `ONESHOT` together with `DEFINITIONS=1`. The log says which answers are in plain language, and `answers.work/oneshot/` holds every article and vote.
+These are small numbers and the wrong articles are the ones I happened to see, so expect some errors on new questions. Use `ONESHOT` together with `DEFINITIONS=3`. The log says which answers are in plain language, and `answers.work/oneshot/` holds every article and vote.
 
 ## Questions for the operator
 

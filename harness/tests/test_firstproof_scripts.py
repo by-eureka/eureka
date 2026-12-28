@@ -287,7 +287,7 @@ class Run(Scripts):
         Referees at full effort accept unless self.strict says otherwise. A critic finds nothing unless self.claims holds
         what the checkers make of its report."""
         reported = {}
-        test = self
+        test, self.notes = self, []
         self.prompts, self.verdicts, self.strict, self.claims, self.running, self.peak = [], verdicts, [], [], None, 0
         open_requests = set()
 
@@ -313,7 +313,7 @@ class Run(Scripts):
                     open_requests.discard(self)
                 reply = {'write': f'```latex\n{article}```', 'revise': article.replace('A proof', 'A better proof'), 'repair': prompt.partition('<document>\n')[2].partition('\n</document>')[0].replace(
                              r'\unknown', 'A repaired proof.', 1),
-                         'define': '' if 'b c.tex' in prompt else 'A widget is a gadget.'}.get(kind)
+                         'define': '' if 'b c.tex' in prompt else test.notes.pop() if test.notes else 'A widget is a gadget.'}.get(kind)
                 if kind == 'referee':
                     reply = f'VERDICT: {verdicts.pop(0)}\nReasons.'
                 elif kind == 'strict':
@@ -452,6 +452,19 @@ class Run(Scripts):
         self.run_script(*endpoint, MODE='crash')
         self.assertEqual(self.prompts, [])
         self.assertTrue(all('--references' not in args for args in self.passes()))
+
+    def test_several_definition_notes_are_joined(self):
+        self.prepare(model=False)
+        endpoint = self.chat(BLANK, ['reject'] * 2)
+        self.env |= {'ONESHOT': '1', 'DEFINITIONS': '3'}
+        self.notes += ['A widget is flat.', 'A widget is round.', 'A widget is a gadget.']
+        self.run_script(*endpoint, MODE='crash')
+        note = (self.work / 'definitions/a.md').read_text()
+        self.assertEqual(re.findall('^# (Note .*)', note, re.M), [f'Note {k} of 3, written independently of the others' for k in (1, 2, 3)])
+        for text in ['A widget is flat.', 'A widget is round.', 'A widget is a gadget.']:
+            self.assertEqual(note.count(text), 1)
+        # The author and the referee see all of them.
+        self.assertEqual([kind for kind, _, prompt in self.prompts if note.strip() in prompt], ['write', 'referee'])
 
     def test_an_attempt_reads_the_papers_that_are_there(self):
         self.prepare(model=False)

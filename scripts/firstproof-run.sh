@@ -20,7 +20,7 @@
 #   EFFORT            worker reasoning effort (default max). Empty omits the field, and the local Flash
 #                     server then answers without thinking
 #   PLANNER_EFFORT    strategist reasoning effort (default max)
-#   DEFINITIONS       1 asks the model for the exact definitions behind each question first (default 0)
+#   DEFINITIONS       N asks the model for N notes on the exact definitions behind each question first (default 0)
 #   ONESHOT           plain-language attempts per question, for the ones without a Lean proof (default 0, off)
 #   ONESHOT_JOBS      requests at once for those (default 24)
 #   REVISIONS         times that a rejected attempt goes back to its author with the report (default 0)
@@ -176,7 +176,7 @@ start_helper() {
 define_terms() {
     local pid waited=0 note
     if [ "${DEFINITIONS:-0}" -gt 0 ] && [ ! -e "$work/defined" ] && [ ! -e "$run" ]; then
-        ask define "$work/definitions" --jobs 32 >> "$work/definitions.log" 2>&1 &
+        ask define "$work/definitions" --jobs 32 --samples "$DEFINITIONS" >> "$work/definitions.log" 2>&1 &
         pid=$!
         while kill -0 "$pid" 2>/dev/null && [ "$waited" -lt 2700 ]; do
             pause 10
