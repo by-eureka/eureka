@@ -4,6 +4,7 @@
     firstproof-ask.py define --questions DIR --out DIR --base-url URL --api-key-file FILE --model ID --samples N
     firstproof-ask.py papers --questions DIR --out DIR --base-url URL --api-key-file FILE --model ID
     firstproof-ask.py answer --questions DIR --out DIR --base-url URL --api-key-file FILE --model ID --samples N
+    firstproof-ask.py lean --questions DIR --out DIR --base-url URL --api-key-file FILE --model ID --samples N --results FILE
 
 "define" writes OUT/<question>.md, N independent notes with the exact definitions behind the terms in a question. Pass
 OUT to the swarm as --references.
@@ -26,6 +27,11 @@ which also ends its sampling. With --notes DIR and --papers DIR the author and t
 the published results. The referees at full effort wait for the search for papers to end, at most --papers-wait seconds
 after the start, because a paper can show that a note is wrong. At most --jobs samples run at once. After two hours a
 local server that has fewer than 64 requests gets more of them.
+
+"lean" watches FILE, the results.json of the swarm, until it is stopped. Lean can prove a statement that leaves out a
+condition, and then the proof is worthless. For each article with a Lean proof, N readers at full effort compare the
+theorem with the question, the notes and the published results. OUT gets <sha256 of the article>.gap with a report if
+most of them find a gap, otherwise <sha256 of the article>.ok.
 
 Repeat the command to resume. It keeps every finished reply and vote.
 """
@@ -485,14 +491,47 @@ def answer(args, model, name, number):
         work = sample / f'revision-{revision + 1}'
 
 
+def lean(args, model):
+    """Read each new theorem that has a proof and an article."""
+    def check(name, result, digest):
+        packet = json.loads((Path(result['proof_review']).parent / 'packet.json').read_text())
+        # The readers get the notes and papers of today, and no proof, because Lean has checked that.
+        theorem = {key: value for key, value in packet.items() if key not in ('question', 'background', 'proof')}
+        wait_for_papers(args, name)
+        prompt = fill((PROMPTS / 'lean.md').read_text(), theorem=json.dumps(theorem, ensure_ascii=False),
+                      question=with_notes(args, name, (args.questions / name).read_text()))
+        with ThreadPoolExecutor(args.samples) as pool:
+            votes = [*pool.map(lambda k: model.reply(args.out / 'replies' / digest / f'{k}.md', prompt, args.effort,
+                                                     args.max_output_tokens), range(args.samples))]
+        gaps = [vote for vote in votes if says(vote, 'VERDICT', 'gap')]
+        save(args.out / f"{digest}.{'gap' if len(gaps) * 2 > len(votes) else 'ok'}", (gaps or votes)[0])
+        say(name, f'{len(gaps)} of {len(votes)} readers say that the Lean theorem does not answer the question')
+
+    seen = {}
+    with ThreadPoolExecutor(EXTRA) as pool:
+        while True:
+            try:
+                results = json.loads(args.results.read_text())
+            except (OSError, ValueError):
+                results = {}
+            for name, result in results.items():
+                article = result.get('writeup') or {}
+                digest = article.get('tex_sha256')
+                if result['status'] == 'verified' and article.get('status') == 'draft' and digest not in seen:
+                    seen[digest] = pool.submit(check, name, result, digest)
+                    seen[digest].add_done_callback(lambda run: run.exception() and say('failed:', repr(run.exception())))
+            time.sleep(5)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument('action', choices=['define', 'papers', 'answer'])
+    parser.add_argument('action', choices=['define', 'papers', 'answer', 'lean'])
     for flag in ['--questions', '--out', '--api-key-file']:
         parser.add_argument(flag, type=Path, required=True)
     parser.add_argument('--notes', type=Path)
     parser.add_argument('--papers', type=Path)
     parser.add_argument('--papers-wait', type=float, default=7200)
+    parser.add_argument('--results', type=Path)
     parser.add_argument('--before', default='')
     parser.add_argument('--arxiv-index', type=Path)
     parser.add_argument('--base-url', required=True)
@@ -509,6 +548,8 @@ def main():
     args = parser.parse_args()
     args.votes = max(args.votes, 1)
     args.papers_end = time.monotonic() + args.papers_wait
+    if args.action == 'lean':
+        return lean(args, Model(args))
     action = {'define': define, 'papers': papers, 'answer': answer}[args.action]
     samples = args.samples if action is answer else 1
     # The searches for a question end after three hours. Looking up the citations of a finished article is worth it any time.

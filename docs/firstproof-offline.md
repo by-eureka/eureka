@@ -84,7 +84,21 @@ The exit status is 0 if at least one pass finished, even with abstentions. Look 
 
 ## Look up definitions first
 
-Set `DEFINITIONS=3` to begin with [three requests per question](../examples/firstproof/definitions.md) for the exact definitions behind its terms. The replies are joined and become the [reference notes](swarm.md#start-from-latex) of the run. The first pass waits for them, at most 45 minutes. I reviewed the statements of the ten Batch 3 questions twice with notes and twice without, and a model judged the approved ones against the published solutions. Without notes, 12 of 17 were wrong. With notes, 6 of 12 were, and three of those reviews had not finished. The number of right ones stayed about the same.
+Set `DEFINITIONS=3` to begin with [three requests per question](../examples/firstproof/definitions.md) for the exact definitions behind its terms. The replies are joined and become the [reference notes](swarm.md#start-from-latex) of the run. The first pass waits for them, at most 45 minutes. I reviewed the statements of the ten Batch 3 questions twice with notes and twice without, and a model judged the approved ones against the published solutions. Without notes, 12 of 17 were wrong. With notes, 6 of 12 were, and three of those reviews had not finished. The number of right ones stayed about the same. One note is not enough, because a note can be wrong and everything after it trusts the note.
+
+## Read a proved theorem once more
+
+In a later run with one note per question, the note for a Batch 3 question said that a condition of a standard definition was not needed. The translator left the condition out, two reviewers approved the statement, and Lean proved a "no" that is false for the usual definition. Of twelve new notes for that question, eleven had the condition. With two more notes next to the wrong one, three of three reviewers reject that statement. But another false "no" for the same question still got two of three votes.
+
+So set `LEAN_READERS=3` as well. When a theorem has a proof and an article, three sessions at full effort compare it with the question, the three notes and the [published results](#quote-published-results). They use [their own prompt](../examples/firstproof/lean.md), and two of them have to report a gap to hold the article back. A plain-language answer then stays in place. If the readers do not finish before the end of the run, the article counts.
+
+| Votes that report a gap | Reviewers with one note | Reviewers with three notes | Last readers |
+| --- | ---: | ---: | ---: |
+| 10 false "no" statements for that question | 25 of 30 | 26 of 30 | 59 of 60 |
+| the one of them that Lean had proved | 0 of 3 | 3 of 3 | 6 of 6 |
+| 24 statements for 22 questions outside First Proof | 0 of 72 | 0 of 72 | 0 of 72 |
+
+The false statements all concern one question, so this says little about other mistakes. Eight of the 24 have proofs. I read those, and they match their questions.
 
 ## Answer in plain language too
 

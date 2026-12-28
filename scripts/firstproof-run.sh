@@ -26,6 +26,8 @@
 #   REVISIONS         times that a rejected attempt goes back to its author with the report (default 0)
 #   PAPERS            1 also looks for published results on arXiv, which the articles of ONESHOT may cite (default 0).
 #                     It searches STATE/arxiv.db if scripts/arxiv-index.py has written that
+#   LEAN_READERS      sessions that compare a proved Lean theorem with its question before the article counts (default 0).
+#                     If most of them find a gap, they hold the article back
 #   PAPERS_BEFORE     YYYYMMDD hides newer papers, for a fair test on questions whose answers are out by now
 #   GPUS, PORT        for the local server (default 8 and 30000)
 #   SGLANG_ARGS       replaces the model flags in firstproof-env.sh, split on spaces
@@ -90,7 +92,7 @@ for name in "${names[@]}"; do
 done
 
 run=$work/run plain=$work/oneshot/accepted
-child='' helper='' defined=''
+child='' helper='' reader='' defined='' closing=''
 
 # Questions without a Lean proof. A plain-language answer leaves its question open.
 unanswered() {
@@ -98,6 +100,14 @@ unanswered() {
     for name in "${names[@]}"; do
         ! cmp -s "$blank" "$answers/$name" && ! cmp -s "$plain/$name" "$answers/$name" || echo "$name"
     done
+}
+
+# Whether the readers let an article with a Lean proof through. At the end it also counts if they never got to it,
+# because most Lean answers are right.
+cleared() { # DIGEST
+    [ "${LEAN_READERS:-0}" -gt 0 ] || return 0
+    [ ! -e "$work/lean/$1.gap" ] || return 1
+    [ -n "$closing" ] || [ -e "$work/lean/$1.ok" ]
 }
 
 # results.json lists each question as it finishes. Copy an article only if its bytes match the
@@ -114,6 +124,7 @@ collect() {
     jq -r 'to_entries[] | select(.value.status == "verified" and .value.writeup.status == "draft")
            | [.value.writeup.tex_sha256, .key] | @tsv' "$run/results.json" |
         while IFS=$'\t' read -r digest name; do
+            cleared "$digest" || continue
             for file in "$run"/p*/translation-*/writeup/*/build-*/main.tex; do
                 if [ "$(sha256sum < "$file")" = "$digest  -" ]; then
                     cmp -s "$file" "$answers/$name" || { put "$file" "$name" && say "answered $name"; }
@@ -152,6 +163,14 @@ stop_harness() { # GRACE_SECONDS
 ask() { # ACTION OUT [OPTION...]
     exec setpriv --pdeathsig TERM python3 -I "$ROOT/scripts/firstproof-ask.py" "$1" --out "$2" "${@:3}" \
         --questions "$work/questions" --base-url "$base_url" --api-key-file "$key_file" --model "$model" 9>&-
+}
+
+# Read the theorems that Lean has proved, next to the proof search.
+start_reader() {
+    [ "${LEAN_READERS:-0}" -gt 0 ] && [ -z "$reader" ] || return 0
+    ask lean "$work/lean" --results "$run/results.json" --notes "$work/definitions" --papers "$work/papers" \
+        --papers-wait "$([ "${PAPERS:-0}" -gt 0 ] && echo 7200 || echo 0)" --samples "$LEAN_READERS" >> "$work/lean.log" 2>&1 &
+    reader=$!
 }
 
 # Ask for whole articles next to the proof search. It waits out a server that restarts.
@@ -216,8 +235,10 @@ finish() {
     local status=$?
     trap '' INT TERM HUP
     set +e
+    closing=1
     collect
     [ -z "$helper" ] || kill "$helper" 2>/dev/null
+    [ -z "$reader" ] || kill "$reader" 2>/dev/null
     stop_server
     stop_harness 60
     collect
@@ -231,7 +252,7 @@ finish() {
 
 [ -s "$STATE/manifest.json" ] || die "$STATE is not prepared; run scripts/firstproof-prepare.sh first"
 need jq git curl prlimit pdfinfo tectonic setpriv flock
-[ "${ONESHOT:-0}" -eq 0 ] && [ "${DEFINITIONS:-0}" -eq 0 ] || need python3
+[ "${ONESHOT:-0}" -eq 0 ] && [ "${DEFINITIONS:-0}" -eq 0 ] && [ "${LEAN_READERS:-0}" -eq 0 ] || need python3
 need_harness
 if [ "$BEAM_IMAGE" != local ] || [ -z "$hosted" ]; then
     need docker
@@ -332,6 +353,7 @@ while [ -n "$(unanswered)" ]; do
         [ -n "$defined" ] || define_terms
         defined=1
         start_helper
+        start_reader
         pass "$end" || true
         [ $(($(now) - began)) -lt 900 ] || short=0 count=0
     fi

@@ -1,4 +1,5 @@
 """Exercise the First Proof scripts with stub programs. No model, Docker, GPU or network."""
+import hashlib
 import http.server
 import io
 import json
@@ -287,7 +288,7 @@ class Run(Scripts):
         Referees at full effort accept unless self.strict says otherwise. A critic finds nothing unless self.claims holds
         what the checkers make of its report."""
         reported = {}
-        test, self.notes = self, []
+        test, self.notes, self.theorems = self, [], []
         self.prompts, self.verdicts, self.strict, self.claims, self.running, self.peak = [], verdicts, [], [], None, 0
         open_requests = set()
 
@@ -302,7 +303,7 @@ class Run(Scripts):
             def do_POST(self):
                 body = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
                 prompt = body['messages'][0]['content']
-                kind = ('revise' if '<report>' in prompt else 'check' if '<claim>' in prompt else 'critic' if 'ERROR: found' in prompt
+                kind = ('lean' if '<theorem>' in prompt else 'revise' if '<report>' in prompt else 'check' if '<claim>' in prompt else 'critic' if 'ERROR: found' in prompt
                         else ('strict' if body['reasoning_effort'] == 'max' else 'referee') if '<submission>' in prompt else 'repair' if '<log>' in prompt
                         else 'search' if 'searches on arXiv' in prompt else 'define' if '<question>' in prompt else 'write')
                 test.prompts.append((kind, body['reasoning_effort'], prompt))
@@ -314,7 +315,9 @@ class Run(Scripts):
                 reply = {'write': f'```latex\n{article}```', 'revise': article.replace('A proof', 'A better proof'), 'repair': prompt.partition('<document>\n')[2].partition('\n</document>')[0].replace(
                              r'\unknown', 'A repaired proof.', 1),
                          'define': '' if 'b c.tex' in prompt else test.notes.pop() if test.notes else 'A widget is a gadget.'}.get(kind)
-                if kind == 'referee':
+                if kind == 'lean':
+                    reply = f'The theorem leaves out a condition.\nVERDICT: {test.theorems.pop()}'
+                elif kind == 'referee':
                     reply = f'VERDICT: {verdicts.pop(0)}\nReasons.'
                 elif kind == 'strict':
                     reply = f'VERDICT: {test.strict.pop(0) if test.strict else "accept"}\nLemma 1 has a gap.'
@@ -465,6 +468,56 @@ class Run(Scripts):
             self.assertEqual(note.count(text), 1)
         # The author and the referee see all of them.
         self.assertEqual([kind for kind, _, prompt in self.prompts if note.strip() in prompt], ['write', 'referee'])
+
+    def test_readers_can_hold_back_an_article_with_a_lean_proof(self):
+        self.prepare(model=False)
+        endpoint = self.chat(BLANK, [])
+        self.env |= {'LEAN_READERS': '3', 'ONESHOT': '0', 'MODE': 'answer'}
+        digest = hashlib.sha256(b'An article.\n').hexdigest()
+        # The stub harness ends at once. Nobody has read its theorem by then, and most Lean answers are right.
+        self.run_script(*endpoint)
+        self.assert_answers(a='An article.\n')
+        for verdict, answer in [('gap', BLANK), ('ok', 'An article.\n')]:
+            self.answers, self.work = self.root / verdict, self.root / f'{verdict}-work'
+            self.env['WORK'] = str(self.work)
+            (self.work / 'lean').mkdir(parents=True)
+            (self.work / f'lean/{digest}.{verdict}').touch()
+            self.run_script(*endpoint)
+            self.assert_answers(a=answer)
+
+    def test_most_readers_have_to_find_a_gap_in_a_theorem(self):
+        endpoint = self.chat(BLANK, [])
+        notes, out, review = self.root / 'notes', self.root / 'lean', self.root / 'review'
+        for path in notes, review:
+            path.mkdir()
+        (notes / 'a.md').write_text('A widget is flat.')
+        (review / 'packet.json').write_text(json.dumps({'question': 'Q', 'background': ['old note'], 'targets': ['Swarm.proposal'],
+                                                         'compact': ['theorem proposal : True'], 'proof': 'by trivial'}))
+        entry = lambda digest: {'status': 'verified', 'proof_review': str(review / 'decision.json'),
+                                'writeup': {'status': 'draft', 'tex_sha256': digest}}
+        results = self.root / 'results.json'
+        for digest, verdicts, mark in [('d1', ['faithful', 'gap', 'faithful'], 'ok'), ('d2', ['gap', 'faithful', 'gap'], 'gap')]:
+            self.theorems += verdicts
+            results.write_text(json.dumps({'a.tex': entry(digest), 'b c.tex': {'status': 'error'}}))
+            process = subprocess.Popen([sys.executable, '-I', str(ASK), 'lean', '--questions', str(self.questions), '--out', str(out / digest),
+                                        '--results', str(results), '--notes', str(notes), '--samples', '3', *map(str, endpoint)],
+                                       stdout=subprocess.PIPE, text=True)
+            self.addCleanup(process.stdout.close)
+            try:
+                end = time.monotonic() + 30
+                while not (marks := [*out.glob(f'{digest}/{digest}.*')]) and time.monotonic() < end:
+                    time.sleep(0.05)
+            finally:
+                process.kill()
+                process.wait()
+            self.assertEqual([m.name for m in marks], [f'{digest}.{mark}'])
+        for kind, effort, prompt in self.prompts:
+            self.assertEqual((kind, effort), ('lean', 'max'))
+            self.assertIn('Question a.tex?', prompt)
+            self.assertIn('A widget is flat.', prompt)
+            self.assertIn('theorem proposal : True', prompt)
+            self.assertNotIn('by trivial', prompt)
+            self.assertNotIn('old note', prompt)
 
     def test_an_attempt_reads_the_papers_that_are_there(self):
         self.prepare(model=False)
