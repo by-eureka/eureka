@@ -12,7 +12,7 @@ docker run --rm -v "$PWD/input.json:/data/input/input.json:ro" -v "$PWD/output:/
 
 ## Models
 
-One open-weight model does every step: definition notes, choosing papers, translation to Lean, planning, proving, articles, refereeing, critics and repairs. No other model is called, not even as a fallback.
+One open-weight model does every step: definition notes, choosing papers, translation to Lean, planning, proving, articles, notes on failed articles, refereeing, critics and repairs. No other model is called, not even as a fallback.
 
 | Role | Model | Weights | Provider | Model identifier in the API call |
 | --- | --- | --- | --- | --- |

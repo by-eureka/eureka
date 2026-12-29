@@ -22,11 +22,13 @@ referees read it at full effort, and two of them have to accept it. Last, two cr
 error and look for it. They see neither notes nor papers, because readers trust a quote even where the paper words a
 definition loosely. Three checkers judge what a critic reports, and two of them are enough to turn the article down.
 With --revisions N the author gets that report and writes a better article, up to N times, and each version goes
-through all of these checks. Lean checks none of this. OUT/accepted gets the first accepted article of each question,
-which also ends its sampling. With --notes DIR and --papers DIR the author and the readers also get the definitions and
-the published results. The referees at full effort wait for the search for papers to end, at most --papers-wait seconds
-after the start, because a paper can show that a note is wrong. At most --jobs samples run at once. After two hours a
-local server that has fewer than 64 requests gets more of them.
+through all of these checks. With --rounds N the work on a question goes on after all of its samples have failed: two
+teams write notes on what the failed articles establish and what is missing, eight new articles per team start from the
+notes, and the next notes from those articles. No referee sees these notes. Lean checks none of this. OUT/accepted gets
+the first accepted article of each question, which also ends the work on it. With --notes DIR and --papers DIR the author
+and the readers also get the definitions and the published results. The referees at full effort wait for the search for
+papers to end, at most --papers-wait seconds after the start, because a paper can show that a note is wrong. At most
+--jobs samples run at once. After two hours a local server that has fewer than 64 requests gets more of them.
 
 "lean" watches FILE, the results.json of the swarm, until it is stopped. Lean can prove a statement that leaves out a
 condition, and then the proof is worthless. For each article with a Lean proof, N readers at full effort compare the
@@ -59,6 +61,13 @@ BLANK = (PROMPTS / 'blank.tex').read_text()
 PREAMBLE = BLANK[:BLANK.index('No solution claimed.')].strip()
 REPAIRS = 5
 STRICT, CRITICS, CHECKERS = 3, 2, 3
+TEAMS, AUTHORS, SHOWN, LATE = 2, 8, 6, 2  # the next round does not wait for the last LATE articles
+TEAM_NOTES = '''% Notes of the group that works on this question. They are not part of the question. All earlier attempts failed. \
+What the notes call established was checked by one reader. Check it again, and prove in the article whatever you use.
+% Nobody needs another article that repeats the notes and leaves the gap open. Work on the gap. Try the ways forward, and \
+your own ideas, until one of them closes it. Only if all of them fail, prove something new that brings the answer closer, \
+such as a harder special case, a sharper reduction or a counterexample to a natural approach, and say plainly what is \
+still missing.'''
 ROOM, EXTRA = 64, 40
 ROUNDS, SEARCHES, RESULTS, PICKS, QUOTES, ROOM_FOR_QUOTES = 2, 8, 8, 6, 8, 60_000
 CITED, SOURCES = 5, 4
@@ -464,31 +473,81 @@ def unproved(args, model, work, parts, question):
         return next(filter(None, pool.map(read, [n for n in quoted if unversioned(n) in parts['article']])), '')
 
 
-def answer(args, model, name, number):
+def version(args, model, name, label, work, template='oneshot.md', extra='', **parts):
+    """One article and all of its checks: the article and the report that turned it down, or None if there is no article
+    or the question has an answer."""
     accepted = args.out / 'accepted' / name
-    sample = work = args.out / 'samples' / name / f'{number:02d}'
-    template, parts, report = 'oneshot.md', {}, ''
-    for revision in range(args.revisions + 1):
-        if accepted.exists():
-            return
-        # The search for papers may have finished since the last version.
-        question = (args.questions / name).read_text()
-        parts['question'] = with_notes(args, name, question)
-        prompt = fill((PROMPTS / template).read_text(), report=report, preamble=PREAMBLE, **parts)
-        version = f'{number} revision {revision}' if revision else number
-        tex, reason = compiled(args, model, work, model.reply(work / 'reply.md', prompt, args.effort, args.max_output_tokens))
-        if not tex:
-            return say(name, version, reason)
-        parts |= {'article': tex.strip(), 'question': with_notes(args, name, question)}
-        reader, report = objection(args, model, work, accepted, parts, name, question.strip())
-        if accepted.exists():
-            return
-        if not reader:
-            save(accepted, tex)
-            return say(name, version, 'accepted')
-        say(name, version, f'turned down by {reader}')
-        template, report = 'revise.md', report.strip() or 'No report.'
-        work = sample / f'revision-{revision + 1}'
+    if accepted.exists():
+        return None
+    # The search for papers may have finished since the last version.
+    question = (args.questions / name).read_text()
+    prompt = fill((PROMPTS / template).read_text(), question=with_notes(args, name, question) + extra, preamble=PREAMBLE, **parts)
+    tex, reason = compiled(args, model, work, model.reply(work / 'reply.md', prompt, args.effort, args.max_output_tokens))
+    if not tex:
+        return say(name, label, reason)
+    shown = {'article': tex.strip(), 'question': with_notes(args, name, question)}
+    reader, report = objection(args, model, work, accepted, shown, name, question.strip())
+    if accepted.exists():
+        return None
+    if not reader:
+        save(accepted, tex)
+        return say(name, label, 'accepted')
+    say(name, label, f'turned down by {reader}')
+    return tex.strip(), report.strip() or 'No report.'
+
+
+def answer(args, model, name, number):
+    """One sample with its revisions. Returns the last version and its report if they all failed."""
+    sample = args.out / 'samples' / name / f'{number:02d}'
+    last = draft = version(args, model, name, number, sample)
+    for revision in range(1, args.revisions + 1):
+        if not draft:
+            break
+        last, draft = draft, version(args, model, name, f'{number} revision {revision}', sample / f'revision-{revision}',
+                                     'revise.md', article=draft[0], report=draft[1])
+    return draft or last
+
+
+def rounds(args, model, name, slots, runs):
+    """Go on when the samples of a question have failed. A sample starts from nothing. Here two teams write down what the
+    failed articles establish, what cannot work and what is missing. New articles start from these notes, and the next
+    notes from those articles."""
+    drafts = [run.result() for run in runs if not run.exception()]
+    drafts = [draft for draft in drafts if draft]
+    drafts = [(drafts[team::TEAMS] or drafts)[:SHOWN] for team in range(TEAMS)]
+    notes, folder = [''] * TEAMS, args.out / 'rounds' / Path(name).stem
+
+    def lead(number, team):
+        attempts = [f'<attempt number="{k}">\n{article}\n</attempt>\n\n<report number="{k}">\n{report}\n</report>'
+                    for k, (article, report) in enumerate(drafts[team], 1)]
+        old = [f'<notes team="{k}">\n{text}\n</notes>' for k, text in enumerate(notes[team:] + notes[:team], 1) if text]
+        prompt = fill((PROMPTS / 'team.md').read_text(), question=with_notes(args, name, (args.questions / name).read_text()),
+                      notes='\n\n'.join(old) or 'This is the first round, so there are no notes yet.', attempts='\n\n'.join(attempts))
+        with slots.one():
+            return model.reply(folder / f'{number:02d}/team-{team}/notes.md', prompt, args.effort, args.max_output_tokens).strip()
+
+    def author(number, team, k):
+        with slots.one():
+            return team, version(args, model, name, f'round {number} team {team} article {k}',
+                                 folder / f'{number:02d}/team-{team}/{k:02d}', extra=f'\n\n{TEAM_NOTES}\n\n{notes[team]}')
+
+    # The last articles of a round may still be on their way when the next round starts.
+    with ThreadPoolExecutor(2 * TEAMS * AUTHORS) as pool:
+        for number in range(1, args.rounds + 1):
+            if not all(drafts) or (args.out / 'accepted' / name).exists():
+                break
+            notes = [new or old for new, old in zip([*pool.map(lead, [number] * TEAMS, range(TEAMS))], notes)]
+            articles = [pool.submit(author, number, team, k) for k in range(AUTHORS) for team in range(TEAMS)]
+            fresh = [[] for _ in range(TEAMS)]
+            for count, run in enumerate(as_completed(articles), 1):
+                if run.exception():
+                    say('failed:', repr(run.exception()))
+                elif run.result()[1]:
+                    fresh[run.result()[0]].append(run.result()[1])
+                if count >= len(articles) - LATE:
+                    break
+            drafts = [new or old for new, old in zip(fresh, drafts)]
+            say(name, f'round {number} is over')
 
 
 def lean(args, model):
@@ -538,6 +597,7 @@ def main():
     parser.add_argument('--model', required=True)
     parser.add_argument('--samples', type=int, default=8)
     parser.add_argument('--revisions', type=int, default=0)
+    parser.add_argument('--rounds', type=int, default=0)
     parser.add_argument('--votes', type=int, default=8)
     parser.add_argument('--jobs', type=int, default=8)
     parser.add_argument('--effort', default='max')
@@ -561,12 +621,15 @@ def main():
 
     def sample(name, number):
         with slots.one():
-            action(args, model, name, number)
+            return action(args, model, name, number)
 
     # One sample of every question comes before the second of any.
-    with ThreadPoolExecutor(args.jobs + EXTRA) as pool:
-        runs = [pool.submit(sample, name, number) for number in range(samples) for name in names]
-        for run in runs:
+    with ThreadPoolExecutor(args.jobs + EXTRA) as pool, ThreadPoolExecutor(len(names) or 1) as groups:
+        runs = [(name, pool.submit(sample, name, number)) for number in range(samples) for name in names]
+        if action is answer and args.rounds:
+            runs += [(name, groups.submit(rounds, args, model, name, slots, [run for other, run in runs if other == name]))
+                     for name in names]
+        for _, run in runs:
             if run.exception():
                 say('failed:', repr(run.exception()))
     if action is answer:

@@ -114,6 +114,26 @@ Set `REVISIONS=2` to give a rejected article a second and a third chance. Its au
 
 At most 24 of these attempts run at once (`ONESHOT_JOBS`). In two rehearsals the proof search filled the server for about nine hours and then left more and more of it idle. So after two hours, further attempts start whenever the local server has fewer than 64 requests.
 
+## Start again from what failed
+
+Many attempts at a hard question fail in the same place. Set `TEAM_ROUNDS=20` to go on once all `ONESHOT` attempts at a question have failed. Two teams then [write notes](../examples/firstproof/team.md) on the failed articles and their reports: what is established, with proofs, what cannot work, what is missing, and four ways forward. Eight new articles per team start from its notes and go through the same checks. The next notes start from those articles and from the notes of both teams. The referees do not see any of these notes. The rounds end with an accepted article, after `TEAM_ROUNDS` of them, or with the run.
+
+I tried this on the ten Batch 3 questions and on 12 others that had no right article yet. A model judged the articles against the authors' solutions:
+
+| Batch 3 question | Single attempts | Round 3 | Round 4 | Round 5 | Round 6 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 5, right | 0 of 32 | 0 of 16 | 0 of 16 | 1 of 16 | 8 of 16 |
+| 8, half right | 0 of 31 | 0 of 16 | 0 of 16 | 1 of 16 | 7 of 16 |
+| 2, half right | 0 of 31 | 0 of 16 | 1 of 16 | 0 of 16 | 2 of 16 |
+
+The other seven Batch 3 questions got no article that was even half right, and neither did the 12 others. So the rounds help with few questions, and only after hours.
+
+In a rehearsal of the [Batch 4 container](first-proof.md), question 5 of Batch 3 got a right article from the second round, after nine and a half hours. Its eight single attempts had all failed.
+
+More articles also mean more chances to fool the referees. So I sent 67 articles from these rounds through all checks of this page. They accepted all 9 right ones, none of 11 half right ones and 8 of 47 wrong ones. All 8 answer the same question with the same false step. The model believes that step, so no check catches it, and the notes pass it on to every new article.
+
+In four rehearsals of the container with 21 attempts per question, the attempts ran out after 9 to 13 hours, and then about 80 of 96 requests stood idle. All ten right answers in plain language to 22 questions outside First Proof came from the first three attempts. So the container makes eight attempts and then goes on in rounds.
+
 ## Quote published results
 
 The author of an article may cite only textbook results, because a model that remembers a research paper often misstates it, and no referee can tell. Yet many questions need such a paper. With `PAPERS=1` and access to the internet, the model also [searches for papers on arXiv](../examples/firstproof/search.md), [picks papers](../examples/firstproof/pick.md) and [copies theorems and definitions](../examples/firstproof/quote.md) from their TeX source, in two rounds. It reads the papers whose arXiv numbers stand in the question before it searches. A passage that is not in the source word for word is thrown away. The author may cite what is left, and the referees compare each citation with the quote. The search runs on a local index of titles and abstracts if [arxiv-index.py](../scripts/arxiv-index.py) has written `STATE/arxiv.db`, as in the First Proof container, because arXiv's own search is often busy. The search takes about half an hour. The proof search and the authors do not wait for it. Each new attempt and each revision reads the papers that have arrived by then, and so do its referees. But no article is accepted before the search is over, because a paper can show that a definition note is wrong. If arXiv is slow or down, that wait ends two hours after the start. `PAPERS_BEFORE=20260430` finds only what was on arXiv by that day, for a fair test on old questions.

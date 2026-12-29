@@ -303,7 +303,7 @@ class Run(Scripts):
             def do_POST(self):
                 body = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
                 prompt = body['messages'][0]['content']
-                kind = ('lean' if '<theorem>' in prompt else 'revise' if '<report>' in prompt else 'check' if '<claim>' in prompt else 'critic' if 'ERROR: found' in prompt
+                kind = ('lean' if '<theorem>' in prompt else 'team' if '<attempt ' in prompt else 'revise' if '<report>' in prompt else 'check' if '<claim>' in prompt else 'critic' if 'ERROR: found' in prompt
                         else ('strict' if body['reasoning_effort'] == 'max' else 'referee') if '<submission>' in prompt else 'repair' if '<log>' in prompt
                         else 'search' if 'searches on arXiv' in prompt else 'define' if '<question>' in prompt else 'write')
                 test.prompts.append((kind, body['reasoning_effort'], prompt))
@@ -315,7 +315,9 @@ class Run(Scripts):
                 reply = {'write': f'```latex\n{article}```', 'revise': article.replace('A proof', 'A better proof'), 'repair': prompt.partition('<document>\n')[2].partition('\n</document>')[0].replace(
                              r'\unknown', 'A repaired proof.', 1),
                          'define': '' if 'b c.tex' in prompt else test.notes.pop() if test.notes else 'A widget is a gadget.'}.get(kind)
-                if kind == 'lean':
+                if kind == 'team':
+                    reply = 'Established: a lemma.' if 'no notes yet' in prompt else 'Established: a second lemma.'
+                elif kind == 'lean':
                     reply = f'The theorem leaves out a condition.\nVERDICT: {test.theorems.pop()}'
                 elif kind == 'referee':
                     reply = f'VERDICT: {verdicts.pop(0)}\nReasons.'
@@ -426,6 +428,24 @@ class Run(Scripts):
         for line in ['a.tex 0 turned down by referee 2', 'a.tex 0 revision 1 turned down by the referees at full effort', 'a.tex 0 revision 2 accepted']:
             self.assertIn(line, log)
         self.assertIn('answered a.tex in plain language', result.stdout)
+
+    def test_new_articles_start_from_the_notes_on_the_failed_ones(self):
+        (self.questions / 'b c.tex').unlink()
+        self.prepare(model=False)
+        endpoint = self.chat(BLANK.replace('No solution claimed.', 'A proof.'), ['reject'] * 17 + ['accept'] * 999)
+        self.env |= {'ONESHOT': '1', 'ONESHOT_JOBS': '30', 'TEAM_ROUNDS': '9'}
+        result = self.run_script(*endpoint, MODE='crash')
+        self.assertIn('answered a.tex in plain language', result.stdout)
+        teams = [prompt for kind, _, prompt in self.prompts if kind == 'team']
+        self.assertIn('A proof.', teams[0])
+        self.assertIn('VERDICT: reject\nReasons.', teams[0])
+        self.assertIn('Established: a lemma.', teams[-1])
+        self.assertNotIn('Established: a lemma.', teams[0])
+        written = [prompt for kind, _, prompt in self.prompts if kind == 'write']
+        self.assertEqual(['Established' in prompt for prompt in written[:2]], [False, True])
+        self.assertIn('Established: a second lemma.', written[-1])
+        self.assertFalse(any('Established' in prompt for kind, _, prompt in self.prompts if kind in ('referee', 'strict', 'critic')))
+        self.assertIn('round 1 is over', (self.work / 'oneshot.log').read_text())
 
     def test_definition_notes_are_written_once_and_then_stay_the_same(self):
         self.prepare(model=False)

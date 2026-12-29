@@ -20,7 +20,7 @@ Settings (environment):
   MAX_REQUESTS  model calls at once (default 96)
   HOURS         wall clock for everything (default 23.5, so that the last answers are out before the 24-hour limit)
   ONESHOT_JOBS  articles at once (default a quarter of MAX_REQUESTS)
-  JOBS, SEEDS, ONESHOT, REVISIONS, PAPERS, DEFINITIONS, LEAN_READERS, EFFORT, ...   as in firstproof-run.sh
+  JOBS, SEEDS, ONESHOT, REVISIONS, TEAM_ROUNDS, PAPERS, DEFINITIONS, LEAN_READERS, EFFORT, ...   as in firstproof-run.sh
 """
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import hmac
@@ -45,8 +45,8 @@ RETRY_SECONDS = 1200          # how long the proxy keeps trying before the calle
 # OpenRouter sends 402 also while the running calls fill the spending budget, and 404 while the pinned host is away.
 RETRIED = {401, 402, 404, 408, 409, 425, 429, 500, 502, 503, 504, 520, 522, 524, 529}
 MIRROR, HEARTBEAT, REMIND = 10, 60, 60
-DEFAULTS = {'JOBS': '20', 'SEEDS': '3', 'DEFINITIONS': '3', 'LEAN_READERS': '3', 'ONESHOT': '21', 'REVISIONS': '2', 'PAPERS': '1',
-            'MAX_REQUESTS': '96'}
+DEFAULTS = {'JOBS': '20', 'SEEDS': '3', 'DEFINITIONS': '3', 'LEAN_READERS': '3', 'ONESHOT': '8', 'REVISIONS': '2', 'TEAM_ROUNDS': '20',
+            'PAPERS': '1', 'MAX_REQUESTS': '96'}
 
 
 def save(path, text):
