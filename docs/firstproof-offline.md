@@ -155,10 +155,10 @@ I tried two models on the 27 answers in plain language that seven rehearsals of 
 | 20 right answers | 0 | 1 |
 | 2 half right answers | 0 | 0 |
 | 5 wrong answers | 3 | 2 |
-| 39 right articles | 3 | 3 |
+| 39 right articles | 4 | 3 |
 | 14 wrong articles | 3 | 10 |
 
-GLM-5.2 had read most of the 53 articles only four times when I counted. One wrong article is turned down only in the last row, because that test lacked a paper that it cites. Eight of the 14 share the false step from [the rounds](#start-again-from-what-failed). GLM-5.3 believes it too, but turns down seven of the eight because of other gaps. GLM-5.2 turns down none of them. The container asks GLM-5.2, which is under the MIT license. The license of GLM-5.3 has an extra condition for large companies that sell access to models.
+One wrong article is turned down only in the last row, because that test lacked a paper that it cites. Eight of the 14 share the false step from [the rounds](#start-again-from-what-failed). GLM-5.3 believes it too, but turns down seven of the eight because of other gaps. GLM-5.2 turns down none of them. The container asks GLM-5.2, which is under the MIT license. The license of GLM-5.3 has an extra condition for large companies that sell access to models.
 
 The author does not get to revise an article that the second model turned down. I let the author revise 10 wrong ones with that model's reports. All 20 new versions were still wrong, and the second model accepted some of them. After two such articles the question gets no answer in plain language. Its proof search goes on.
 
