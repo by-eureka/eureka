@@ -17,7 +17,7 @@ Settings (environment):
   MODEL         model identifier there (default deepseek/deepseek-v4.1-flash-1214)
   PROVIDER      the OpenRouter host to use, for example deepinfra/fp8, or several with commas, tried in this order
                 (default: any host). It must allow replies of 262,144 tokens
-  SECOND_MODEL  another model there that reads each article in plain language before it counts (default z-ai/glm-5.2).
+  SECOND_MODEL  another model there that reads each article in plain language before it counts (default z-ai/glm-5.3-flash).
                 Set it to nothing to go without
   SECOND_PROVIDER  the OpenRouter host for that model, written like PROVIDER (default: any host)
   MAX_REQUESTS  model calls at once (default 96)
@@ -49,7 +49,7 @@ RETRY_SECONDS = 1200          # how long the proxy keeps trying before the calle
 RETRIED = {401, 402, 404, 408, 409, 425, 429, 500, 502, 503, 504, 520, 522, 524, 529}
 MIRROR, HEARTBEAT, REMIND = 10, 60, 60
 DEFAULTS = {'JOBS': '20', 'SEEDS': '3', 'DEFINITIONS': '3', 'LEAN_READERS': '3', 'ONESHOT': '8', 'REVISIONS': '2', 'TEAM_ROUNDS': '20',
-            'SECOND_MODEL': 'z-ai/glm-5.2', 'PAPERS': '1', 'MAX_REQUESTS': '96'}
+            'SECOND_MODEL': 'z-ai/glm-5.3-flash', 'PAPERS': '1', 'MAX_REQUESTS': '96'}
 
 
 def save(path, text):

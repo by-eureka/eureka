@@ -108,7 +108,7 @@ Some questions never get a Lean proof in time. Set `ONESHOT` to also ask the mod
 DEFINITIONS=3 ONESHOT=8 scripts/firstproof-run.sh questions answers
 ~~~
 
-These requests run next to the proof search. [One prompt](../examples/firstproof/oneshot.md) asks for the article. It has to compile offline within 20 pages, and the model gets up to five chances to repair it. Then eight separate sessions [referee it](../examples/firstproof/referee.md). One vote against it ends that attempt. These sessions are quick (low effort). An article with eight votes goes to three referees at full effort, and two of them have to accept it. Last come two [critics](../examples/firstproof/critic.md). Each is told that an expert found a fatal error in the article and looks for it at full effort. If one reports an error, three more sessions [judge the claim](../examples/firstproof/claim.md), and two of them are enough to turn the article down. With `DEFINITIONS=3` the author and the referees also see the definition notes. The critics see only the question. The first article that survives becomes the answer, and the swarm keeps working on the question. A Lean proof replaces it.
+These requests run next to the proof search. [One prompt](../examples/firstproof/oneshot.md) asks for the article. It has to compile offline within 20 pages, and the model gets up to five chances to repair it. Then eight separate sessions [referee it](../examples/firstproof/referee.md). One vote against it ends that attempt. These sessions are quick (low effort). An article with eight votes goes to three referees at full effort, and two of them have to accept it. Last come two [critics](../examples/firstproof/critic.md). Each is told that an expert found a fatal error in the article and looks for it at full effort. If one reports an error, three more sessions [judge the claim](../examples/firstproof/claim.md), and two of them are enough to turn the article down. Then other readers have to [prove its steps](#make-readers-prove-the-steps) themselves. With `DEFINITIONS=3` the author and the referees also see the definition notes. The critics see only the question. The first article that survives becomes the answer, and the swarm keeps working on the question. A Lean proof replaces it.
 
 Set `REVISIONS=2` to give a rejected article a second and a third chance. Its author [gets the report](../examples/firstproof/revise.md) and writes a better article, which goes through all of the checks again.
 
@@ -130,7 +130,9 @@ The other seven Batch 3 questions got no article that was even half right, and n
 
 In a rehearsal of the [Batch 4 container](first-proof.md), question 5 of Batch 3 got a right article from the second round, after nine and a half hours. Its eight single attempts had all failed.
 
-More articles also mean more chances to fool the referees. So I sent 67 articles from these rounds through all checks of this page. They accepted all 9 right ones, none of 11 half right ones and 8 of 47 wrong ones. All 8 answer the same question with the same false step. The model believes that step, so none of its checks catches it, and the notes pass it on to every new article. A [second model](#ask-a-second-model) can stop them.
+More articles also mean more chances to fool the referees. So I sent 67 articles from these rounds through all checks of this page. They accepted all 9 right ones, none of 11 half right ones and 8 of 47 wrong ones. All 8 answer the same question with the same false step. The model believes that step, so none of these checks catches it, and the notes pass it on to every new article.
+
+Three rehearsals of the container with rounds showed the same. The rounds gave one right answer and three wrong ones, although a second model had read two of the wrong ones last, five times each. That is why the next two sections exist. After three articles that pass the referees and the critics and fail one of these last checks, the question gets no answer in plain language. Its proof search goes on.
 
 In four rehearsals of the container with 21 attempts per question, the attempts ran out after 9 to 13 hours, and then about 80 of 96 requests stood idle. All ten right answers in plain language to 22 questions outside First Proof came from the first three attempts. So the container makes eight attempts and then goes on in rounds.
 
@@ -144,23 +146,46 @@ A paper can also state more than it proves. One wrong article rested on a propos
 
 I tried this on 47 pairs of an article and a paper that it cites. Three drafts for that question misuse a result of that paper, and all nine readers found it. Of the other 44 pairs, 25 come from right articles and official solutions. One of these was turned down: an official solution that says "arguing exactly as in" where the readers wanted the argument. I had changed the prompt once after a first round on the same pairs.
 
+## Make readers prove the steps
+
+Every reader of a convincing article trusts the lemma that hides the difficulty. One wrong article passed eight quick referees, three thorough ones, two critics and five readings by a second model, and the proof of its main lemma was only a sketch. So the last readers do not judge the article. They have to write proofs:
+
+- Three readers [write out the proof of its hardest step](../examples/firstproof/step.md).
+- The model [splits the article](../examples/firstproof/split.md) into at most eight lemmas. A reader [gets one lemma](../examples/firstproof/lemma.md) with its proof and what it uses, and nothing else. If this reader cannot complete the proof, a second one tries.
+
+If two readers fail at the hardest step, or two fail at the same lemma, the article goes back to its author with the report. This holds for the articles of the rounds too.
+
+I tried this on 71 articles from earlier tests and on 31 answers in plain language that rehearsals had published:
+
+| | Turned down |
+| --- | ---: |
+| 22 right answers | 5 |
+| 2 half right answers | 1 |
+| 7 wrong answers | 5 |
+| 39 right articles | 6 |
+| 32 wrong articles | 23 |
+
+These readers often find a real slip in a right article, so it needs a repair and not a new start. In a wrong article the slip that they report is not always the fatal one. I also asked three checkers with the whole article whether each error is fatal. They called most of them repairable or mistaken, in wrong articles too, so that question does not help.
+
 ## Ask a second model
 
 A model often believes its own false step, and then none of its readers can find it. Another model may not. Set `SECOND_MODEL` to a model at the same endpoint. It reads each article last, five times with the [referees' instructions](../examples/firstproof/referee.md), the notes and the papers. Two votes against the article turn it down. If the second model does not reply for an hour, the article counts without it.
 
-I tried two models on the 27 answers in plain language that seven rehearsals of the [Batch 4 container](first-proof.md) had published, and on 53 other articles. The 14 wrong ones among those had passed the first model's checks, and four of them are also among the five wrong answers:
+I tried three models on the 27 answers in plain language that seven rehearsals of the [Batch 4 container](first-proof.md) had published, and on 53 other articles. The 14 wrong ones among those had passed the first model's referees and critics, and four of them are also among the five wrong answers:
 
-| Turned down by two votes | GLM-5.2, five readings | GLM-5.3, three readings |
-| --- | ---: | ---: |
-| 20 right answers | 0 | 1 |
-| 2 half right answers | 0 | 0 |
-| 5 wrong answers | 3 | 2 |
-| 39 right articles | 4 | 3 |
-| 14 wrong articles | 3 | 10 |
+| Turned down by two votes | GLM-5.3-Flash, five readings | GLM-5.2, five readings | GLM-5.3, three readings |
+| --- | ---: | ---: | ---: |
+| 20 right answers | 2 | 0 | 1 |
+| 2 half right answers | 1 | 0 | 0 |
+| 5 wrong answers | 1 | 3 | 2 |
+| 39 right articles | 3 | 4 | 3 |
+| 14 wrong articles | 11 | 3 | 10 |
 
-One wrong article is turned down only in the last row, because that test lacked a paper that it cites. Eight of the 14 share the false step from [the rounds](#start-again-from-what-failed). GLM-5.3 believes it too, but turns down seven of the eight because of other gaps. GLM-5.2 turns down none of them. The container asks GLM-5.2, which is under the MIT license. The license of GLM-5.3 has an extra condition for large companies that sell access to models.
+Some wrong articles are turned down only in the last row, because that test lacked a paper that they cite. Eight of the 14 share the false step from [the rounds](#start-again-from-what-failed). GLM-5.3 and GLM-5.3-Flash turn down seven of the eight, GLM-5.2 none. The readers who have to prove a step stop every wrong article that GLM-5.2 stops here, so the container asks GLM-5.3-Flash. It is under the MIT license. The license of GLM-5.3 has an extra condition for large companies that sell access to models.
 
-The author does not get to revise an article that the second model turned down. I let the author revise 10 wrong ones with that model's reports. All 20 new versions were still wrong, and the second model accepted some of them. After two such articles the question gets no answer in plain language. Its proof search goes on.
+This is no guarantee. A later rehearsal published another article with the same false step. The readers who have to prove a step accept it, and GLM-5.3-Flash rejects it in four of ten readings.
+
+The author does not get to revise an article that the second model turned down. I let the author revise 10 wrong ones with the reports of GLM-5.3. All 20 new versions were still wrong, and the second model accepted some of them.
 
 ## Limits of the readers
 

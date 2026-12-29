@@ -17,7 +17,7 @@ Two open-weight models are called, and no other, not even as a fallback. The fir
 | Role | Model | Weights | Provider | Model identifier in the API call |
 | --- | --- | --- | --- | --- |
 | every step but the last | DeepSeek-V4.1-Flash-1214 | https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1214 | OpenRouter, host `PROVIDER`, fallbacks off | `deepseek/deepseek-v4.1-flash-1214` |
-| last reader | GLM-5.2 | https://huggingface.co/zai-org/GLM-5.2 | OpenRouter, host `SECOND_PROVIDER` | `z-ai/glm-5.2` |
+| last reader | GLM-5.3-Flash | https://huggingface.co/zai-org/GLM-5.3-Flash | OpenRouter, host `SECOND_PROVIDER` | `z-ai/glm-5.3-flash` |
 
 The weights of both are under the MIT license and are not fine-tuned.
 

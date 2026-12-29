@@ -21,10 +21,12 @@ paper proves the result in the case where the article uses it, and two of them c
 referees read it at full effort, and two of them have to accept it. Then two critics are told that it contains a fatal
 error and look for it. They see neither notes nor papers, because readers trust a quote even where the paper words a
 definition loosely. Three checkers judge what a critic reports, and two of them are enough to turn the article down.
+Then three readers have to write out the proof of the hardest step, and others get one lemma each and see nothing else.
+The article is turned down if two cannot prove the hardest step, or two cannot prove the same lemma.
 With --second-model ID that model, at the same endpoint, reads the article last, five times, and two votes against it
 are enough. A model often believes its own false step, and another one may not. Its author gets no second try with that
-article, and after two such articles the question gets no answer in plain language. If the second model does not reply
-for an hour, the article counts without it. With --revisions N the author gets the report on a rejected article and
+article. If the second model does not reply for an hour, the article counts without it. Once three articles have failed
+these last two checks, the question gets no answer in plain language. With --revisions N the author gets the report on a rejected article and
 writes a better article, up to N times, and each version goes through all of these checks. With --rounds N the work on a
 question goes on after all of its samples have failed: two teams write notes on what the failed articles establish and
 what is missing, eight new articles per team start from the notes, and the next notes from those articles. No referee
@@ -65,9 +67,10 @@ BLANK = (PROMPTS / 'blank.tex').read_text()
 PREAMBLE = BLANK[:BLANK.index('No solution claimed.')].strip()
 REPAIRS = 5
 STRICT, CRITICS, CHECKERS = 3, 2, 3
-SECOND, AGAINST, DOUBTS, PATIENCE = 5, 2, 2, 3600
-SECOND_EFFORT = 'high'  # GLM-5.2 knows only high and max, and takes every other word for max
-LAST = 'the second model'
+LEMMAS, ALONE, STEPS = 8, 2, 3
+SECOND, AGAINST, DOUBTS, PATIENCE = 5, 2, 3, 3600
+SECOND_EFFORT = 'high'
+PROVERS, LAST = 'readers who had to prove a step', 'the second model'
 TEAMS, AUTHORS, SHOWN, LATE = 2, 8, 6, 2  # the next round does not wait for the last LATE articles
 TEAM_NOTES = '''% Notes of the group that works on this question. They are not part of the question. All earlier attempts failed. \
 What the notes call established was checked by one reader. Check it again, and prove in the article whatever you use.
@@ -384,7 +387,8 @@ def compiled(args, model, work, reply):
 
 
 def settled(args, name):
-    """Whether the work on a question is over: an article is accepted, or the second model has turned down DOUBTS of them."""
+    """Whether the work on a question is over: an article is accepted, or DOUBTS of them passed the referees and the critics
+    and failed one of the last two checks. With enough attempts an error that the model believes gets past every reader."""
     doubted = args.out / 'doubted' / name
     return (args.out / 'accepted' / name).exists() or doubted.exists() and len([*doubted.iterdir()]) >= DOUBTS
 
@@ -432,6 +436,8 @@ def objection(args, model, work, parts, name, question):
             for number, claim in enumerate(pool.map(attack, range(CRITICS)), 1):
                 if claim:
                     return f'critic {number}', claim
+    if not settled(args, name) and (report := unprovable(args, model, work, parts)):
+        return PROVERS, report
     if args.second and not settled(args, name):
         prompt = fill((PROMPTS / 'referee.md').read_text(), **parts)
         with ThreadPoolExecutor(SECOND) as pool:
@@ -441,6 +447,38 @@ def objection(args, model, work, parts, name, question):
         if len(against) >= AGAINST:
             return LAST, '\n\n'.join(against[:2])
     return '', ''
+
+
+def unprovable(args, model, work, parts):
+    """The report on a step that readers cannot prove, or an empty string. In a convincing article every reader trusts the
+    lemma that hides the difficulty. So some readers write out the proof of the hardest step themselves, and others see
+    one lemma and nothing else."""
+    def fails(name, template, word, **more):
+        reply = model.reply(work / f'{name}.md', fill((PROMPTS / template).read_text(), **more), args.effort, args.max_output_tokens)
+        return reply if says(reply, word, 'gap') or says(reply, word, 'false') else ''
+
+    def lemma(numbered):
+        number, (name, body) = numbered
+        for reading in range(ALONE):
+            report = fails(f'lemma-{number}-{reading}', 'lemma.md', 'LEMMA', lemma=body.strip())
+            if not report:
+                return ''
+        return f'Readers who saw only this part of the article could not prove it: {name}\n\n{report}'
+
+    def lemmas():
+        reply = model.reply(work / 'split.md', fill((PROMPTS / 'split.md').read_text(), **parts), args.referee_effort,
+                            args.max_output_tokens)
+        found = re.findall(r'<lemma name="([^"\n]*)">(.*?)</lemma>', reply, re.S)[:LEMMAS]
+        with ThreadPoolExecutor(LEMMAS) as pool:
+            return next(filter(None, pool.map(lemma, enumerate(found))), '')
+
+    def steps():
+        with ThreadPoolExecutor(STEPS) as pool:
+            against = [*filter(None, pool.map(lambda k: fails(f'step-{k}', 'step.md', 'STEP', **parts), range(STEPS)))]
+        return against[0] if len(against) * 2 > STEPS else ''
+
+    with ThreadPoolExecutor(2) as pool:
+        return next(filter(None, [run.result() for run in [pool.submit(lemmas), pool.submit(steps)]]), '')
 
 
 def misquoted(args, model, work, parts):
@@ -517,22 +555,27 @@ def version(args, model, name, label, work, template='oneshot.md', extra='', **p
         save(args.out / 'accepted' / name, tex)
         return say(name, label, 'accepted')
     say(name, label, f'turned down by {reader}')
-    if reader == LAST:
+    if reader in (PROVERS, LAST):
         save(args.out / 'doubted' / name / work.relative_to(args.out).as_posix().replace('/', ' '), report)
         if settled(args, name):
-            return say(name, 'gets no answer in plain language, because the second model has turned down', DOUBTS)
+            return say(name, 'gets no answer in plain language, because the last checks have turned down', DOUBTS)
     return tex.strip(), report.strip() or 'No report.', reader
 
 
 def answer(args, model, name, number):
     """One sample with its revisions. Returns the last version and its report if they all failed."""
     sample = args.out / 'samples' / name / f'{number:02d}'
-    last = draft = version(args, model, name, number, sample)
+    return revised(args, model, name, number, sample, version(args, model, name, number, sample))
+
+
+def revised(args, model, name, label, work, draft):
+    """Let the author work on an article that was turned down. Returns the last version and its report if they all failed."""
+    last = draft
     for revision in range(1, args.revisions + 1):
         # The author can talk the second model into the same error. A new article has a better chance.
         if not draft or draft[2] == LAST:
             break
-        last, draft = draft, version(args, model, name, f'{number} revision {revision}', sample / f'revision-{revision}',
+        last, draft = draft, version(args, model, name, f'{label} revision {revision}', work / f'revision-{revision}',
                                      'revise.md', article=draft[0], report=draft[1])
     return draft or last
 
@@ -556,9 +599,11 @@ def rounds(args, model, name, slots, runs):
             return model.reply(folder / f'{number:02d}/team-{team}/notes.md', prompt, args.effort, args.max_output_tokens).strip()
 
     def author(number, team, k):
+        label, work = f'round {number} team {team} article {k}', folder / f'{number:02d}/team-{team}/{k:02d}'
         with slots.one():
-            return team, version(args, model, name, f'round {number} team {team} article {k}',
-                                 folder / f'{number:02d}/team-{team}/{k:02d}', extra=f'\n\n{TEAM_NOTES}\n\n{notes[team]}')
+            draft = version(args, model, name, label, work, extra=f'\n\n{TEAM_NOTES}\n\n{notes[team]}')
+            # The next round starts from the other reports. An article that failed only here is nearly done.
+            return team, revised(args, model, name, label, work, draft) if draft and draft[2] == PROVERS else draft
 
     # The last articles of a round may still be on their way when the next round starts.
     with ThreadPoolExecutor(2 * TEAMS * AUTHORS) as pool:

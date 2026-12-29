@@ -286,12 +286,13 @@ class Run(Scripts):
     def chat(self, article, verdicts):
         """A Chat endpoint that writes ARTICLE, repairs it on request, and gives one verdict per referee session.
         Referees at full effort accept unless self.strict says otherwise. A critic finds nothing unless self.claims holds
-        what the checkers make of its report."""
+        what the checkers make of its report. Readers who have to prove a step succeed, unless self.unproved has a word of
+        their prompt in its list for this article. Their prompts go to self.proofs."""
         reported = {}
         test, self.notes, self.theorems = self, [], []
         self.prompts, self.verdicts, self.strict, self.claims, self.running, self.peak = [], verdicts, [], [], None, 0
-        self.second = []
-        open_requests = set()
+        self.second, self.proofs, self.unproved = [], [], []
+        open_requests, lock = set(), threading.Lock()
 
         class Chat(http.server.BaseHTTPRequestHandler):
             def do_GET(self):
@@ -306,6 +307,16 @@ class Run(Scripts):
                 if body['model'] == 'gone':
                     return self.send_error(404)
                 prompt = body['messages'][0]['content']
+                task = next((task for task in ('Split the submission', 'LEMMA: proved', 'STEP: complete') if task in prompt), '')
+                if task:
+                    test.proofs.append((task, body['reasoning_effort'], prompt))
+                    label, _, passes = task.partition(': ')
+                    number = sum(kind in ('write', 'revise') for kind, _, _ in test.prompts) - 1
+                    with lock:
+                        words = test.unproved[number] if number < len(test.unproved) else []
+                        verdict = next((words.remove(word) or 'gap' for word in words if word in prompt), passes)
+                    return self.answer(f'{label}: {verdict}\nThe proof stops here.' if passes else '\n'.join(
+                        f'<lemma name="Lemma {k}">\n<statement>\nLemma {k}.\n</statement>\n<proof>\nClear.\n</proof>\n</lemma>' for k in (1, 2)))
                 kind = ('lean' if '<theorem>' in prompt else 'team' if '<attempt ' in prompt else 'revise' if '<report>' in prompt else 'check' if '<claim>' in prompt else 'critic' if 'ERROR: found' in prompt
                         else ('second' if body['model'] == 'other' else 'strict' if body['reasoning_effort'] == 'max' else 'referee') if '<submission>' in prompt else 'repair' if '<log>' in prompt
                         else 'search' if 'searches on arXiv' in prompt else 'define' if '<question>' in prompt else 'write')
@@ -336,6 +347,9 @@ class Run(Scripts):
                 elif kind == 'check':
                     [verdicts_on_claim] = [v for text, v in reported.items() if text in prompt]
                     reply = f'CLAIM: {verdicts_on_claim.pop(0)}\nReasons.'
+                self.answer(reply)
+
+            def answer(self, reply):
                 self.send_response(200 if self.headers['Authorization'] == 'Bearer sk-hosted-secret' else 401)
                 self.end_headers()
                 event = {'choices': [{'delta': {'content': reply}, 'finish_reason': 'stop'}]}
@@ -434,6 +448,37 @@ class Run(Scripts):
             self.assertIn(line, log)
         self.assertIn('answered a.tex in plain language', result.stdout)
 
+    def test_an_article_needs_a_proof_of_every_lemma_and_of_its_hardest_step(self):
+        self.prepare(model=False)
+        self.questions.joinpath('b c.tex').unlink()
+        endpoint = self.chat(BLANK.replace('No solution claimed.', 'A proof.'), ['accept'] * 24)
+        # Two readers in a row, or two of the three readers of the hardest step. One of each is not enough.
+        self.unproved.extend([['Lemma 2.'] * 2, ['STEP'] * 2, ['Lemma 1.', 'STEP']])
+        self.env |= {'ONESHOT': '1', 'REVISIONS': '2', 'DEFINITIONS': '1'}
+        result = self.run_script(*endpoint, MODE='crash')
+        self.assertIn('answered a.tex in plain language', result.stdout)
+        log = (self.work / 'oneshot.log').read_text()
+        self.assertEqual(log.count('turned down by readers who had to prove a step'), 2)
+        self.assertIn('a.tex 0 revision 2 accepted', log)
+        reports = [prompt for kind, _, prompt in self.prompts if kind == 'revise']
+        self.assertEqual([('Lemma 2' in report, 'The proof stops here.' in report) for report in reports], [(True, True), (False, True)])
+        tasks = [(task, effort) for task, effort, _ in self.proofs]
+        self.assertEqual({task: tasks.count(task) for task in tasks}, {
+            ('Split the submission', 'low'): 3, ('LEMMA: proved', 'max'): 3 + 2 + 3, ('STEP: complete', 'max'): 9})
+        # A reader of one lemma sees neither the question nor the rest of the article.
+        self.assertFalse(any('Question a.tex?' in prompt or 'proof.' in prompt.partition('<lemma>')[2]
+                             for task, _, prompt in self.proofs if task == 'LEMMA: proved'))
+
+    def test_the_author_of_a_new_article_can_repair_a_step_that_readers_could_not_prove(self):
+        self.prepare(model=False)
+        self.questions.joinpath('b c.tex').unlink()
+        endpoint = self.chat(BLANK.replace('No solution claimed.', 'A proof.'), ['reject'] * 2 + ['accept'] * 999)
+        self.unproved.extend([[], [], ['Lemma 2.'] * 2])
+        self.env |= {'ONESHOT': '1', 'REVISIONS': '1', 'TEAM_ROUNDS': '1'}
+        self.run_script(*endpoint, MODE='crash')
+        self.assertRegex((self.work / 'oneshot.log').read_text(), r'a\.tex round 1 team \d article \d revision 1 accepted')
+        self.assertIn('A better proof.', (self.answers / 'a.tex').read_text())
+
     def test_two_votes_of_a_second_model_turn_an_article_down_for_good(self):
         self.prepare(model=False)
         self.questions.joinpath('b c.tex').unlink()
@@ -449,16 +494,17 @@ class Run(Scripts):
         self.assertIn('a.tex 0 turned down by the second model', (self.work / 'oneshot.log').read_text())
         self.assertIn('answered a.tex in plain language', result.stdout)
 
-    def test_a_question_whose_articles_a_second_model_doubts_twice_gets_no_plain_answer(self):
+    def test_a_question_whose_articles_fail_the_last_checks_three_times_gets_no_plain_answer(self):
         self.prepare(model=False)
         self.questions.joinpath('b c.tex').unlink()
         endpoint = self.chat(BLANK.replace('No solution claimed.', 'A proof.'), ['accept'] * 99)
         self.second.extend(['reject'] * 99)
+        self.unproved.append(['STEP'] * 2)  # the first of the three fails here, and its author may try again
         self.env |= {'ONESHOT': '4', 'REVISIONS': '1', 'TEAM_ROUNDS': '3', 'SECOND_MODEL': 'other'}
         self.run_script(*endpoint, MODE='crash')
         self.assertEqual({p.name: p.read_text() for p in self.answers.iterdir()}, {'a.tex': BLANK})
         kinds = [kind for kind, _, _ in self.prompts]
-        self.assertEqual((kinds.count('write'), kinds.count('second'), kinds.count('team'), kinds.count('revise')), (2, 10, 0, 0))
+        self.assertEqual((kinds.count('write'), kinds.count('second'), kinds.count('team'), kinds.count('revise')), (2, 10, 0, 1))
         self.assertIn('a.tex gets no answer in plain language', (self.work / 'oneshot.log').read_text())
 
     def test_a_second_model_that_never_answers_does_not_hold_an_article_back(self):

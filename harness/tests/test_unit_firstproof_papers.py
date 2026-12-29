@@ -255,7 +255,8 @@ class Papers(unittest.TestCase):
             (work / 'questions/a.tex').write_text('Is it a polynomial?')
             args = types.SimpleNamespace(out=work / 'out', questions=work / 'questions', notes=None, papers=work / 'papers', effort='max',
                                          referee_effort='low', max_output_tokens=9, votes=2, revisions=0, retry_seconds=0.01,
-                                         base_url='http://127.0.0.1:1/v1', papers_end=time.monotonic() + (60 if ends else 0.2))
+                                         base_url='http://127.0.0.1:1/v1', papers_end=time.monotonic() + (60 if ends else 0.2),
+                                         second=None)
             prompts, waited = [], []
 
             def pause(seconds):
@@ -273,7 +274,7 @@ class Papers(unittest.TestCase):
                 ask.answer(args, ask.Model(args), 'a.tex', 0)
             self.assertTrue((args.out / 'accepted/a.tex').exists())
             seen = {name.partition('-')[0]: papers for name, papers in prompts if name != 'reply'}
-            self.assertEqual(seen, {'vote': False, 'cited': False, 'strict': ends, 'critic': False})
+            self.assertEqual(seen, {'vote': False, 'cited': False, 'strict': ends, 'critic': False, 'split': ends, 'step': ends})
             self.assertGreaterEqual(len(waited), 3)
 
     def test_the_readers_see_papers_that_came_while_the_author_wrote(self):
