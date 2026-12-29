@@ -12,13 +12,14 @@ docker run --rm -v "$PWD/input.json:/data/input/input.json:ro" -v "$PWD/output:/
 
 ## Models
 
-One open-weight model does every step: definition notes, choosing papers, translation to Lean, planning, proving, articles, notes on failed articles, refereeing, critics and repairs. No other model is called, not even as a fallback.
+Two open-weight models are called, and no other, not even as a fallback. The first one does every step but the last: definition notes, choosing papers, translation to Lean, planning, proving, articles, notes on failed articles, refereeing, critics and repairs. The second one reads an article without a Lean proof last and can only turn it down.
 
 | Role | Model | Weights | Provider | Model identifier in the API call |
 | --- | --- | --- | --- | --- |
-| all of the above | DeepSeek-V4.1-Flash-1214 | https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1214 | OpenRouter, host `PROVIDER`, fallbacks off | `deepseek/deepseek-v4.1-flash-1214` |
+| every step but the last | DeepSeek-V4.1-Flash-1214 | https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1214 | OpenRouter, host `PROVIDER`, fallbacks off | `deepseek/deepseek-v4.1-flash-1214` |
+| last reader | GLM-5.2 | https://huggingface.co/zai-org/GLM-5.2 | OpenRouter, host `SECOND_PROVIDER` | `z-ai/glm-5.2` |
 
-The weights are under the MIT license and are not fine-tuned.
+The weights of both are under the MIT license and are not fine-tuned.
 
 Lean 4 with Mathlib checks the formal proofs. That needs no model.
 

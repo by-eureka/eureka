@@ -130,7 +130,7 @@ The other seven Batch 3 questions got no article that was even half right, and n
 
 In a rehearsal of the [Batch 4 container](first-proof.md), question 5 of Batch 3 got a right article from the second round, after nine and a half hours. Its eight single attempts had all failed.
 
-More articles also mean more chances to fool the referees. So I sent 67 articles from these rounds through all checks of this page. They accepted all 9 right ones, none of 11 half right ones and 8 of 47 wrong ones. All 8 answer the same question with the same false step. The model believes that step, so no check catches it, and the notes pass it on to every new article.
+More articles also mean more chances to fool the referees. So I sent 67 articles from these rounds through all checks of this page. They accepted all 9 right ones, none of 11 half right ones and 8 of 47 wrong ones. All 8 answer the same question with the same false step. The model believes that step, so none of its checks catches it, and the notes pass it on to every new article. A [second model](#ask-a-second-model) can stop them.
 
 In four rehearsals of the container with 21 attempts per question, the attempts ran out after 9 to 13 hours, and then about 80 of 96 requests stood idle. All ten right answers in plain language to 22 questions outside First Proof came from the first three attempts. So the container makes eight attempts and then goes on in rounds.
 
@@ -143,6 +143,24 @@ An article that passed all eight referees can still misquote a known theorem. In
 A paper can also state more than it proves. One wrong article rested on a proposition that its paper states for any two summands and proves only when one of them is a lens space. All referees accepted that step, because they saw the quote and not the proof. So three readers get [the whole source of each quoted paper](../examples/firstproof/proof.md) that the article names. They check whether its proof covers the case in which the article uses the result. If two of them say no, the article goes back to its author with their report.
 
 I tried this on 47 pairs of an article and a paper that it cites. Three drafts for that question misuse a result of that paper, and all nine readers found it. Of the other 44 pairs, 25 come from right articles and official solutions. One of these was turned down: an official solution that says "arguing exactly as in" where the readers wanted the argument. I had changed the prompt once after a first round on the same pairs.
+
+## Ask a second model
+
+A model often believes its own false step, and then none of its readers can find it. Another model may not. Set `SECOND_MODEL` to a model at the same endpoint. It reads each article last, five times with the [referees' instructions](../examples/firstproof/referee.md), the notes and the papers. Two votes against the article turn it down. If the second model does not reply for an hour, the article counts without it.
+
+I tried two models on the 27 answers in plain language that seven rehearsals of the [Batch 4 container](first-proof.md) had published, and on 53 other articles. The 14 wrong ones among those had passed the first model's checks, and four of them are also among the five wrong answers:
+
+| Turned down by two votes | GLM-5.2, five readings | GLM-5.3, three readings |
+| --- | ---: | ---: |
+| 20 right answers | 0 | 1 |
+| 2 half right answers | 0 | 0 |
+| 5 wrong answers | 3 | 2 |
+| 39 right articles | 3 | 3 |
+| 14 wrong articles | 3 | 10 |
+
+GLM-5.2 had read most of the 53 articles only four times when I counted. One wrong article is turned down only in the last row, because that test lacked a paper that it cites. Eight of the 14 share the false step from [the rounds](#start-again-from-what-failed). GLM-5.3 believes it too, but turns down seven of the eight because of other gaps. GLM-5.2 turns down none of them. The container asks GLM-5.2, which is under the MIT license. The license of GLM-5.3 has an extra condition for large companies that sell access to models.
+
+The author does not get to revise an article that the second model turned down. I let the author revise 10 wrong ones with that model's reports. All 20 new versions were still wrong, and the second model accepted some of them. After two such articles the question gets no answer in plain language. Its proof search goes on.
 
 ## Limits of the readers
 

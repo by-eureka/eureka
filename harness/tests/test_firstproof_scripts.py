@@ -290,6 +290,7 @@ class Run(Scripts):
         reported = {}
         test, self.notes, self.theorems = self, [], []
         self.prompts, self.verdicts, self.strict, self.claims, self.running, self.peak = [], verdicts, [], [], None, 0
+        self.second = []
         open_requests = set()
 
         class Chat(http.server.BaseHTTPRequestHandler):
@@ -302,9 +303,11 @@ class Run(Scripts):
 
             def do_POST(self):
                 body = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+                if body['model'] == 'gone':
+                    return self.send_error(404)
                 prompt = body['messages'][0]['content']
                 kind = ('lean' if '<theorem>' in prompt else 'team' if '<attempt ' in prompt else 'revise' if '<report>' in prompt else 'check' if '<claim>' in prompt else 'critic' if 'ERROR: found' in prompt
-                        else ('strict' if body['reasoning_effort'] == 'max' else 'referee') if '<submission>' in prompt else 'repair' if '<log>' in prompt
+                        else ('second' if body['model'] == 'other' else 'strict' if body['reasoning_effort'] == 'max' else 'referee') if '<submission>' in prompt else 'repair' if '<log>' in prompt
                         else 'search' if 'searches on arXiv' in prompt else 'define' if '<question>' in prompt else 'write')
                 test.prompts.append((kind, body['reasoning_effort'], prompt))
                 if test.running is not None:
@@ -323,6 +326,8 @@ class Run(Scripts):
                     reply = f'VERDICT: {verdicts.pop(0)}\nReasons.'
                 elif kind == 'strict':
                     reply = f'VERDICT: {test.strict.pop(0) if test.strict else "accept"}\nLemma 1 has a gap.'
+                elif kind == 'second':
+                    reply = f'VERDICT: {test.second.pop(0)}\nLemma 2 is false.'
                 elif kind == 'critic':
                     verdicts_on_claim = test.claims.pop(0) if test.claims else None
                     reply = f'ERROR: {"found" if verdicts_on_claim else "none"}\nLemma {len(reported) + 2} is false.'
@@ -428,6 +433,44 @@ class Run(Scripts):
         for line in ['a.tex 0 turned down by referee 2', 'a.tex 0 revision 1 turned down by the referees at full effort', 'a.tex 0 revision 2 accepted']:
             self.assertIn(line, log)
         self.assertIn('answered a.tex in plain language', result.stdout)
+
+    def test_two_votes_of_a_second_model_turn_an_article_down_for_good(self):
+        self.prepare(model=False)
+        self.questions.joinpath('b c.tex').unlink()
+        plain = BLANK.replace('No solution claimed.', 'A proof.')
+        endpoint = self.chat(plain, ['accept'] * 16)
+        self.second.extend(['accept', 'partial', 'accept', 'reject', 'accept', 'reject', *['accept'] * 4])
+        self.env |= {'REVISIONS': '1', 'SECOND_MODEL': 'other', 'DEFINITIONS': '1'}
+        result = self.run_script(*endpoint, MODE='crash')
+        self.assertEqual({p.name: p.read_text() for p in self.answers.iterdir()}, {'a.tex': plain})
+        article = ['write', *['referee'] * 8, *['strict'] * 3, *['critic'] * 2, *['second'] * 5]
+        self.assertEqual([kind for kind, _, _ in self.prompts], ['define', *article * 2])
+        self.assertTrue(all('A widget is a gadget.' in prompt for kind, _, prompt in self.prompts if kind == 'second'))
+        self.assertIn('a.tex 0 turned down by the second model', (self.work / 'oneshot.log').read_text())
+        self.assertIn('answered a.tex in plain language', result.stdout)
+
+    def test_a_question_whose_articles_a_second_model_doubts_twice_gets_no_plain_answer(self):
+        self.prepare(model=False)
+        self.questions.joinpath('b c.tex').unlink()
+        endpoint = self.chat(BLANK.replace('No solution claimed.', 'A proof.'), ['accept'] * 99)
+        self.second.extend(['reject'] * 99)
+        self.env |= {'ONESHOT': '4', 'REVISIONS': '1', 'TEAM_ROUNDS': '3', 'SECOND_MODEL': 'other'}
+        self.run_script(*endpoint, MODE='crash')
+        self.assertEqual({p.name: p.read_text() for p in self.answers.iterdir()}, {'a.tex': BLANK})
+        kinds = [kind for kind, _, _ in self.prompts]
+        self.assertEqual((kinds.count('write'), kinds.count('second'), kinds.count('team'), kinds.count('revise')), (2, 10, 0, 0))
+        self.assertIn('a.tex gets no answer in plain language', (self.work / 'oneshot.log').read_text())
+
+    def test_a_second_model_that_never_answers_does_not_hold_an_article_back(self):
+        self.prepare(model=False)
+        self.questions.joinpath('b c.tex').unlink()
+        endpoint = self.chat(BLANK.replace('No solution claimed.', 'A proof.'), ['accept'] * 8)
+        code = 'import runpy, sys; sys.argv = sys.argv[1:]; m = runpy.run_path(sys.argv[0])["main"]; m.__globals__["PATIENCE"] = 0; m()'
+        done = subprocess.run([sys.executable, '-c', code, str(ASK), 'answer', '--questions', str(self.questions), '--out', str(self.work / 'direct'),
+                               *map(str, endpoint), '--samples', '1', '--retry-seconds', '0.1', '--second-model', 'gone'],
+                              env=self.env | {'PATH': f"{self.state / 'bin'}:{self.env['PATH']}"}, capture_output=True, text=True, timeout=60)
+        self.assertIn('second-0.md no reply', done.stdout, done.stderr)
+        self.assertIn('a.tex 0 accepted', done.stdout)
 
     def test_new_articles_start_from_the_notes_on_the_failed_ones(self):
         (self.questions / 'b c.tex').unlink()

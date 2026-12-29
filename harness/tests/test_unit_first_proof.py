@@ -69,15 +69,15 @@ class ProxyTest(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
         self.log = Path(self.temp.name, 'tokens.jsonl')
         provider, url = serve(Provider)
-        self.upstream = driver.Upstream({'API_KEY': 'provider-key', 'BASE_URL': url, 'MODEL': 'real-model'}, self.log)
+        self.upstream = driver.Upstream({'API_KEY': 'provider-key', 'BASE_URL': url, 'MODEL': 'real-model', 'SECOND_MODEL': 'other-model'}, self.log)
         proxy, self.url = serve(driver.handler(self.upstream, 'local-token'))
         for server in (provider, proxy):
             self.addCleanup(server.server_close)
             self.addCleanup(server.shutdown)
 
-    def call(self, token='local-token'):
+    def call(self, token='local-token', model='alias'):
         request = urllib.request.Request(self.url + '/v1/chat/completions', json.dumps(
-            {'model': 'alias', 'stream': True, 'messages': []}).encode(),
+            {'model': model, 'stream': True, 'messages': []}).encode(),
             {'Authorization': f'Bearer {token}', 'X-Step': 'samples/1/vote-0'})
         return urllib.request.urlopen(request, timeout=20).read().decode()
 
@@ -97,6 +97,17 @@ class ProxyTest(unittest.TestCase):
                          [70, 60, 9, 5])
         self.assertEqual(line['provider_usage'], USAGE)
         self.assertEqual((self.upstream.total['retries'], self.upstream.total['cost'], self.upstream.running), (3, 0.25, 0))
+
+    def test_the_second_model_has_its_own_name_and_host(self):
+        Provider.replies = [400]
+        with self.assertRaises(urllib.error.HTTPError):
+            self.call(model='second-model')
+        self.call()
+        self.assertEqual([body['model'] for _, body in Provider.seen], ['other-model', 'real-model'])
+        self.assertEqual([line['model'] for line in self.lines()], ['other-model', 'm-1'])
+        upstream = driver.Upstream({'API_KEY': 'k', 'PROVIDER': 'a', 'SECOND_MODEL': 'other', 'SECOND_PROVIDER': 'b'}, self.log)
+        self.assertEqual(json.loads(upstream.body({'model': 'second-model'}))['provider']['order'], ['b'])
+        self.assertEqual(json.loads(upstream.body({'model': 'alias'}))['provider']['order'], ['a'])
 
     def test_a_wrong_key_shows_at_once_and_then_once_a_minute(self):
         Provider.replies = [401, 401, 402]

@@ -18,17 +18,21 @@ accepted only if it compiles offline, has at most 20 pages, and eight separate r
 vote against it is enough. With --papers DIR the results that it cites are then looked up on arXiv, and a published
 statement that contradicts the cited one turns it down. Three readers of each paper that it quotes check whether the
 paper proves the result in the case where the article uses it, and two of them can turn it down. Then up to three
-referees read it at full effort, and two of them have to accept it. Last, two critics are told that it contains a fatal
+referees read it at full effort, and two of them have to accept it. Then two critics are told that it contains a fatal
 error and look for it. They see neither notes nor papers, because readers trust a quote even where the paper words a
 definition loosely. Three checkers judge what a critic reports, and two of them are enough to turn the article down.
-With --revisions N the author gets that report and writes a better article, up to N times, and each version goes
-through all of these checks. With --rounds N the work on a question goes on after all of its samples have failed: two
-teams write notes on what the failed articles establish and what is missing, eight new articles per team start from the
-notes, and the next notes from those articles. No referee sees these notes. Lean checks none of this. OUT/accepted gets
-the first accepted article of each question, which also ends the work on it. With --notes DIR and --papers DIR the author
-and the readers also get the definitions and the published results. The referees at full effort wait for the search for
-papers to end, at most --papers-wait seconds after the start, because a paper can show that a note is wrong. At most
---jobs samples run at once. After two hours a local server that has fewer than 64 requests gets more of them.
+With --second-model ID that model, at the same endpoint, reads the article last, five times, and two votes against it
+are enough. A model often believes its own false step, and another one may not. Its author gets no second try with that
+article, and after two such articles the question gets no answer in plain language. If the second model does not reply
+for an hour, the article counts without it. With --revisions N the author gets the report on a rejected article and
+writes a better article, up to N times, and each version goes through all of these checks. With --rounds N the work on a
+question goes on after all of its samples have failed: two teams write notes on what the failed articles establish and
+what is missing, eight new articles per team start from the notes, and the next notes from those articles. No referee
+sees these notes. Lean checks none of this. OUT/accepted gets the first accepted article of each question, which also
+ends the work on it. With --notes DIR and --papers DIR the author and the readers also get the definitions and the
+published results. The referees at full effort wait for the search for papers to end, at most --papers-wait seconds
+after the start, because a paper can show that a note is wrong. At most --jobs samples run at once. After two hours a
+local server that has fewer than 64 requests gets more of them.
 
 "lean" watches FILE, the results.json of the swarm, until it is stopped. Lean can prove a statement that leaves out a
 condition, and then the proof is worthless. For each article with a Lean proof, N readers at full effort compare the
@@ -61,6 +65,9 @@ BLANK = (PROMPTS / 'blank.tex').read_text()
 PREAMBLE = BLANK[:BLANK.index('No solution claimed.')].strip()
 REPAIRS = 5
 STRICT, CRITICS, CHECKERS = 3, 2, 3
+SECOND, AGAINST, DOUBTS, PATIENCE = 5, 2, 2, 3600
+SECOND_EFFORT = 'high'  # GLM-5.2 knows only high and max, and takes every other word for max
+LAST = 'the second model'
 TEAMS, AUTHORS, SHOWN, LATE = 2, 8, 6, 2  # the next round does not wait for the last LATE articles
 TEAM_NOTES = '''% Notes of the group that works on this question. They are not part of the question. All earlier attempts failed. \
 What the notes call established was checked by one reader. Check it again, and prove in the article whatever you use.
@@ -155,10 +162,10 @@ class Model:
             raise ConnectionError('the stream ended early')
         return ''.join(text) if finish == 'stop' else None
 
-    def reply(self, path, prompt, effort, tokens):
+    def reply(self, path, prompt, effort, tokens, patience=float('inf')):
         """The saved reply, or a new one. Empty if the model ran out of tokens, stopped three times without a word, or the
-        request is refused."""
-        wait, silent = self.args.retry_seconds, 0
+        request is refused. Also empty, but not saved, if the calls fail for PATIENCE seconds."""
+        wait, silent, end = self.args.retry_seconds, 0, None
         while not path.exists():
             try:
                 step = path.with_suffix('').relative_to(self.args.out).as_posix()
@@ -174,6 +181,10 @@ class Model:
                     time.sleep(wait)
             except (OSError, ValueError):
                 time.sleep(wait)  # a server that restarts needs minutes, and the caller holds the deadline
+            end = end or time.monotonic() + patience
+            if not path.exists() and time.monotonic() > end:
+                say(path, 'no reply')
+                return ''
         return path.read_text()
 
 
@@ -372,24 +383,30 @@ def compiled(args, model, work, reply):
     return '', 'does not compile'
 
 
-def objection(args, model, work, accepted, parts, name, question):
+def settled(args, name):
+    """Whether the work on a question is over: an article is accepted, or the second model has turned down DOUBTS of them."""
+    doubted = args.out / 'doubted' / name
+    return (args.out / 'accepted' / name).exists() or doubted.exists() and len([*doubted.iterdir()]) >= DOUBTS
+
+
+def objection(args, model, work, parts, name, question):
     """Who turned the article down and the report, or two empty strings. QUESTION has no notes and no papers."""
     prompt = fill((PROMPTS / 'referee.md').read_text(), **parts)
     for vote in range(args.votes):
-        if accepted.exists():
+        if settled(args, name):
             break
         reply = model.reply(work / f'vote-{vote}.md', prompt, args.referee_effort, args.max_output_tokens)
         if not says(reply, 'VERDICT', 'accept'):
             return f'referee {vote + 1}', reply
-    if args.papers and not accepted.exists() and (report := misquoted(args, model, work, parts)):
+    if args.papers and not settled(args, name) and (report := misquoted(args, model, work, parts)):
         return 'its sources', report
     # A definition note can be wrong and mislead every reader. A paper can show it, so nothing is accepted before the
     # search ends.
     wait_for_papers(args, name)
     parts['question'] = with_notes(args, name, question)
-    if args.papers and not accepted.exists() and (report := unproved(args, model, work, parts, question)):
+    if args.papers and not settled(args, name) and (report := unproved(args, model, work, parts, question)):
         return 'a paper that it cites', report
-    if accepted.exists():
+    if settled(args, name):
         return '', ''
 
     def full(name, template, question, **more):
@@ -410,11 +427,19 @@ def objection(args, model, work, accepted, parts, name, question):
     against = [reply for reply in replies if not says(reply, 'VERDICT', 'accept')]
     if len(against) * 2 > STRICT:
         return 'the referees at full effort', against[0]
-    if not accepted.exists():
+    if not settled(args, name):
         with ThreadPoolExecutor(CRITICS) as pool:
             for number, claim in enumerate(pool.map(attack, range(CRITICS)), 1):
                 if claim:
                     return f'critic {number}', claim
+    if args.second and not settled(args, name):
+        prompt = fill((PROMPTS / 'referee.md').read_text(), **parts)
+        with ThreadPoolExecutor(SECOND) as pool:
+            replies = [*pool.map(lambda k: args.second.reply(work / f'second-{k}.md', prompt, SECOND_EFFORT,
+                                                             args.max_output_tokens, PATIENCE), range(SECOND))]
+        against = [reply for reply in replies if reply.strip() and not says(reply, 'VERDICT', 'accept')]
+        if len(against) >= AGAINST:
+            return LAST, '\n\n'.join(against[:2])
     return '', ''
 
 
@@ -474,10 +499,9 @@ def unproved(args, model, work, parts, question):
 
 
 def version(args, model, name, label, work, template='oneshot.md', extra='', **parts):
-    """One article and all of its checks: the article and the report that turned it down, or None if there is no article
-    or the question has an answer."""
-    accepted = args.out / 'accepted' / name
-    if accepted.exists():
+    """One article and all of its checks: the article, the report that turned it down and its reader, or None if there is
+    no article or the work on the question is over."""
+    if settled(args, name):
         return None
     # The search for papers may have finished since the last version.
     question = (args.questions / name).read_text()
@@ -486,14 +510,18 @@ def version(args, model, name, label, work, template='oneshot.md', extra='', **p
     if not tex:
         return say(name, label, reason)
     shown = {'article': tex.strip(), 'question': with_notes(args, name, question)}
-    reader, report = objection(args, model, work, accepted, shown, name, question.strip())
-    if accepted.exists():
+    reader, report = objection(args, model, work, shown, name, question.strip())
+    if settled(args, name):
         return None
     if not reader:
-        save(accepted, tex)
+        save(args.out / 'accepted' / name, tex)
         return say(name, label, 'accepted')
     say(name, label, f'turned down by {reader}')
-    return tex.strip(), report.strip() or 'No report.'
+    if reader == LAST:
+        save(args.out / 'doubted' / name / work.relative_to(args.out).as_posix().replace('/', ' '), report)
+        if settled(args, name):
+            return say(name, 'gets no answer in plain language, because the second model has turned down', DOUBTS)
+    return tex.strip(), report.strip() or 'No report.', reader
 
 
 def answer(args, model, name, number):
@@ -501,7 +529,8 @@ def answer(args, model, name, number):
     sample = args.out / 'samples' / name / f'{number:02d}'
     last = draft = version(args, model, name, number, sample)
     for revision in range(1, args.revisions + 1):
-        if not draft:
+        # The author can talk the second model into the same error. A new article has a better chance.
+        if not draft or draft[2] == LAST:
             break
         last, draft = draft, version(args, model, name, f'{number} revision {revision}', sample / f'revision-{revision}',
                                      'revise.md', article=draft[0], report=draft[1])
@@ -519,7 +548,7 @@ def rounds(args, model, name, slots, runs):
 
     def lead(number, team):
         attempts = [f'<attempt number="{k}">\n{article}\n</attempt>\n\n<report number="{k}">\n{report}\n</report>'
-                    for k, (article, report) in enumerate(drafts[team], 1)]
+                    for k, (article, report, _) in enumerate(drafts[team], 1)]
         old = [f'<notes team="{k}">\n{text}\n</notes>' for k, text in enumerate(notes[team:] + notes[:team], 1) if text]
         prompt = fill((PROMPTS / 'team.md').read_text(), question=with_notes(args, name, (args.questions / name).read_text()),
                       notes='\n\n'.join(old) or 'This is the first round, so there are no notes yet.', attempts='\n\n'.join(attempts))
@@ -534,7 +563,7 @@ def rounds(args, model, name, slots, runs):
     # The last articles of a round may still be on their way when the next round starts.
     with ThreadPoolExecutor(2 * TEAMS * AUTHORS) as pool:
         for number in range(1, args.rounds + 1):
-            if not all(drafts) or (args.out / 'accepted' / name).exists():
+            if not all(drafts) or settled(args, name):
                 break
             notes = [new or old for new, old in zip([*pool.map(lead, [number] * TEAMS, range(TEAMS))], notes)]
             articles = [pool.submit(author, number, team, k) for k in range(AUTHORS) for team in range(TEAMS)]
@@ -595,6 +624,7 @@ def main():
     parser.add_argument('--arxiv-index', type=Path)
     parser.add_argument('--base-url', required=True)
     parser.add_argument('--model', required=True)
+    parser.add_argument('--second-model', default='')
     parser.add_argument('--samples', type=int, default=8)
     parser.add_argument('--revisions', type=int, default=0)
     parser.add_argument('--rounds', type=int, default=0)
@@ -617,6 +647,7 @@ def main():
                                           3 * 3600 if action is papers else float('inf'), args.arxiv_index)
     names = sorted(path.name for path in args.questions.glob('*.tex'))
     model = Model(args)
+    args.second = Model(argparse.Namespace(**{**vars(args), 'model': args.second_model})) if args.second_model else None
     slots = Slots(args, model)
 
     def sample(name, number):

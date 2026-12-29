@@ -25,6 +25,8 @@
 #   ONESHOT_JOBS      requests at once for those (default 24)
 #   REVISIONS         times that a rejected attempt goes back to its author with the report (default 0)
 #   TEAM_ROUNDS       rounds of new attempts, 16 per question, that start from notes on the failed ones (default 0)
+#   SECOND_MODEL      another model at the same endpoint that reads an article before it counts, and can turn it down
+#                     (default: none)
 #   PAPERS            1 also looks for published results on arXiv, which the articles of ONESHOT may cite (default 0).
 #                     It searches STATE/arxiv.db if scripts/arxiv-index.py has written that
 #   LEAN_READERS      sessions that compare a proved Lean theorem with its question before the article counts (default 0).
@@ -191,7 +193,8 @@ start_helper() {
         [ ${#papers[@]} -eq 0 ] ||
             ask papers "$work/papers" --notes "$work/definitions" --jobs 32 "${search[@]}" &
         ask answer "$work/oneshot" --notes "$work/definitions" ${papers[@]+"${papers[@]}"} --samples "$ONESHOT" \
-            --jobs "${ONESHOT_JOBS:-24}" --revisions "${REVISIONS:-0}" --rounds "${TEAM_ROUNDS:-0}"
+            --jobs "${ONESHOT_JOBS:-24}" --revisions "${REVISIONS:-0}" --rounds "${TEAM_ROUNDS:-0}" \
+            ${SECOND_MODEL:+--second-model "$SECOND_MODEL"}
     ) >> "$work/oneshot.log" 2>&1 &
     helper=$!
 }

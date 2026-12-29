@@ -17,6 +17,9 @@ Settings (environment):
   MODEL         model identifier there (default deepseek/deepseek-v4.1-flash-1214)
   PROVIDER      the OpenRouter host to use, for example deepinfra/fp8, or several with commas, tried in this order
                 (default: any host). It must allow replies of 262,144 tokens
+  SECOND_MODEL  another model there that reads each article in plain language before it counts (default z-ai/glm-5.2).
+                Set it to nothing to go without
+  SECOND_PROVIDER  the OpenRouter host for that model, written like PROVIDER (default: any host)
   MAX_REQUESTS  model calls at once (default 96)
   HOURS         wall clock for everything (default 23.5, so that the last answers are out before the 24-hour limit)
   ONESHOT_JOBS  articles at once (default a quarter of MAX_REQUESTS)
@@ -40,13 +43,13 @@ import urllib.request
 
 SCRIPTS = Path(__file__).resolve().parent
 BLANK = (SCRIPTS.parent / 'examples/firstproof/blank.tex').read_text()
-ALIAS = 'deepseek-flash'      # what the harness calls the model
+ALIAS, SECOND = 'deepseek-flash', 'second-model'  # what the harness calls the models
 RETRY_SECONDS = 1200          # how long the proxy keeps trying before the caller sees the error
 # OpenRouter sends 402 also while the running calls fill the spending budget, and 404 while the pinned host is away.
 RETRIED = {401, 402, 404, 408, 409, 425, 429, 500, 502, 503, 504, 520, 522, 524, 529}
 MIRROR, HEARTBEAT, REMIND = 10, 60, 60
 DEFAULTS = {'JOBS': '20', 'SEEDS': '3', 'DEFINITIONS': '3', 'LEAN_READERS': '3', 'ONESHOT': '8', 'REVISIONS': '2', 'TEAM_ROUNDS': '20',
-            'PAPERS': '1', 'MAX_REQUESTS': '96'}
+            'SECOND_MODEL': 'z-ai/glm-5.2', 'PAPERS': '1', 'MAX_REQUESTS': '96'}
 
 
 def save(path, text):
@@ -67,6 +70,7 @@ class Upstream:
         self.url = env.get('BASE_URL', 'https://openrouter.ai/api/v1').rstrip('/')
         self.model = env.get('MODEL', 'deepseek/deepseek-v4.1-flash-1214')
         self.provider = env.get('PROVIDER', '')
+        self.second, self.second_provider = env.get('SECOND_MODEL', ''), env.get('SECOND_PROVIDER', '')
         self.limit = int(env.get('MAX_REQUESTS', '96'))
         self.slots = threading.Semaphore(self.limit)
         self.log, self.lock = open(log, 'a', buffering=1), threading.Lock()
@@ -84,14 +88,18 @@ class Upstream:
                     setattr(self, name, getattr(self, name) + change)
 
     def body(self, request):
-        request['model'] = self.model
+        request['model'], provider = self.route(request.get('model'))
         if request.get('stream'):
             request['stream_options'] = {'include_usage': True}
         if 'openrouter.ai' in self.url:
             request['usage'] = {'include': True}
-            if self.provider:
-                request['provider'] = {'order': self.provider.split(','), 'allow_fallbacks': False}
+            if provider:
+                request['provider'] = {'order': provider.split(','), 'allow_fallbacks': False}
         return json.dumps(request).encode()
+
+    def route(self, alias):
+        """The model behind a name that the harness uses, and its host."""
+        return (self.second, self.second_provider) if alias == SECOND else (self.model, self.provider)
 
     def refuse(self, reason):
         """A call that is repeated. A wrong key or an empty account has to show at once, not after 20 minutes."""
@@ -124,8 +132,8 @@ class Upstream:
             time.sleep(min(int(after), 120) if after.isdigit() else wait * random.uniform(0.5, 1.5))
             wait = min(wait * 2, 60)
 
-    def record(self, step, started, usage, provider, model, status):
-        usage = usage or {}
+    def record(self, step, started, usage, provider, model, status, alias):
+        usage, (asked, host) = usage or {}, self.route(alias)
         prompt, completion = usage.get('prompt_tokens_details') or {}, usage.get('completion_tokens_details') or {}
         tokens = {'input_tokens': usage.get('prompt_tokens') or 0,
                   'cached_tokens': prompt.get('cached_tokens') or usage.get('prompt_cache_hit_tokens') or 0,
@@ -133,7 +141,7 @@ class Upstream:
                   'reasoning_tokens': completion.get('reasoning_tokens') or usage.get('reasoning_tokens') or 0}
         self.count(calls=1, failed=status != 'ok', cost=usage.get('cost') or 0, **tokens)
         line = json.dumps({'timestamp_utc': stamp(), 'seconds': round(time.time() - started, 1), 'step': step,
-                           'model': model or self.model, 'provider': provider or self.provider or self.url,
+                           'model': model or asked, 'provider': provider or host or self.url,
                            'status': status, **tokens, 'provider_usage': usage})
         with self.lock:
             self.log.write(line + '\n')
@@ -174,21 +182,21 @@ def handler(upstream, token):
             with upstream.slots:
                 upstream.count(waiting=-1, running=1)
                 try:
-                    self.forward(step, started, upstream.body(request))
+                    self.forward(step, started, request.get('model'), upstream.body(request))
                 finally:
                     upstream.count(running=-1)
 
-        def forward(self, step, started, body):
+        def forward(self, step, started, alias, body):
             usage = provider = model = failed = None
             try:
                 response = upstream.open(body)
             except urllib.error.HTTPError as error:
                 text = error.read(4000).decode(errors='replace').replace(upstream.key, '[key]')
-                upstream.record(step, started, None, None, None, f'HTTP {error.code}')
+                upstream.record(step, started, None, None, None, f'HTTP {error.code}', alias)
                 print(stamp(), step, f'HTTP {error.code}', text[:500], flush=True)
                 return self.answer(error.code, {'error': {'code': error.code, 'message': text}})
             except OSError as error:
-                upstream.record(step, started, None, None, None, type(error).__name__)
+                upstream.record(step, started, None, None, None, type(error).__name__, alias)
                 return self.answer(502, {'error': {'code': 502, 'message': type(error).__name__}})
             status = 'cut off'
             with response:
@@ -213,7 +221,7 @@ def handler(upstream, token):
                     status = failed or ('ok' if usage else 'no usage')
                 except OSError:
                     pass  # either side hung up, and the caller repeats the call if it still needs it
-            upstream.record(step, started, usage, provider, model, status)
+            upstream.record(step, started, usage, provider, model, status, alias)
 
     return Proxy
 
@@ -251,7 +259,7 @@ def main():
 
     # The provider's key stays in this process.
     child_env = {name: value for name, value in env.items() if name not in ('API_KEY', 'OPENROUTER_API_KEY')}
-    child_env.update(BEAM_IMAGE='local', WORK=str(work / 'work'),
+    child_env.update(BEAM_IMAGE='local', WORK=str(work / 'work'), SECOND_MODEL=SECOND if env['SECOND_MODEL'] else '',
                      BUDGET_SECONDS=str(int(float(env.get('HOURS', '23.5')) * 3600)))
     command = ['bash', str(SCRIPTS / 'firstproof-run.sh'), '--base-url', f'http://127.0.0.1:{server.server_port}/v1',
                '--api-key-file', str(key), '--model', ALIAS, str(work / 'questions'), str(work / 'answers')]
