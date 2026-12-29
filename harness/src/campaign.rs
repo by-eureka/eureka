@@ -38,9 +38,7 @@ pub struct Evidence {
 pub struct Record {
     pub status: Status,
     pub attempt: Option<PathBuf>,
-    #[serde(default)]
     pub seed: Option<PathBuf>,
-    #[serde(default)]
     pub model: Option<String>,
     pub started: Option<u64>,
     pub finished: Option<u64>,
@@ -67,7 +65,6 @@ impl Default for Record {
 pub struct Report {
     pub plan_sha256: String,
     pub revision: String,
-    #[serde(default)]
     pub image_id: Option<String>,
     pub tasks: BTreeMap<String, Record>,
 }

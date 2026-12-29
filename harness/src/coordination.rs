@@ -41,19 +41,13 @@ enum Op {
     Subscribe {
         topic: String,
     },
-    #[serde(alias = "signal")]
     Publish {
         topic: String,
         body: String,
     },
-    #[serde(alias = "receive")]
     Observe {
         #[serde(default)]
         after: i64,
-    },
-    #[serde(skip_deserializing)]
-    Inbox {
-        offset: i64,
     },
     Read {
         key: String,
@@ -193,8 +187,8 @@ impl Board {
         } else if hash.is_some() && active.is_none() {
             let mut db = self.connection()?;
             let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-            // Legacy receipts predate the action log. Once a task has a history,
-            // replaying an older receipt must never replace a newer outcome.
+            // Results carried from another run have no history on this board. Once a
+            // task has one, an older receipt must never replace a newer outcome.
             let restored = tx.execute(
                 "UPDATE agents SET state=?1 WHERE id=?2 AND generation IS NULL
                  AND NOT EXISTS (SELECT 1 FROM actions WHERE actor=?2)",
@@ -369,7 +363,7 @@ impl Agent {
     fn apply(&self, op: Op, nonce: Option<&str>, after: &[i64]) -> Result<Value> {
         let write = !matches!(
             &op,
-            Op::Observe { .. } | Op::Read { .. } | Op::Discover { .. } | Op::Inbox { .. }
+            Op::Observe { .. } | Op::Read { .. } | Op::Discover { .. }
         );
         let mut db = self.board.connection()?;
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -464,19 +458,6 @@ impl Agent {
                 let mut q=tx.prepare("SELECT seq,channel,sender,body FROM events WHERE seq>? AND (channel=? OR channel='all' OR channel IN (SELECT channel FROM subscriptions WHERE actor=?)) ORDER BY seq LIMIT 16")?;
                 let records=q.query_map(params![after,format!("agent/{}",self.id),self.id],|r|Ok(json!({"seq":r.get::<_,i64>(0)?,"channel":r.get::<_,String>(1)?,"from":r.get::<_,String>(2)?,"body":r.get::<_,String>(3)?})))?.collect::<rusqlite::Result<Vec<_>>>()?;
                 json!({"next":records.last().and_then(|e|e["seq"].as_i64()).unwrap_or(after),"events":records})
-            }
-            Op::Inbox { offset } => {
-                let channel = format!("agent/{}", self.id);
-                let count: i64 = tx.query_row(
-                    "SELECT count(*) FROM events WHERE channel=?",
-                    [&channel],
-                    |r| r.get(0),
-                )?;
-                ensure!((0..=count).contains(&offset), "offset past end of inbox");
-                let mut q = tx.prepare("SELECT seq,sender,body FROM events WHERE channel=? ORDER BY seq LIMIT 16 OFFSET ?")?;
-                let events = q.query_map(params![channel,offset], |r|Ok(json!({"seq":r.get::<_,i64>(0)?,"from":r.get::<_,String>(1)?,"body":r.get::<_,String>(2)?})))?
-                    .collect::<rusqlite::Result<Vec<_>>>()?;
-                json!({"events":events,"next_offset":offset+events.len() as i64})
             }
             Op::Discover {
                 capability,
@@ -589,55 +570,6 @@ impl Agent {
         )?;
         Ok(json!({"seq":tx.last_insert_rowid()}))
     }
-    pub(crate) fn id(&self) -> &str {
-        &self.id
-    }
-
-    pub(crate) fn send(&self, to: &str, body: &str) -> Result<()> {
-        // The legacy API has no idempotency key. Each successful call counts as one send.
-        use std::sync::atomic::{AtomicU64, Ordering};
-        static SERIAL: AtomicU64 = AtomicU64::new(0);
-        let nonce = format!("legacy.{}", SERIAL.fetch_add(1, Ordering::Relaxed));
-        self.apply(
-            Op::Send {
-                to: to.into(),
-                body: body.into(),
-            },
-            Some(&nonce),
-            &[],
-        )?;
-        Ok(())
-    }
-
-    pub(crate) fn peers(&self, after: Option<&str>) -> Result<Vec<Value>> {
-        let page = self.apply(
-            Op::Discover {
-                capability: None,
-                query: None,
-                after: after.map(str::to_owned),
-            },
-            None,
-            &[],
-        )?;
-        Ok(page["value"]
-            .as_array()
-            .context("invalid peer response")?
-            .iter()
-            .map(|p| p["id"].clone())
-            .collect())
-    }
-
-    pub(crate) fn inbox(&self, offset: i64) -> Result<String> {
-        let page = self.apply(Op::Inbox { offset }, None, &[])?;
-        let records = page["events"]
-            .as_array()
-            .context("invalid inbox")?
-            .iter()
-            .map(|e| json!({"from":e["from"],"body":e["body"]}))
-            .collect::<Vec<_>>();
-        Ok(json!({"messages":records,"next_offset":page["next_offset"]}).to_string())
-    }
-
     pub fn tool(&self) -> Arc<dyn Tool> {
         Arc::new(self.clone())
     }
@@ -678,7 +610,7 @@ mod tests {
         let board = Board::open(
             root.path(),
             "plan",
-            ["task", "legacy"]
+            ["task", "reused"]
                 .map(|id| Peer {
                     id: id.into(),
                     capability: "prove",
@@ -697,8 +629,8 @@ mod tests {
         assert!(owner.finish("failed", false, None).is_err());
         assert!(lost.finish("reported", true, Some("late")).is_err());
         board.reconcile("task", "old", "reported", Some("late"))?;
-        board.reconcile("legacy", "carried", "verified", Some("prior"))?;
-        board.reconcile("legacy", "carried", "verified", Some("prior"))?;
+        board.reconcile("reused", "carried", "verified", Some("prior"))?;
+        board.reconcile("reused", "carried", "verified", Some("prior"))?;
         let graph = Board::graph(root.path())?;
         let receipts: Vec<_> = graph["nodes"]
             .as_array()
@@ -712,7 +644,7 @@ mod tests {
                 )
             })
             .collect();
-        assert_eq!(receipts, [("task", "proof"), ("legacy", "prior")]);
+        assert_eq!(receipts, [("task", "proof"), ("reused", "prior")]);
         let retry = board.activate("task", "retry", &[])?;
         assert!(owner.finish("verified", true, Some("proof")).is_err());
         retry.finish("failed", false, None)?;
@@ -782,10 +714,8 @@ mod tests {
         assert!(b.apply(write(), Some("bad"), &[]).is_err());
         a.apply(write(), Some("put"), &[])?;
         assert!(a.apply(write(), Some("stale"), &[]).is_err());
-        let readback: Value = serde_json::from_str(&b.inbox(0)?)?;
-        assert_eq!(readback["messages"][0], json!({"from":"a","body":"lemma"}));
-        assert!(b.inbox(2).is_err());
-        assert_eq!(b.peers(Some("a"))?, vec![json!("b")]);
+        assert_eq!(events["events"][0]["from"], "a");
+        assert_eq!(events["events"][0]["body"], "lemma");
         let catalog = b.apply(
             Op::Discover {
                 capability: Some("prove".into()),
@@ -795,6 +725,8 @@ mod tests {
             None,
             &[],
         )?;
+        assert_eq!(catalog["value"].as_array().unwrap().len(), 1);
+        assert_eq!(catalog["value"][0]["id"], "b");
         assert_eq!(catalog["value"][0]["targets"], json!(["Math.fixed"]));
         let obs = events["action"].as_i64().unwrap();
         let cause = b.apply(
@@ -816,19 +748,17 @@ mod tests {
             .is_err()
         );
         assert!(b.apply(Op::Observe { after: 0 }, None, &[999999]).is_err());
-        for _ in 1..32 {
-            a.send("b", "followup")?;
+        for i in 1..32 {
+            a.apply(send(), Some(&format!("followup-{i}")), &[])?;
         }
-        assert!(a.send("b", "over limit").is_err());
+        assert!(a.apply(send(), Some("over-limit"), &[]).is_err());
         a.finish("verified", true, Some("evidence"))?;
         open()?.reconcile("a", "attempt-a", "verified", Some("evidence"))?;
         // A restart replaces the unfinished generation. Only its successor can act.
         let successor = open()?.activate("b", "attempt-b-next", &["a".into()])?;
-        assert!(b.send("a", "late update").is_err());
-        assert_eq!(
-            serde_json::from_str::<Value>(&successor.inbox(31)?)?["next_offset"],
-            32
-        );
+        assert!(b.apply(send(), Some("late"), &[]).is_err());
+        let replayed = successor.apply(Op::Observe { after: 0 }, None, &[])?;
+        assert_eq!(replayed["events"][0], events["events"][0]);
         open()?.reconcile("b", "attempt-b-next", "verified", Some("restored"))?;
         let graph = Board::graph(root.path())?;
         let edges = graph["edges"].as_array().unwrap();

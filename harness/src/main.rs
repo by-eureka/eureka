@@ -6,7 +6,6 @@
 
 use anyhow::{Context, Result};
 use clap::{CommandFactory, FromArgMatches, Parser};
-mod swarm;
 use harness::agent::AgentConfig;
 use harness::responses::{Client, ModelConfig, headers_from_env};
 use harness::runtime;
@@ -21,6 +20,8 @@ use std::sync::atomic::AtomicU64;
 use std::time::Duration;
 use tokio_util::sync::CancellationToken;
 use worktrees::{Options, Pool, Published, Task};
+
+mod swarm;
 
 /// Prove the theorems of a Lean project template with parallel LLM agents.
 ///

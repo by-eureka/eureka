@@ -107,16 +107,12 @@ fn histories(run: &Path, report: &Report, totals: &mut Totals) -> Result<Histori
                 let result = worker.join("result.json");
                 if result.try_exists()? {
                     let r: Attempt = serde_json::from_slice(&fs::read(result)?)?;
-                    let route = worker.join("routing.json");
-                    let model = if route.try_exists()? {
-                        let v: serde_json::Value = serde_json::from_slice(&fs::read(route)?)?;
-                        v["model"]
-                            .as_str()
-                            .context("invalid routing receipt")?
-                            .to_string()
-                    } else {
-                        "unrecorded".to_owned()
-                    };
+                    let route: serde_json::Value =
+                        serde_json::from_slice(&fs::read(worker.join("routing.json"))?)?;
+                    let model = route["model"]
+                        .as_str()
+                        .context("invalid routing receipt")?
+                        .to_owned();
                     let role = if id == "attempt-000001" {
                         "lead"
                     } else {

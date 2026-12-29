@@ -28,15 +28,14 @@ use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
 
 pub fn command() -> clap::Command {
-    let command = Swarm::command()
+    Swarm::command()
         .name("swarm")
         .subcommand(conditional::Speculate::command().name("speculate"))
         .subcommand(inventory::Inventory::command().name("plan"))
         .subcommand(graph::Graph::command().name("graph"))
         .subcommand(graph::Revise::command().name("revise"))
         .subcommand_negates_reqs(true)
-        .args_conflicts_with_subcommands(true);
-    detector::aliases(command)
+        .args_conflicts_with_subcommands(true)
 }
 
 pub async fn dispatch(args: &clap::ArgMatches, stop: CancellationToken) -> Result<()> {
@@ -52,9 +51,6 @@ pub async fn dispatch(args: &clap::ArgMatches, stop: CancellationToken) -> Resul
     }
     if let Some(m) = args.subcommand_matches("revise") {
         return graph::Revise::from_arg_matches(m)?.write();
-    }
-    if let Some((name, options)) = args.subcommand() {
-        return detector::forward(name, options);
     }
     let _signals = super::listen_for_shutdown(stop.clone())?;
     run(Swarm::from_arg_matches(args)?, stop).await
@@ -556,14 +552,15 @@ impl Job {
                 _ => bail!("unexpected verifier response"),
             }
         }
-        let mut tools = harness::mail::tools(&self.agent);
-        tools.push(self.agent.tool());
-        tools.push(std::sync::Arc::new(findings::Findings::new(
-            self.task.id,
-            self.revision,
-            ranges,
-            self.attempt.join("findings.json"),
-        )));
+        let tools = vec![
+            self.agent.tool(),
+            std::sync::Arc::new(findings::Findings::new(
+                self.task.id,
+                self.revision,
+                ranges,
+                self.attempt.join("findings.json"),
+            )),
+        ];
         let result = run_worker(cli, Some(tools), stop).await?;
         let (status, candidate, note) = match result {
             Completion::Reported(reports)

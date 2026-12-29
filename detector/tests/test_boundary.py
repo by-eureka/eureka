@@ -30,22 +30,11 @@ class DetectorBoundary(unittest.TestCase):
                             "--prefix", "examples/core", "--extension", "lean", "--output", plan],
                            env=env, capture_output=True, check=True)
             self.assertTrue(json.loads(plan.read_bytes())["tasks"])
-            result = subprocess.run([HARNESS, "swarm", "audit", "--help"], env=env,
-                                    capture_output=True, text=True)
+            result = subprocess.run([HARNESS, "swarm", "speculate", "--repo", ROOT, "--plan", plan, "--task", "file-00001",
+                                     "--packages", directory, "--output", Path(directory) / "draft"],
+                                    env=env, capture_output=True, text=True)
             self.assertNotEqual(result.returncode, 0)
             self.assertIn("cannot locate detector", result.stderr)
-
-    def test_saved_command_forwards_to_configured_binary(self):
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            blind, readback = root / "blind packet.json", root / "reader.txt"
-            blind.write_text('{"targets":["test"],"declarations":[]}')
-            readback.write_text("Every natural number equals itself.")
-            args = ["readback", "--blind", blind, "--reader", "fixture reader", "--text", readback]
-            for prefix, card in [([DETECTOR], "direct"), ([HARNESS, "swarm"], "forwarded")]:
-                subprocess.run([*prefix, *args, "--output", root / card], check=True,
-                               env={**os.environ, "EUREKA_DETECTOR": str(DETECTOR)})
-            self.assertEqual((root / "direct").read_bytes(), (root / "forwarded").read_bytes())
 
 
 if __name__ == "__main__":

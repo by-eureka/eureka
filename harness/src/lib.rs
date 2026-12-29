@@ -20,7 +20,6 @@ pub mod campaign;
 mod compaction;
 pub mod coordination;
 pub mod lean_text;
-pub mod mail;
 pub mod prompt;
 pub mod responses;
 pub mod runtime;

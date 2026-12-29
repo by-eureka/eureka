@@ -13,7 +13,7 @@ mkdir -p runs
   --prefix SUBTREE --extension c --output runs/plan.json
 ~~~
 
-Edit the task goals to name a numerical invariant, boundary condition, or relationship between modules. Split long files using inclusive, one-based line ranges. Group related functions from several files in the same task when their behavior is coupled. Repeat `--extension` to select other file types. Inputs must be UTF-8, with at most 4 MiB per blob. The runner reads Git objects directly, so local source edits do not affect an assignment.
+Edit the task goals to name an invariant, boundary condition, or relationship between modules. Split long files using inclusive, one-based line ranges. Group related functions from several files in the same task when their behavior is coupled. Repeat `--extension` to select other file types. Inputs must be UTF-8, with at most 4 MiB per blob. The runner reads Git objects directly, so local source edits do not affect an assignment.
 
 Each task uses these fields.
 
@@ -26,15 +26,15 @@ Each task uses these fields.
 | `contract` | Optional operator-authored Lean file and required theorem names, e.g. `{"file":"Bounds.lean","theorems":["Bounds.nonneg"]}`. Paths are relative to the plan |
 | `imports` | Subset of `depends_on` whose verified Lean modules should be in scope |
 
-The coordinator uses an explicit dependency graph so a run can be inspected, bounded and replayed. Separate assignments, source citations and a synthesis step follow the [orchestrator–worker pattern](https://www.anthropic.com/engineering/multi-agent-research-system). For example, give two interacting modules to different workers, then send both handoffs to a third that checks their combined behavior.
+Give two interacting modules to different workers, then send both handoffs to a third that checks their combined behavior.
 
 ## Share discoveries and reuse proofs
 
-Workers address each other by task ID. The `coordinate` tool can send directly, broadcast, publish or subscribe to a topic, observe events by cursor, discover agents and declarations, and read or update a shared entry by revision. Writes take a request ID. Retrying the same request returns its original action ID. Direct sends allow 32 messages per attempt, each up to 2 KiB. A resource lock expires and supplies a fencing token for guarded writes. The compatibility tools `list_peers`, `send_message` and `read_messages` use the same persistent board. A restarted lead can read messages from an earlier attempt.
+Workers address each other by task ID. The `coordinate` tool can send directly, broadcast, publish or subscribe to a topic, observe events by cursor, discover agents and declarations, and read or update a shared entry by revision. Writes take a request ID. Retrying the same request returns its original action ID. Direct sends allow 32 messages per attempt, each up to 2 KiB. A resource lock expires and supplies a fencing token for guarded writes. A restarted lead can read messages from an earlier attempt.
 
 Workers can call `flag_finding` to record a concrete concern, an original source line, supporting evidence and assumptions. The controller checks the location against that worker's assigned ranges and saves each observation for human review. Findings survive a later worker failure. Inspect `attempts/*/findings.json` across all attempts, including retries.
 
-A task without a contract runs `autoformalize`. The `reported` status means the worker returned a candidate after Beam synchronized the file. Read the declarations, holes, assumptions and cited C lines before adopting a translation as a contract. A task with a contract gets its statements from the operator and runs the existing independent verifier. The `verified` status covers the named Lean theorems under the contract's model. A C execution or a correspondence review provides separate evidence about that model.
+A task without a contract runs `autoformalize`. The `reported` status means the worker returned a candidate after Beam synchronized the file. Read the declarations, holes, assumptions and cited source lines before adopting a translation as a contract. A task with a contract gets its statements from the operator and runs the existing independent verifier. The `verified` status covers the named Lean theorems under the contract's model. Running the program or a correspondence review provides separate evidence about that model.
 
 For a proof that builds on another proof, list the parent's ID in both `depends_on` and `imports`. Write the child contract using the parent's declarations directly. The coordinator supplies import headers. It builds the reference from the original parent contracts and exports it before checking the solution against the accepted parent implementations. Transitive imports follow the same rule. Use disjoint Lean declaration names across imported modules. Other dependency artifacts arrive as plain text in the worker's `handoffs.txt` and `handoff-<id>.txt`.
 
@@ -44,7 +44,8 @@ Every attempt has a separate directory under `attempts/`. Read `template/source.
 
 ~~~bash
 jq '{status,started,finished,attempt,detail}' RUN/tasks/*.json
-jq -c 'select(.event == "swarm_message") | {from,to,body}' RUN/attempts/*/trace.jsonl
+"$HARNESS" swarm graph --repo REPO --plan PLAN --run RUN --actions |
+  jq '.nodes[] | select(.kind == "send") | {actor,detail}'
 ~~~
 
 On exit, `report.json` collects the records, including failed tasks and their blocked dependents. Candidate paths there are relative to the run directory. Inspect the attempt's `store/pool-*/attempts/attempt-000001/result.json` for model usage and the worker verdict. For a verified task, replay the candidate with `scripts/reverify.sh` using that attempt's template.
@@ -55,7 +56,7 @@ Interrupt with Ctrl-C to stop dispatch and allow active workers to save their ca
 
 The coordinator gives each ready obligation one owner. On resume it prioritizes earlier attempts and shared prerequisites in the initial ready queue. Each lead has a private Lean workspace. Set `--helper-budget 1` to allow one optional helper per obligation attempt. The lead can spawn it from a synchronized seed, continue working, and collect its candidate with `wait_subagents`. The lead chooses which edits to submit. All descendants share the budget. With `--jobs J --helper-budget H` there are at most `J × (1 + H)` active worker sandboxes.
 
-Eureka has one coordinator per run. Its run lock and attempt identities give it local ownership and recovery. Operators can use separate model names for drafting, proof, retry and helper work. The review index counts cached input, input and output by role and recorded model, including workers that ran on unsuccessful attempts. Legacy receipts lacking a model name appear under `unrecorded`. Compare those totals with accepted results, retries and exclusions when evaluating a routing change. [Cursor swarm economics](https://cursor.com/blog/agent-swarm-model-economics)
+Eureka has one coordinator per run. Its run lock and attempt identities give it local ownership and recovery. Operators can use separate model names for drafting, proof, retry and helper work. The review index counts cached input, input and output by role and recorded model, including workers that ran on unsuccessful attempts. Compare those totals with accepted results, retries and exclusions when evaluating a routing change.
 
 The obligation graph displays sources, targets, blockers and imported results. Its `statements` edges give a worker a trusted statement before the proof is ready. Its `related` edges supply context and may form cycles. The optional coverage ledger records mapped, decomposed, deferred or excluded areas with a rationale. A project profile chooses Core or the pinned Mathlib and gives workers the mathematical context. An obligation can also list assumptions, exclusions and pinned observations.
 
@@ -64,7 +65,7 @@ The obligation graph displays sources, targets, blockers and imported results. I
 "$HARNESS" swarm graph --repo REPO --plan PLAN --run RUN --actions
 ~~~
 
-The second command reads a consistent SQLite snapshot. Edges identify per-agent order, delegated workers, collected handoffs, prerequisite results, delivered observations and shared revisions read by a worker. An explicit `after` edge records the worker's declared reliance on a prior action. A commit records the artifact digest and distinguishes a reported draft from a verified contract. A run from an older controller can restore its terminal evidence on resume. Its earlier actions have no recorded history.
+The second command reads a consistent SQLite snapshot. Edges identify per-agent order, delegated workers, collected handoffs, prerequisite results, delivered observations and shared revisions read by a worker. An explicit `after` edge records the worker's declared reliance on a prior action. A commit records the artifact digest and distinguishes a reported draft from a verified contract. Results carried into a revised plan appear as `restore` actions.
 
 ## Check a statement against its source
 
@@ -85,16 +86,6 @@ target=(--repo REPO --plan PLAN --run RUN --packages "$PACKAGES" --task TASK)
 
 Preview a revision with `swarm revise --repo REPO --from-plan OLD --from-run RUN --plan NEW --dry-run`. Replace `--dry-run` with `--run NEW_RUN` to copy eligible artifacts and write `impact.json`. The old run remains available. Proof reuse requires matching contracts, toolchain, library and dependency fingerprints. A draft also depends on the assignment, cited text and referenced statements. Recheck a source decision against the new run. The probe follows the elaborated statement into project definitions and records its pinned library boundary. If the source coverage changes while the theorem stays the same, its proof and source assessment can have different outcomes.
 
-## Proposed multi-host execution
-
-The current run lock gives one coordinator ownership of a local run. For a multi-host run, keep the same proof worker and add a Rust worker command that pulls ready obligations from a shared coordinator. A host advertises the toolchain, libraries and execution slots it can supply. Each assignment pins the inputs, names its required evidence and carries a budget. A chapter of mathematics and a directory of source files can both contribute obligations to one run.
-
-Use PostgreSQL for claims, dependency state and completion receipts, and an object store for immutable artifacts addressed by digest. In one short transaction, claim a ready obligation, advance its attempt generation and set a lease expiry using database time. A worker can renew the lease while Lean or the model is busy. It uploads its candidate before submitting the digest. An independent checker reads the pinned inputs and candidate. In one transaction, record the checked result and release each satisfied dependency exactly once. A lost response can repeat the same submission. A replacement generation fences late submissions. Review of source fidelity has its own receipt. [PostgreSQL row locking for queue consumers](https://www.postgresql.org/docs/current/sql-select.html#SQL-FOR-UPDATE-SHARE)
-
-Use ready work and its queue age to size each worker pool. Reserve capacity for checking and source review, account for helpers against the same run budget, and stop admitting new drafts when review backs up. A worker waiting for a delegated lemma can checkpoint and return its slot. Send a handoff to the requesting obligation or its subscribers. The action graph records who used the result. The obligation graph determines which work becomes ready.
-
-The first distributed acceptance test needs two independent hosts. Interrupt a worker after upload, drop a completion acknowledgement and let a replaced worker return late. Check that there is one accepted artifact, its dependent becomes ready once, and an unrelated obligation continues. Exercise plans with many independent obligations, one prerequisite that unlocks many, and a mix of the two. Record checked, source-reviewed obligations per hour and per dollar alongside stale work and review queue age.
-
 ## Audit a release
 
 Build the detector with `scripts/build.sh --detector` and source `scripts/env.sh`. Choose a task as a release root. The audit includes its transitive proof imports. Repeat `--task` to assemble more roots, or omit it to require the entire plan. The following command audits one task with its imports and includes the source decision from the previous section.
@@ -109,7 +100,7 @@ The detector builds a fresh project from the recorded candidates. After the buil
 
 `audit.json` records the selected targets, source and object digests, kernel result, image, toolchain, checker and per-claim review status. The coverage table gives the count of planned, selected and faithfully reviewed claims in each source area. `observed.json` records the module imports and the constants used by declaration types and bodies. Unclassified public theorems can include generated constructors' equality lemmas. Classify the source-level claims you intend to advertise before interpreting these counts.
 
-For a draft with multiple results, give the task a `claims` array. Each entry has a Lean `name`, an intended `statement`, and optional `assumptions` and pinned `sources`. A task can also list `supporting` declaration names. Contracts take their target list from `contract.theorems`. Legacy drafts use `Swarm.proposal`.
+For a draft with multiple results, give the task a `claims` array. Each entry has a Lean `name`, an intended `statement`, and optional `assumptions` and pinned `sources`. A task can also list `supporting` declaration names. Contracts take their target list from `contract.theorems`. A draft without claims uses `Swarm.proposal`.
 
 Add `--declaration NAME` to `eureka-detector prepare` and `eureka-detector assess` to review a particular theorem. Pass its decision to the package audit with `--decision FILE`. Repeat for each reviewed claim. With `--require-reviews`, any pending, stale, inconclusive or gap decision produces a nonzero exit after the kernel-checked receipt has been written. The decision labels still identify their authors by self-report. Supply `--previous OLD_RELEASE` on a new audit to see which elaborated statements, proofs, source judgments and module import scopes need another look. Each release gets a fresh kernel check.
 

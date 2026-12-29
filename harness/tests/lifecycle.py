@@ -28,6 +28,7 @@ import threading
 import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
+DETECTOR = str(ROOT/'harness/target/debug/eureka-detector')
 CORE_ONLY = os.getenv('HARNESS_CORE_ONLY') == '1'
 PROOF = 'theorem add_comm_nat (a b : Nat) : a + b = b + a := Nat.add_comm a b\n\ntheorem two_mul_eq (n : Nat) : 2 * n = n + n := Nat.two_mul n\n'
 
@@ -295,7 +296,7 @@ class Lifecycle(unittest.TestCase):
             if 'Your swarm task is draft.' in inputs:
                 return [call('flag_finding', dict(path=source['path'], line=1, claim='check the model',
                                                      evidence='proposed', assumptions='natural numbers')),
-                        call('send_message', {'to': 'derived', 'body': 'draft is ready'}),
+                        call('coordinate', {'operation': {'op': 'send', 'to': 'derived', 'body': 'draft is ready'}, 'request_id': 'ready'}),
                         call('write_file', {'path': path, 'content': 'theorem Swarm.proposal {α : Type u} (x : α) : x = x := rfl'}),
                         call('finish_report', {'note': 'Elaborated proposal'})]
             if 'Your swarm task is base.' in inputs:
@@ -313,7 +314,7 @@ class Lifecycle(unittest.TestCase):
                 return [call('write_file', {'path': path, 'content': child['target_text']}), call('submit', {})]
             self.assertIn('Your swarm task is derived.', inputs)
             if not outputs:
-                return [call('read_messages', {'offset': 0})]
+                return [call('coordinate', {'operation': {'op': 'observe'}})]
             self.assertIn('draft is ready', inputs)
             if 'handoff-draft.txt' not in inputs:
                 return [call('read_file', {'path': 'handoffs.txt'})]
@@ -343,7 +344,7 @@ class Lifecycle(unittest.TestCase):
         # A crash can leave an attempt directory without a worker receipt.
         (run/'attempts'/'base-interrupted').mkdir()
         packets = self.dir/'packets'
-        review = [self.args[0], 'swarm', 'review', '--run', str(run), '--plan', str(plan),
+        review = [DETECTOR, 'review', '--run', str(run), '--plan', str(plan),
                   '--repo', str(ROOT), '--output', str(packets)]
         subprocess.run(review, cwd=ROOT, check=True, capture_output=True)
         index = json.loads((packets/'index.json').read_text())
@@ -364,7 +365,7 @@ class Lifecycle(unittest.TestCase):
         self.assertTrue(all(e['from'] < e['to'] for e in graph['edges']))
 
         def swarm(*args, check=True):
-            return subprocess.run([self.args[0], 'swarm', *map(str, args)], cwd=ROOT,
+            return subprocess.run([*self.swarm_command(args[0]), *map(str, args[1:])], cwd=ROOT,
                                   text=True, check=check, capture_output=True)
 
         packet = self.dir/'blind'
@@ -401,11 +402,13 @@ class Lifecycle(unittest.TestCase):
         (run/records['draft']['evidence']['candidate']).write_text('changed')
         self.assertIn('saved candidate changed', self.run_harness().stderr)
 
+    def swarm_command(self, command):
+        if command in ('audit', 'prepare', 'readback', 'assess'):
+            return [DETECTOR, command]
+        return [self.args[0], 'swarm', *([command] if command else [])]
+
     def swarm(self, command, *args, expected=0):
-        cmd = [self.args[0], 'swarm']
-        if command:
-            cmd.append(command)
-        result = subprocess.run([*cmd, *map(str, args)], cwd=ROOT, text=True, capture_output=True, timeout=180)
+        result = subprocess.run([*self.swarm_command(command), *map(str, args)], cwd=ROOT, text=True, capture_output=True, timeout=180)
         self.assertEqual(result.returncode == 0, expected == 0, result.stdout + result.stderr)
         self.assertFalse(self.server.errors, self.server.errors)
         return result
