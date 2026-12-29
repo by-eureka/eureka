@@ -146,7 +146,22 @@ Use the original Mathlib package directory when resuming a Mathlib plan. The two
 
 ### Choose a mathematical strategist
 
-To have a separate session work out the argument, add `--math-planner FILE` to the proof command. The [First Proof comparison](../examples/firstproof/strategy.md) includes a tested Flash configuration and two questions. Without this option the workers can still plan in Lean with `--decompose`.
+To have a separate session work out the argument, add `--math-planner FILE` to the proof command. Without this option the workers can still plan in Lean with `--decompose`. For example, this file uses Flash with a local library index.
+
+~~~json
+{
+  "provider": "worker",
+  "model": "deepseek-flash",
+  "effort": "low",
+  "max_sessions": 4,
+  "max_turns": 24,
+  "max_output_tokens": 32768,
+  "library_index": "catalog.db",
+  "lean_experiments": 10
+}
+~~~
+
+Build the index next to it with `"$HARNESS" swarm index --source "$PACKAGES/mathlib/Mathlib" --output catalog.db`. Use `--exclude TEXT` to skip files whose path or contents contain that text.
 
 The strategist gets the question, locked files and any previous proof evidence. It can suggest an approach, return an empty outline to leave a viable plan in place, or supply a proof when `--decompose` is enabled. A prose answer can only advise. A proposed split goes through the same [Lean check](#ask-for-a-proof-plan) as a worker proposal. When a premise is refuted the planner sees the old argument and the counterexample. The workers stop receiving that outline as advice.
 
@@ -287,7 +302,7 @@ In a worker's `trace.jsonl`, a broad `lean_workspace_symbols` query returns name
 
 ### Supply a proof plan
 
-Start from the chosen translation's `locked/plan.json` and Lean file. Copy them to a separate directory. Preserve the root theorem and definitions. Add [tasks](#start-with-your-repository) with exact Lean statements for the lemmas. Each task needs a contract. Connect all of them to the root through `imports` and `depends_on`. Keep one full `.tex` source and one advertised theorem at the root. Pass `--plan` and `--task` with the original `--input`, or use `--repo runs/trial/source` for its pinned revision. The [First Proof plans](../examples/firstproof/README.md) show both the decomposition and what was supplied to the workers.
+Start from the chosen translation's `locked/plan.json` and Lean file. Copy them to a separate directory. Preserve the root theorem and definitions. Add [tasks](#start-with-your-repository) with exact Lean statements for the lemmas. Each task needs a contract. Connect all of them to the root through `imports` and `depends_on`. Keep one full `.tex` source and one advertised theorem at the root. Pass `--plan` and `--task` with the original `--input`, or use `--repo runs/trial/source` for its pinned revision.
 
 The swarm checks the proposed statement before scheduling `autoprove` on the graph. The reviewer judges the root. Each proof still has to pass Lean's bundled comparator against its contract. The [release audit](#audit-a-release) replays the entire import closure and checks the source decision against the resulting root. Keep the exported `project/` together for multi-module proofs. A root file alone depends on its imports.
 
