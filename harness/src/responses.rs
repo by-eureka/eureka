@@ -270,6 +270,7 @@ pub struct ModelConfig {
     pub max_attempts: u32,
 }
 
+#[derive(Clone)]
 pub struct Client {
     http: reqwest::Client,
     pub config: ModelConfig,

@@ -81,6 +81,9 @@ impl Run {
         let task = pool.task(RelPath::new("Main.lean").unwrap()).unwrap();
         let model = Model::new(replies, false).await;
         let h = Arc::new(Harness {
+            swarm_tools: None,
+            helper_client: None,
+            helper_budget: 0.into(),
             task,
             client: Client::new(model.client.config.clone()).unwrap(),
             workflow,
@@ -102,6 +105,7 @@ impl Run {
             },
             trace: Arc::new(Trace::open(&dir.path().join("events.jsonl")).unwrap()),
             agent: AgentConfig {
+                remind_at_limit: false,
                 max_turns: 6,
                 cache_dir: None,
                 capture_requests: false,
@@ -682,6 +686,95 @@ async fn a_lead_collects_a_helpers_private_edits_exactly_once_before_submitting(
 }
 
 #[tokio::test]
+async fn a_swarm_reserves_its_shared_budget_and_routes_only_the_child_to_the_helper_model() {
+    use crate::coordination::{Board, Peer};
+    let mut run = Run::new(
+        Workflow::Prove,
+        vec![
+            Reply::ForRequest(|b| {
+                assert!(
+                    b["tools"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .any(|t| t["name"] == "coordinate")
+                );
+                let task = json!({"label":"child","instructions":"check helper"});
+                vec![call(
+                    "spawn_subagents",
+                    "over",
+                    json!({"tasks":[task,task]}),
+                )]
+            }),
+            Reply::ForRequest(|b| {
+                assert!(
+                    b["input"]
+                        .to_string()
+                        .contains("delegation budget exhausted")
+                );
+                vec![call(
+                    "spawn_subagents",
+                    "one",
+                    json!({"tasks":[{"label":"child","instructions":"check helper"}]}),
+                )]
+            }),
+            Reply::ForRequest(|_| vec![call("wait_subagents", "wait", json!({}))]),
+            Reply::ForRequest(|b| {
+                assert!(b["input"].to_string().contains("child complete"));
+                vec![submit()]
+            }),
+        ],
+    )
+    .await;
+    let child = Model::new(
+        vec![Reply::ForRequest(|b| {
+            assert!(
+                !b["tools"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|t| t["name"] == "coordinate" || t["name"] == "spawn_subagents")
+            );
+            vec![call("finish", "end", json!({"note":"child complete"}))]
+        })],
+        false,
+    )
+    .await;
+    let board = Board::open(
+        run.dir.path(),
+        "fixture",
+        std::iter::once(Peer {
+            id: "lead".into(),
+            capability: "prove",
+            assignment: "prove".into(),
+            targets: vec![],
+        }),
+    )
+    .unwrap();
+    let h = Arc::get_mut(&mut run.h).unwrap();
+    h.swarm_tools = Some(vec![board.activate("lead", "test", &[]).unwrap().tool()]);
+    h.helper_budget = 1.into();
+    h.helper_client = Some(Client::new(child.client.config.clone()).unwrap());
+    let seed = [(RelPath::new("Main.lean").unwrap(), SHORT.to_owned())].into();
+    assert!(
+        run.h
+            .independent(1, "lead", Some(&seed))
+            .await
+            .unwrap()
+            .0
+            .is_some()
+    );
+    assert_eq!(run.h.helper_budget.load(Ordering::Relaxed), 0);
+    assert_eq!(
+        run.events()
+            .iter()
+            .filter(|e| e["event"] == "child_spawn")
+            .count(),
+        1
+    );
+}
+
+#[tokio::test]
 async fn a_failed_seed_check_and_invalid_spawn_requests_do_not_allocate_children() {
     let run = Run::new(
         Workflow::Autoprove,
@@ -1146,6 +1239,25 @@ async fn failed_terminal_receipt_does_not_replace_the_result_or_emit_a_second_en
     assert!(error.to_string().contains("result.json"));
     assert_eq!(run.saved("lead"), receipt);
     run.model.finish().await;
+}
+
+#[tokio::test]
+async fn controller_mount_failure_stops_the_pod_before_contacting_the_model() {
+    let mut run = Run::new(Workflow::Prove, vec![]).await;
+    let h = Arc::get_mut(&mut run.h).unwrap();
+    h.sandbox.tools = Some(("fixture-tools".into(), "internal".into()));
+    h.sandbox.packages = run.dir.path().join("missing-packages");
+    h.extra_servers.push(ExtraServer {
+        name: "search".into(),
+        command: "extra-test-peer".into(),
+        args: vec![],
+    });
+    let attempt = run.attempt("lead", Role::Lead, None).await;
+    let receipt = run.saved(&attempt.id);
+    assert_eq!(receipt["status"], "failed");
+    assert_eq!(receipt["termination"], "startup_error");
+    assert!(run.h.artifacts.join("lead/tapis/deleted").is_file());
+    assert!(run.model.finish().await.is_empty());
 }
 
 #[tokio::test]

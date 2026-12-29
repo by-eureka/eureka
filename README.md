@@ -32,6 +32,21 @@ This guide follows `dev`. For a stable installation, use the [instructions on ma
 
 To have a model **find** a proof, [prepare the Docker runtime](harness/deploy/README.md#setup) and [start a proof run](docs/runs.md#start-a-proof-run). The same independent check decides whether a candidate can be published.
 
+## Run a repository swarm
+
+A swarm gives different parts of a repository to separate Lean workers. After setting up the [dev runtime](harness/deploy/README.md#setup) and exporting your model key, generate a small plan from this checkout and run it.
+
+~~~bash
+source scripts/env.sh
+mkdir -p runs
+"$HARNESS" swarm plan --repo . --revision HEAD --prefix examples/core/Proofs \
+  --extension lean --output runs/plan.json
+"$HARNESS" swarm --repo . --plan runs/plan.json --run runs/swarm \
+  --packages "$PACKAGES" --image "$BEAM_IMAGE" --jobs 2 --logprobs=false
+~~~
+
+Each worker gets source lines from the pinned commit and its own Lean workspace. Read `runs/swarm/report.json` for the results and unfinished tasks. [Plan your own repository, add contracts, inspect messages or resume a run](docs/swarm.md).
+
 ## Find a guide
 
 | I want to… | Start here |
