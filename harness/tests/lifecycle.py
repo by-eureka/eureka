@@ -459,7 +459,7 @@ class Lifecycle(unittest.TestCase):
 
     def test_swarm_reviews_each_advertised_theorem(self):
         plan, run = self.dir/'claims.json', self.dir/'run'
-        src = [dict(path='examples/math-swarm/notes.md', lines=[3, 7])]
+        src = [dict(path='examples/core/Proofs/Challenge.lean', lines=[1, 2])]
         task = dict(id='math', goal='two claims about natural numbers', sources=src,
                     claims=[dict(name='A.first', statement='Each shifted number equals itself.'),
                             dict(name='A.second', statement='Apply the first identity.')])

@@ -34,18 +34,18 @@ To have a model **find** a proof, [prepare the Docker runtime](harness/deploy/RE
 
 ## Run a repository swarm
 
-After setting up the [dev runtime](harness/deploy/README.md#setup) and exporting your model key, run the PETSc time-step adaptation example from the repository root.
+A swarm gives different parts of a repository to separate Lean workers. After setting up the [dev runtime](harness/deploy/README.md#setup) and exporting your model key, generate a small plan from this checkout and run it.
 
 ~~~bash
-git clone --depth 1 --branch v3.26.1 https://github.com/petsc/petsc.git runs/petsc
 source scripts/env.sh
-"$HARNESS" swarm --repo runs/petsc --plan examples/petsc-swarm/plan.json \
-  --run runs/tsadapt --packages "$PACKAGES" --image "$BEAM_IMAGE" --jobs 4 --logprobs=false
+mkdir -p runs
+"$HARNESS" swarm plan --repo . --revision HEAD --prefix examples/core/Proofs \
+  --extension lean --output runs/plan.json
+"$HARNESS" swarm --repo . --plan runs/plan.json --run runs/swarm \
+  --packages "$PACKAGES" --image "$BEAM_IMAGE" --jobs 2 --logprobs=false
 ~~~
 
-Each worker gets source lines from the pinned commit and its own Lean workspace. Read `runs/tsadapt/report.json` for the proposals, independently verified contracts and unfinished tasks. [Generate a plan for another repository, inspect messages or resume a run](docs/swarm.md).
-
-The same scheduler can start from an informal mathematical note. The endomap example shows a worker reusing a checked lemma and a reviewer comparing the resulting statement to the original passage. The larger PETSc campaign includes solver models, captured coefficients and executable checks. [Mathematics example](examples/math-swarm/README.md) · [PETSc numerical campaign](examples/petsc-numerics/README.md)
+Each worker gets source lines from the pinned commit and its own Lean workspace. Read `runs/swarm/report.json` for the results and unfinished tasks. [Plan your own repository, add contracts, inspect messages or resume a run](docs/swarm.md).
 
 ## Find a guide
 
