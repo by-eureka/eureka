@@ -121,7 +121,7 @@ Some questions never get a Lean proof in time. Set `ONESHOT` to also ask the mod
 DEFINITIONS=3 ONESHOT=8 scripts/firstproof-run.sh questions answers
 ~~~
 
-These requests run next to the proof search. [One prompt](../examples/firstproof/oneshot.md) asks for the article. It has to compile offline within 20 pages, and the model gets up to five chances to repair it. Then eight separate sessions [referee it](../examples/firstproof/referee.md). One vote against it ends that attempt. These sessions are quick (low effort). An article with eight votes goes to three referees at full effort, and two of them have to accept it. Three more ignore the proofs and check that the article [gives what the question asks for](../examples/firstproof/answered.md). Two of them can turn it down. Then come two [critics](../examples/firstproof/critic.md). Each is told that an expert found a fatal error in the article and looks for it at full effort. If one reports an error, three more sessions [judge the claim](../examples/firstproof/claim.md), and two of them are enough to turn the article down. Then other readers have to [prove its steps](#make-readers-prove-the-steps) themselves. With `DEFINITIONS=3` the author and the referees also see the definition notes. The critics see only the question. The first article that survives becomes the answer, and the swarm keeps working on the question. A Lean proof replaces it.
+These requests run next to the proof search. [One prompt](../examples/firstproof/oneshot.md) asks for the article. It has to compile offline within 20 pages, and the model gets up to five chances to repair it. Then eight separate sessions [referee it](../examples/firstproof/referee.md). One vote against it ends that attempt. These sessions are quick (low effort). An article with eight votes goes to three referees at full effort, and [all of them](#take-one-careful-referee-seriously) have to accept it. Three more ignore the proofs and check that the article [gives what the question asks for](../examples/firstproof/answered.md). Two of them can turn it down. Then come two [critics](../examples/firstproof/critic.md). Each is told that an expert found a fatal error in the article and looks for it at full effort. If one reports an error, three more sessions [judge the claim](../examples/firstproof/claim.md), and two of them are enough to turn the article down. Then other readers have to [prove its steps](#make-readers-prove-the-steps) themselves. With `DEFINITIONS=3` the author and the referees also see the definition notes. The critics see only the question. The first article that survives becomes the answer, and the swarm keeps working on the question. A Lean proof replaces it.
 
 Set `REVISIONS=2` to give a rejected article a second and a third chance. Its author [gets the report](../examples/firstproof/revise.md) and writes a better article, which goes through all of the checks again.
 
@@ -226,6 +226,18 @@ I tried this on twelve published answers with four new versions each, and three 
 The gain comes from the objections: 9 of the 24 versions that had some are better, and 2 of the 24 that had none. An earlier prompt had made one right answer worse, because the author believed a critic who remembered a theorem wrongly. I changed the prompt after that, and all twelve answers were in that first test too.
 
 At first the author also had to write out every sketched step of an article without objections. That made one published answer worse: a right step got a false reason. So I compared both instructions on 17 published answers, without any objection, with 60 new versions each. Two of the 17 had slips that cost them marks. All 60 versions of the short instruction are right in full, and it repaired both answers every time. Of the 60 others, 59 are.
+
+## Take one careful referee seriously
+
+At first two of the three referees at full effort were enough. Then a rehearsal published a wrong answer that quotes a known theorem in a stronger form than it has. That form is as hard as the question. One of the three referees said exactly this, and the two others let it pass. So I looked at the votes behind the 86 plain-language answers from my rehearsals that a model has graded:
+
+| Grade | Answers | One of the three referees was against it |
+| --- | ---: | ---: |
+| below 0 | 10 | 4 |
+| between 0 and 1 | 9 | 0 |
+| 1 | 67 | 3 |
+
+Now one of the three can turn an article down. The report goes to the author, and a right article can come back with that step repaired. The other six wrong answers had no such vote.
 
 ## Leave no step to a program
 

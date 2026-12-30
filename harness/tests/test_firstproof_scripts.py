@@ -436,9 +436,9 @@ class Run(Scripts):
         self.prepare(model=False)
         self.questions.joinpath('b c.tex').unlink()
         plain = BLANK.replace('No solution claimed.', 'A proof.')
-        # A referee turns down the first version and two at full effort the second. The third has only one against it.
+        # A quick referee turns down the first version and one at full effort the second.
         endpoint = self.chat(plain, ['accept', 'reject', *['accept'] * 16])
-        self.strict.extend(['accept', 'reject', 'partial', 'reject'])
+        self.strict.extend(['accept', 'accept', 'reject'])
         self.env |= {'ONESHOT': '1', 'REVISIONS': '2'}
         result = self.run_script(*endpoint, MODE='crash')
         better = plain.replace('A proof.', 'A better proof.')
@@ -452,7 +452,7 @@ class Run(Scripts):
         self.assertIn('Lemma 1 has a gap.', second)
         self.assertIn('A better proof.', second)
         log = (self.work / 'oneshot.log').read_text()
-        for line in ['a.tex 0 turned down by referee 2', 'a.tex 0 revision 1 turned down by the referees at full effort', 'a.tex 0 revision 2 accepted']:
+        for line in ['a.tex 0 turned down by referee 2', 'a.tex 0 revision 1 turned down by a referee at full effort', 'a.tex 0 revision 2 accepted']:
             self.assertIn(line, log)
         self.assertIn('answered a.tex in plain language', result.stdout)
 

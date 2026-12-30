@@ -18,7 +18,7 @@ accepted only if it compiles offline, has at most 20 pages, leaves no step to a 
 sessions in a row accept it. One vote against it is enough. With --papers DIR the results that it cites are then looked
 up on arXiv, and a published statement that contradicts the cited one turns it down. Three readers of each paper that
 it quotes check whether the paper proves the result in the case where the article uses it, and one of them can turn it
-down. Then up to three referees read it at full effort, and two of them have to accept it. Three more ignore the proofs
+down. Then three referees read it at full effort, and one of them can turn it down. Three more ignore the proofs
 and compare the result with what the question asks for, and two of them can turn it down. Then two critics are told
 that it contains a fatal error and look for it. They see neither notes nor papers, because readers trust a quote even
 where the paper words a definition loosely. Three checkers judge what a critic reports, and two of them are enough to
@@ -443,8 +443,9 @@ def objection(args, model, work, parts, name, question):
     with ThreadPoolExecutor(STRICT) as pool:
         replies = [*pool.map(lambda k: full(f'strict-{k}', 'referee.md', parts['question']), range(STRICT))]
     against = [reply for reply in replies if not says(reply, 'VERDICT', 'accept')]
-    if len(against) * 2 > STRICT:
-        return 'the referees at full effort', against[0]
+    # One against two was right more often than not. An empty reply is no objection.
+    if any(reply.strip() for reply in against) or len(against) * 2 > STRICT:
+        return 'a referee at full effort', max(against, key=len)
     if not settled(args, name):
         with ThreadPoolExecutor(ASKED) as pool:
             replies = [*pool.map(lambda k: full(f'asked-{k}', 'answered.md', parts['question']), range(ASKED))]
@@ -587,9 +588,8 @@ def version(args, model, name, label, work, template='oneshot.md', extra='', **p
 
 def objections(work):
     """What single readers hold against an article that was accepted all the same."""
-    marks = {'strict': ('VERDICT', 'partial', 'reject'), 'second': ('VERDICT', 'partial', 'reject'),
-             'asked': ('ANSWER', 'incomplete'), 'step': ('STEP', 'gap', 'false'), 'lemma': ('LEMMA', 'gap', 'false'),
-             'critic': ('ERROR', 'found')}
+    marks = {'second': ('VERDICT', 'partial', 'reject'), 'asked': ('ANSWER', 'incomplete'), 'step': ('STEP', 'gap', 'false'),
+             'lemma': ('LEMMA', 'gap', 'false'), 'critic': ('ERROR', 'found')}
     found = []
     for path in sorted(work.glob('*.md')):
         kind, _, number = path.stem.partition('-')
