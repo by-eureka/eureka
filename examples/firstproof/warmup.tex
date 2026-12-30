@@ -2,7 +2,8 @@
 \documentclass[10pt,a4paper]{article}
 \usepackage[hmargin=24mm,top=23mm,bottom=24mm,footskip=11mm]{geometry}
 \usepackage{amsmath,amssymb,amsthm}
-\usepackage[T1]{fontenc}
+\usepackage{iftex}
+\ifPDFTeX\usepackage[T1]{fontenc}\fi
 \usepackage{lmodern}
 \usepackage[expansion=false]{microtype}
 \usepackage{enumitem,titlesec,xcolor}

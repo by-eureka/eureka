@@ -264,7 +264,11 @@ mod tests {
             assert!(error.to_string().contains(message), "{error:#}");
         }
         let dir = tempfile::tempdir()?;
-        let paper = compile(article(&r"Another page.\newpage ".repeat(21))?, dir.path()).await?;
+        // Tectonic needs native Unicode text for punctuation and names in citations.
+        let first = r"\title{Bounds on sums}\maketitle
+            \section{Estimate} Apply Hölder’s inequality — with equality for constant terms.";
+        let body = format!("{first}{}", r"\newpage Another page.".repeat(20));
+        let paper = compile(article(&body)?, dir.path()).await?;
         assert_eq!(paper.pages, 21);
         assert!(paper.check_length().unwrap_err().is::<Correction>());
         assert!(paper.pdf.starts_with(b"%PDF-"));
