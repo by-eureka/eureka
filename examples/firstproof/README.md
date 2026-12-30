@@ -11,6 +11,8 @@ cat runs/public/bench/b2-06.tex
 
 To regenerate from a local cache, use `runs/copy --offline runs/public` as the arguments after `--`. Pass a single file to `swarm latex --input` to try a fresh translation. Allow for different choices of definitions and statements on each run.
 
+To answer a whole directory of questions with one command, use the [offline First Proof scripts](../../docs/firstproof-offline.md).
+
 The comparator checks the formal theorem. The correspondence with the original text remains a mathematical judgment, including when the three model sessions agree.
 
 `blank.tex` is the abstention page for an [article edition](../../docs/swarm.md#produce-anonymous-articles). `warmup.tex` fills the offline TeX cache.

@@ -72,6 +72,8 @@ Each worker gets source lines from the pinned commit and its own Lean workspace.
 | <a name="lean-workflows"></a>Explain, refactor or refute a theorem | [Choose a workflow and interpret its result](docs/problems.md#choose-a-workflow) |
 | <a name="running"></a><a name="watching-a-run"></a>Watch an agent, resume a run or inspect a candidate | [Run a proof and read the results](docs/runs.md) |
 | <a name="setup"></a>Set up a remote worker or a model gateway | [Runtime and deployment](harness/deploy/README.md) |
+| Answer a directory of questions on another machine, with or without internet access | [Run First Proof offline](docs/firstproof-offline.md) |
+| Answer First Proof Batch 4 in its plain container, without a GPU | [Answer First Proof Batch 4](docs/first-proof.md) |
 | Give agents lemma search | [Retrieval tools](tools/retrieval/README.md) |
 | Test a change or suggest a correction | [Contribute to Eureka](CONTRIBUTING.md) |
 

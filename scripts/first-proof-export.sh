@@ -1,6 +1,11 @@
 #!/usr/bin/env bash
 # Assemble the organizers' private repository from one committed dev revision.
 set -euo pipefail
+# Keep the provider-specific invocation for the standalone OpenRouter image.
+if [[ $# -eq 2 ]]; then
+    exec "$(dirname "$0")/first-proof-export-openrouter.sh" "$@"
+fi
+[[ $# -eq 1 ]] || { echo "usage: $0 NEW_DIRECTORY" >&2; exit 2; }
 source "$(dirname "$0")/env.sh"
 dest=$(realpath -m -- "${1:?usage: scripts/first-proof-export.sh NEW_DIRECTORY}")
 [[ ! -e "$dest" && ! -L "$dest" ]] || { echo "Choose a new directory." >&2; exit 1; }

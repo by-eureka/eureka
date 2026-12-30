@@ -55,8 +55,10 @@ class Attack(unittest.TestCase):
         # Mathlib origin differs from TauCeti's by a .git suffix.
         examples = Path('/opt/eureka/examples')
         cls.template = shutil.copytree(examples / 'simple', SECRETS / 'template')
-        for file in ['lakefile.toml', 'lake-manifest.json']:
-            shutil.copy(examples / 'tauceti' / file, cls.template)
+        cls.tauceti = (Path(PACKAGES) / 'TauCeti').is_dir()
+        if cls.tauceti:
+            for file in ['lakefile.toml', 'lake-manifest.json']:
+                shutil.copy(examples / 'tauceti' / file, cls.template)
         (SECRETS / 'key').write_text('canary-file')
         (SECRETS / 'key').chmod(0o644)  # even a careless mode must not matter
         Path('/data/output/report.json').write_text('untouched')
@@ -104,7 +106,8 @@ class Attack(unittest.TestCase):
     # --- what has to work
 
     def test_a_correct_proof_passes_and_wrong_ones_do_not(self):
-        code, log = self.verify('import TauCeti.Algebra.AddCircle\n#check AddCircle.zsmul_coe_eq_zero')
+        extra = 'import TauCeti.Algebra.AddCircle\n#check AddCircle.zsmul_coe_eq_zero' if self.tauceti else ''
+        code, log = self.verify(extra)
         self.assertIn('Your solution is okay!', log)
         self.assertEqual(code, 0, log)
         self.assertEqual((self.root / 'Proofs/Solution.lean').stat().st_uid, 0, 'the tree goes back to root')
