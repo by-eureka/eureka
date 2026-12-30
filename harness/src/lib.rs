@@ -19,6 +19,7 @@ pub mod beam;
 pub mod budget;
 pub mod campaign;
 mod compaction;
+pub mod confine;
 pub mod coordination;
 pub mod lean_text;
 pub mod mail;

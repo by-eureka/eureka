@@ -119,14 +119,14 @@
 compile_error!("the worktrees crate currently supports Linux");
 
 use cap_std::fs::{
-    Dir, OpenOptions as CapOpenOptions, OpenOptionsExt as CapOpenOptionsExt,
-    PermissionsExt as CapPermissionsExt,
+    Dir, MetadataExt as CapMetadataExt, OpenOptions as CapOpenOptions,
+    OpenOptionsExt as CapOpenOptionsExt, PermissionsExt as CapPermissionsExt,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::fs::{self, DirBuilder, File, OpenOptions};
 use std::io::{self, Read, Write};
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt, fchown};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -1148,6 +1148,11 @@ pub fn replace_beneath(root: &Path, rel: &RelPath, bytes: &[u8]) -> Result<(), E
     let mut file = open_stage()?.into_std();
     let result = (|| -> io::Result<()> {
         file.set_permissions(fs::Permissions::from_mode(mode))?;
+        // A root controller can give a project to the user that builds it, who then owns new files too.
+        let owner = parent.dir_metadata()?;
+        if file.metadata()?.uid() == 0 && owner.uid() != 0 {
+            fchown(&file, Some(owner.uid()), Some(owner.gid()))?;
+        }
         #[cfg(test)]
         tests::filesystem_fault(tests::FsOperation::ReplaceWrite)?;
         file.write_all(bytes)?;

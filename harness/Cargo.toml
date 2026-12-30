@@ -1,6 +1,7 @@
 [package]
 # The modules live in a library so tests/ can use them; src/main.rs is the CLI.
 name = "harness"
+default-run = "harness"
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.91"
@@ -14,6 +15,8 @@ thiserror = "2"
 tempfile = "3"
 # Publish complete evidence directories without replacing a concurrent result.
 rustix = { version = "1", features = ["fs"] }
+# System calls of src/bin/confine.rs.
+libc = "0.2"
 clap = { version = "4", features = ["derive"] }
 eventsource-stream = "0.2"
 futures = "0.3"

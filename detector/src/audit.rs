@@ -8,7 +8,7 @@ use harness::campaign::{
 };
 use harness::storage::{StagedDir, private_tempdir};
 use harness::{
-    runtime,
+    confine, runtime,
     sandbox::{Sandbox, SandboxSpec},
 };
 use serde::{Deserialize, Serialize};
@@ -122,7 +122,7 @@ impl std::fmt::Display for Rejection {
 
 impl std::error::Error for Rejection {}
 
-/// Generous, because a busy machine takes several times as long as an idle one.
+/// Generous, because a busy machine with 8 CPUs takes several times as long as an idle one.
 const LIMIT: Duration = Duration::from_secs(3600);
 
 async fn checked(spec: &SandboxSpec, root: &Path, label: &str, argv: &[&str]) -> Result<String> {
@@ -294,13 +294,14 @@ impl Package {
         checkpoint(&frozen.join("groups.json"), &groups)?;
         publish(&frozen.join("Audit.lean"), CHECKER.as_bytes())?;
         let manifest: Value = serde_json::from_str(plan.profile.manifest())?;
-        let mut paths = vec!["/work/objects".to_string()];
+        // Relative to the project, which has another path in each kind of sandbox.
+        let mut paths = vec!["objects".to_string()];
         for dep in manifest["packages"]
             .as_array()
             .context("invalid pinned manifest")?
         {
             let name = dep["name"].as_str().context("invalid package name")?;
-            paths.push(format!("/work/.lake/packages/{name}/.lake/build/lib/lean"));
+            paths.push(format!(".lake/packages/{name}/.lake/build/lib/lean"));
         }
         let lean_path = format!("AUTOFORM_AUDIT_LEAN_PATH={}", paths.join(":"));
         let log = checked(
@@ -340,6 +341,8 @@ impl Package {
 
 impl Audit {
     pub async fn run(self) -> Result<()> {
+        // When memory runs out, proof attempts should end before this does.
+        confine::keep_free(1 << 30);
         let (plan, hash) = Plan::load(&self.plan, &self.repo)?;
         let lock = fs::File::open(self.run.join("swarm.lock"))?;
         lock.try_lock_shared().context("coordinator active")?;
@@ -353,6 +356,13 @@ impl Audit {
             temp.path(),
             plan.profile.library,
         );
+        // One audit can take up half of a small machine, so local ones wait for each other.
+        let mut _turn = None;
+        if spec.image == confine::LOCAL {
+            let lock = fs::File::create(std::env::temp_dir().join("eureka-audit.lock"))?;
+            lock.lock()?;
+            _turn = Some(lock);
+        }
         let groups: Vec<_> = package
             .targets
             .values()

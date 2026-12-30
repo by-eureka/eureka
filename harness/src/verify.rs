@@ -342,6 +342,11 @@ impl LeanVerifier {
                 "--ro-bind-try",
                 "/nix/store",
                 "/nix/store",
+                // Lake asks Git about each package. If the packages belong to another
+                // user, Git answers only for the directories that this file lists.
+                "--ro-bind-try",
+                "/etc/gitconfig",
+                "/etc/gitconfig",
                 "--dev",
                 "/dev",
                 "--proc",
