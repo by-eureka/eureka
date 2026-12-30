@@ -1,6 +1,24 @@
-\documentclass[11pt]{article}
-\usepackage[margin=1in]{geometry}
+\documentclass[10pt,a4paper]{article}
+\usepackage[hmargin=24mm,top=23mm,bottom=24mm,footskip=11mm]{geometry}
 \usepackage{amsmath,amssymb,amsthm}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage[expansion=false]{microtype}
+\usepackage{enumitem,titlesec,xcolor}
+\definecolor{heading}{HTML}{193849}
+\definecolor{accent}{HTML}{206560}
+\titleformat{\section}{\large\bfseries\color{heading}}{\thesection.}{.55em}{}
+\titleformat{\subsection}{\normalsize\bfseries\color{heading}}{\thesubsection.}{.55em}{}
+\titlespacing*{\section}{0pt}{2.2ex plus .6ex minus .4ex}{.9ex}
+\titlespacing*{\subsection}{0pt}{1.8ex plus .4ex minus .3ex}{.6ex}
+\makeatletter
+\renewcommand{\maketitle}{%
+  \par\noindent{\raggedright\Large\bfseries\color{heading}\@title\par}
+  \vspace{.45\baselineskip}{\color{accent}\hrule height .55pt}
+  \vspace{.8\baselineskip}\@afterindentfalse\@afterheading}
+\makeatother
+\newtheoremstyle{result}{7pt plus 2pt}{5pt plus 2pt}{\itshape}{}{\bfseries\color{heading}}{.}{.5em}{}
+\theoremstyle{result}
 \newtheorem{theorem}{Theorem}
 \newtheorem{lemma}[theorem]{Lemma}
 \newtheorem{proposition}[theorem]{Proposition}
@@ -8,6 +26,15 @@
 \theoremstyle{definition}
 \newtheorem{definition}[theorem]{Definition}
 \newtheorem{remark}[theorem]{Remark}
+\setlength{\parindent}{1.2em}
+\setlength{\emergencystretch}{1.5em}
+\setlist{topsep=4pt plus 1pt,itemsep=2pt,parsep=0pt,leftmargin=*}
+\allowdisplaybreaks[1]
+\AtBeginDocument{%
+  \setlength{\abovedisplayskip}{7pt plus 2pt minus 2pt}%
+  \setlength{\belowdisplayskip}{7pt plus 2pt minus 2pt}%
+  \setlength{\abovedisplayshortskip}{2pt plus 1pt}%
+  \setlength{\belowdisplayshortskip}{5pt plus 2pt minus 2pt}}
 \begin{document}
 No solution claimed.
 \end{document}

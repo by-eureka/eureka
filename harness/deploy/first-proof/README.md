@@ -32,7 +32,7 @@ Use a fresh output directory. The same command accepts a shorter preflight set o
 1. The controller assigns each question a private workspace. A translator proposes a Lean statement. Separate readers compare the question with the elaborated definitions, hypotheses and conclusion.
 2. After a faithful assessment, a strategist and critic can explore the argument. Lean checks any proposed reduction before workers take on its premises. Workers share results, correct drafts and repair failed steps within the same proof graph. There is one seed, one round and no restart from an earlier run.
 3. Lean's Comparator checks the proof in a clean project. The release audit checks the assembled proof and a reviewer reconsiders the original question in light of that proof. The allowed axioms are `propext`, `Classical.choice` and `Quot.sound`.
-4. An author writes the solution. Tectonic compiles it offline and Poppler checks the page count. Separate readers assess the argument and its advertised claims. Only the reviewed TeX of a paper between 1 and 20 pages can replace the initial abstention.
+4. An author writes the solution. Tectonic compiles it offline and Poppler checks the page count. Separate readers assess the argument and its advertised claims. The template uses 10-point Latin Modern on A4. If a reviewed paper exceeds 20 pages, the controller saves its complete PDF before requesting a shorter exposition. A revision must pass the same checks.
 
 Comparator checks the formal theorem. The correspondence of that theorem to the original question and the correctness of the separate exposition still require judgment.
 
@@ -43,6 +43,8 @@ The scheduler shares 12 worker slots across the batch. The batch has a 23 hour 3
 | File | Contents |
 |---|---|
 | `<id>.tex` | A complete anonymous document. Until a solution clears all checks it says “No solution claimed.” Each update uses an atomic rename. |
+| `<id>.pdf` | The typeset copy of the submitted solution, with at most 20 pages. |
+| `full/<id>.pdf` | Optional supplementary copy of the first reviewed paper over 20 pages. It stays available even if no shorter version passes review. The only scoring entry for that question is the top-level TeX file. |
 | `progress.json` | UTC timestamp, run status, call counts and a map from internal task IDs to the organizers' IDs. Each entry records the source digest, outcome and, on submission, page count and proof, audit and TeX digests. Updated every minute and on each result. |
 | `tokens.jsonl` | One row per model request, including retries. Each records the step, agent, requested model, provider, returned model when available, time, HTTP status, input, cached input, output, hidden reasoning and total token counts. |
 

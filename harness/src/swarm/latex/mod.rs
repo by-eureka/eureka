@@ -2,7 +2,6 @@
 //! swarm owns every Lean attempt, its dependencies, retries and publication.
 mod alignment;
 mod competition;
-pub(super) use competition::first_proof;
 mod decompose;
 mod input;
 mod review;
@@ -12,6 +11,7 @@ mod writeup;
 use super::{BatchPlan, Swarm, Workers, detector, job::Kind, now, schedule, scheduler::Challenge};
 use anyhow::{Context, Result, ensure};
 use clap::Parser;
+pub(super) use competition::first_proof;
 use decompose::{Reviewed, Strategy};
 use futures::{StreamExt, stream};
 use harness::campaign::review::Verdict;
@@ -38,6 +38,9 @@ use writeup::{Edition, Writeup};
 /// Translate LaTeX, review the actual Lean statement, then prove it with the swarm.
 #[derive(Parser)]
 pub struct Batch {
+    /// Only the fixed First Proof profile delivers papers during a run.
+    #[arg(skip)]
+    submission: Option<std::sync::Arc<competition::Submission>>,
     /// A .tex file or directory of independent questions.
     #[arg(long, required_unless_present = "repo", conflicts_with = "repo")]
     input: Option<PathBuf>,
@@ -229,15 +232,7 @@ impl Batch {
         }
     }
 
-    pub async fn run(self, stop: CancellationToken) -> Result<()> {
-        self.run_with(stop, None).await
-    }
-
-    async fn run_with(
-        mut self,
-        stop: CancellationToken,
-        submission: Option<&competition::Submission>,
-    ) -> Result<()> {
+    pub async fn run(mut self, stop: CancellationToken) -> Result<()> {
         ensure!(
             !self.review_lemmas || self.decompose > 0,
             "--review-lemmas needs a positive --decompose limit"
@@ -309,7 +304,7 @@ impl Batch {
         pin(&image_file, image.as_bytes())?;
         self.workers.runtime.image = image;
 
-        let work = self.process(stop.clone(), submission);
+        let work = self.process(stop.clone());
         tokio::pin!(work);
         tokio::select! {
             result = &mut work => result,
@@ -320,11 +315,7 @@ impl Batch {
         }
     }
 
-    async fn process(
-        &self,
-        stop: CancellationToken,
-        submission: Option<&competition::Submission>,
-    ) -> Result<()> {
+    async fn process(&self, stop: CancellationToken) -> Result<()> {
         let mut results = BTreeMap::new();
         let report = self.run.join("results.json");
         let snapshot = self.run.join("source");
@@ -436,7 +427,10 @@ impl Batch {
                     && results
                         .get(&name)
                         .is_some_and(|r| matches!(r, Outcome::Verified { .. }));
-                let delivery = submission.map_or(Ok(()), |s| s.record(&name, &outcome));
+                let delivery = self
+                    .submission
+                    .as_ref()
+                    .map_or(Ok(()), |s| s.record(&name, &outcome));
                 if !hidden {
                     results.insert(name, outcome);
                 }
@@ -451,7 +445,7 @@ impl Batch {
         if let Some(edition) = edition {
             edition.publish(&results)?;
         }
-        if submission.is_some() {
+        if self.submission.is_some() {
             // An abstention is a valid competition result. A broken run is not.
             ensure!(
                 stop.is_cancelled()
@@ -799,11 +793,21 @@ impl Batch {
                     .await?;
                 let writeup = if self.writeups.is_some() {
                     Some(
-                        Writeup::prepare(&claim, &audit, dir, &project, self.attempts, stop)
-                            .await
-                            .unwrap_or_else(|err| Writeup::Abstained {
-                                detail: format!("{err:#}"),
-                            }),
+                        Writeup::prepare(
+                            &claim,
+                            &audit,
+                            dir,
+                            &project,
+                            self.attempts,
+                            self.submission
+                                .as_deref()
+                                .filter(|_| proof_review.is_some()),
+                            stop,
+                        )
+                        .await
+                        .unwrap_or_else(|err| Writeup::Abstained {
+                            detail: format!("{err:#}"),
+                        }),
                     )
                 } else {
                     None

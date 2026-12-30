@@ -112,7 +112,7 @@ fn publish_only_the_reviewed_bytes_and_keep_unfinished_answers_blank() -> Result
             document: Document {
                 tex: text.clone(),
                 pages,
-                pdf: vec![],
+                pdf: b"typeset copy".to_vec(),
             },
         }),
     };
@@ -135,6 +135,8 @@ fn publish_only_the_reviewed_bytes_and_keep_unfinished_answers_blank() -> Result
     };
     assert!(batch.record("p001.tex", &failure).is_err());
     assert_eq!(fs::read_to_string(answer)?, text);
+    assert_eq!(fs::read(output.path().join("Z.2.pdf"))?, b"typeset copy");
+    assert!(!output.path().join("prob-001.pdf").exists());
     assert_eq!(
         fs::read_to_string(output.path().join("prob-001.tex"))?,
         ABSTENTION

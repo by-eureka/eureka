@@ -1,6 +1,9 @@
 //! First Proof owns the container lifetime and the two mounts. Run one ordinary
 //! LaTeX batch and release each finished paper while its peers are still working.
-use super::{Batch, Outcome, Writeup, writeup::ABSTENTION};
+use super::{
+    Batch, Outcome, Writeup,
+    writeup::{ABSTENTION, Document, MAX_PAGES},
+};
 use anyhow::{Context, Result, ensure};
 use clap::Parser;
 use harness::{campaign::plan::digest, responses::TokenLog};
@@ -12,7 +15,7 @@ use std::{
     io::Write,
     os::unix::fs::{DirBuilderExt, PermissionsExt},
     path::{Path, PathBuf},
-    sync::Mutex,
+    sync::{Arc, Mutex},
     time::Duration,
 };
 use tokio_util::sync::CancellationToken;
@@ -77,6 +80,8 @@ struct ResultEntry {
     source_sha256: String,
     status: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
+    full_pdf_pages: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     paper: Option<Paper>,
 }
 
@@ -84,6 +89,7 @@ struct ResultEntry {
 struct Paper {
     pages: u32,
     tex_sha256: String,
+    pdf_sha256: String,
     proof_sha256: String,
     audit_sha256: String,
 }
@@ -97,7 +103,7 @@ pub(super) struct Submission {
 }
 
 impl Submission {
-    fn prepare(input: &[u8], work: &Path, output: &Path) -> Result<Self> {
+    pub(super) fn prepare(input: &[u8], work: &Path, output: &Path) -> Result<Self> {
         let Input { problems } = serde_json::from_slice(input).context("read Batch 4 input")?;
         ensure!(!problems.is_empty(), "empty problem set");
         ensure!(
@@ -136,6 +142,7 @@ impl Submission {
                     id,
                     source_sha256: digest(latex.as_bytes()),
                     status: "pending",
+                    full_pdf_pages: None,
                     paper: None,
                 },
             );
@@ -152,6 +159,25 @@ impl Submission {
             tokens,
             results: Mutex::new(entries),
         })
+    }
+
+    pub(super) fn keep_full(&self, task: &str, document: &Document) -> Result<()> {
+        let mut results = self.results.lock().unwrap();
+        let entry = results.get_mut(task).context("unknown question")?;
+        ensure!(
+            document.pages > MAX_PAGES && entry.status == "pending",
+            "unexpected full version"
+        );
+        // A later shortening attempt must never replace the original.
+        if entry.full_pdf_pages.is_none() {
+            let full = self.output.join("full");
+            fs::create_dir_all(&full)?;
+            fs::set_permissions(&full, fs::Permissions::from_mode(0o755))?;
+            publish(&full.join(format!("{}.pdf", entry.id)), &document.pdf)?;
+            entry.full_pdf_pages = Some(document.pages);
+        }
+        drop(results);
+        self.heartbeat("running")
     }
 
     pub(super) fn record(&self, name: &str, outcome: &Outcome) -> Result<()> {
@@ -176,19 +202,25 @@ impl Submission {
                 // Publish exactly the bytes that compiled and passed both readers.
                 let tex = document.tex.as_bytes();
                 ensure!(
-                    (1..=20).contains(&document.pages) && &digest(tex) == tex_sha256,
+                    (1..=MAX_PAGES).contains(&document.pages) && &digest(tex) == tex_sha256,
                     "invalid reviewed document"
                 );
                 let paper = Paper {
                     pages: document.pages,
                     tex_sha256: tex_sha256.clone(),
+                    pdf_sha256: digest(&document.pdf),
                     proof_sha256: sha256.clone(),
                     audit_sha256: digest(&fs::read(audit)?),
                 };
+                publish(
+                    &self.output.join(format!("{}.pdf", entry.id)),
+                    &document.pdf,
+                )?;
                 publish(&self.output.join(format!("{}.tex", entry.id)), tex)?;
                 entry.paper = Some(paper);
                 "submitted"
             }
+            Outcome::Verified { .. } if entry.full_pdf_pages.is_some() => "full_pdf_only",
             Outcome::Verified { .. } => "abstained_after_proof",
             Outcome::ProofLimit { .. } => "proof_limit",
             Outcome::Untranslated { .. } => "untranslated",
@@ -216,10 +248,11 @@ impl Submission {
         )
     }
 
-    async fn run(&self, batch: Batch, stop: CancellationToken) -> Result<()> {
+    async fn run(self: &Arc<Self>, mut batch: Batch, stop: CancellationToken) -> Result<()> {
         let mut heartbeat = tokio::time::interval(HEARTBEAT);
         heartbeat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-        let work = batch.run_with(stop.clone(), Some(self));
+        batch.submission = Some(self.clone());
+        let work = batch.run(stop.clone());
         tokio::pin!(work);
         loop {
             tokio::select! {
@@ -258,7 +291,11 @@ pub(in crate::swarm) async fn first_proof(stop: CancellationToken) -> Result<()>
     let work = Path::new("/var/tmp/first-proof");
     fs::DirBuilder::new().mode(0o700).create(work)?;
     let input = fs::read("/data/input/input.json")?;
-    let submission = Submission::prepare(&input, work, Path::new("/data/output"))?;
+    let submission = Arc::new(Submission::prepare(
+        &input,
+        work,
+        Path::new("/data/output"),
+    )?);
     submission.heartbeat("starting")?;
     let batch = profile(work, submission.tokens.clone())?;
     let result = submission.run(batch, stop.clone()).await.and_then(|()| {

@@ -1,12 +1,12 @@
 //! Exposition is downstream of proof replay. A failed article can only
 //! change the paper we deliver. It cannot change the mathematical result.
 mod tex;
-#[cfg(test)]
-pub(super) use tex::Document;
+pub(super) use tex::{Document, MAX_PAGES};
 pub(super) const ABSTENTION: &str = tex::BLANK;
 
 use super::{
     Outcome,
+    competition::Submission,
     review::{Audit, Claim},
 };
 use anyhow::{Context, Result, ensure};
@@ -36,7 +36,9 @@ const AUTHOR: &str = "Write a mathematical solution that stands on its own for a
     boundary cases. Make constructions explicit. Remove drafting notes and superseded formulas. \
     Give credit for nontrivial results you use. \
     Never guess a citation. Omit implementation details, identifying information, model names \
-    and claims about formal verification. Use the supplied preamble. Write at most 20 pages. \
+    and claims about formal verification. Use the supplied preamble. Prefer a short descriptive \
+    \\title with \\maketitle and open with the answer. Break long displays across lines. \
+    Keep the document's font size and margins. Write at most 20 pages. \
     For a first draft return just the LaTeX body without code fences or a document environment. \
     For a revision, check the feedback against the current body. An earlier objection may \
     already be resolved. Return a complete corrected body or patch revision.body for local \
@@ -221,12 +223,32 @@ impl Desk<'_> {
         tex::compile(tex, &build).await
     }
 
-    async fn check(&self, document: tex::Document, tex_sha256: String) -> Result<Writeup> {
+    async fn readers(&self, document: &Document) -> Result<(PathBuf, PathBuf)> {
         // The article must stand on its own. A referee who saw the Lean
         // proof overlooked an incorrect expansion in the tree argument.
         let prompt = json!({"question":self.packet["question"], "article":document.tex});
         let review = self.review("referee", REFEREE, &prompt).await?;
         let claims_review = self.review("claims", CLAIMS, &prompt).await?;
+        Ok((review, claims_review))
+    }
+
+    async fn typeset(&self, tex: String, submission: Option<&Submission>) -> Result<Document> {
+        let document = self.compile(tex).await?;
+        if document.pages > MAX_PAGES
+            && let Some(output) = submission
+        {
+            // Keep a complete, reviewed copy even if shortening it fails or
+            // time runs out. Only a shorter version goes to the scoring path.
+            self.readers(&document).await?;
+            output.keep_full(self.claim.id, &document)?;
+        }
+        document.check_length()?;
+        Ok(document)
+    }
+
+    async fn check(&self, document: Document) -> Result<Writeup> {
+        let (review, claims_review) = self.readers(&document).await?;
+        let tex_sha256 = digest(document.tex.as_bytes());
         Ok(Writeup::Draft {
             review,
             claims_review,
@@ -244,6 +266,7 @@ impl Writeup {
         dir: &Path,
         project: &Path,
         attempts: u8,
+        submission: Option<&Submission>,
         stop: CancellationToken,
     ) -> Result<Self> {
         let mut packet = audit.packet(claim.id, &dir.join("review/packet/source.json"), project)?;
@@ -267,13 +290,12 @@ impl Writeup {
             ensure!(!desk.stop.is_cancelled(), "writeup interrupted");
             let body = desk.draft(feedback).await?;
             let tex = tex::article(&body)?;
-            let tex_sha256 = digest(tex.as_bytes());
             ensure!(
-                seen.insert(tex_sha256.clone()),
+                seen.insert(digest(tex.as_bytes())),
                 "resubmitted a rejected draft"
             );
-            let (error, spent, limit) = match desk.compile(tex).await {
-                Ok(document) => match desk.check(document, tex_sha256).await {
+            let (error, spent, limit) = match desk.typeset(tex, submission).await {
+                Ok(document) => match desk.check(document).await {
                     Ok(draft) => return Ok(draft),
                     Err(e) => (e, &mut rounds, attempts),
                 },

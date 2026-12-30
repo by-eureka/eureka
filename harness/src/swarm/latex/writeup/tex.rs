@@ -10,11 +10,25 @@ use std::{
 use tokio::{process::Command, time::timeout};
 
 pub(super) const BLANK: &str = include_str!("../../../../../examples/firstproof/blank.tex");
+pub(in crate::swarm::latex) const MAX_PAGES: u32 = 20;
 
 pub struct Document {
     pub tex: String,
     pub pdf: Vec<u8>,
     pub pages: u32,
+}
+
+impl Document {
+    pub(super) fn check_length(&self) -> Result<()> {
+        ensure!(
+            (1..=MAX_PAGES).contains(&self.pages),
+            Correction(format!(
+                "Expected 1 to {MAX_PAGES} pages, got {}. Shorten the exposition without dropping a proof step or attribution.",
+                self.pages
+            ))
+        );
+        Ok(())
+    }
 }
 
 fn compile_error(output: &str, log: &Path) -> anyhow::Error {
@@ -81,10 +95,7 @@ fn page_count(metadata: &str) -> Result<u32> {
     let mut pages = metadata.lines().filter_map(|s| s.strip_prefix("Pages:"));
     let count = pages.next().context("no PDF page count")?.trim().parse()?;
     ensure!(pages.next().is_none(), "ambiguous PDF page count");
-    ensure!(
-        (1..=20).contains(&count),
-        Correction(format!("expected 1 to 20 pages, got {count}"))
-    );
+    ensure!(count > 0, Correction("empty PDF".into()));
     ensure!(
         !metadata.lines().any(|s| s.starts_with("Author:")),
         Correction("PDF includes author metadata".into())
@@ -230,13 +241,8 @@ mod tests {
             assert!(article(bad).is_err());
         }
         assert_eq!(page_count("Pages:      20\nFile size: 120")?, 20);
-        for metadata in [
-            "",
-            "Pages: 0",
-            "Pages: 21",
-            "Author: A\nPages: 2",
-            "Pages: 2\nPages: 2",
-        ] {
+        assert_eq!(page_count("Pages: 21")?, 21);
+        for metadata in ["", "Pages: 0", "Author: A\nPages: 2", "Pages: 2\nPages: 2"] {
             assert!(page_count(metadata).is_err());
         }
         Ok(())
@@ -244,10 +250,10 @@ mod tests {
 
     #[tokio::test]
     #[ignore = "requires bubblewrap, Poppler and a warm Tectonic bundle"]
-    async fn a_compiled_pdf_can_still_have_missing_references_or_too_many_pages() -> Result<()> {
+    async fn reject_invalid_tex_and_preserve_a_full_pdf_when_shortening_fails() -> Result<()> {
+        use crate::swarm::latex::competition::Submission;
         for (body, message) in [
             (r"See \cite{absent}.".to_owned(), "undefined references"),
-            (r"Another page.\newpage ".repeat(21), "got 21"),
             (r"An \undefinedcommand".to_owned(), "main.tex:"),
         ] {
             let dir = tempfile::tempdir()?;
@@ -257,6 +263,30 @@ mod tests {
             assert!(error.is::<Correction>(), "{error:#}");
             assert!(error.to_string().contains(message), "{error:#}");
         }
+        let dir = tempfile::tempdir()?;
+        let paper = compile(article(&r"Another page.\newpage ".repeat(21))?, dir.path()).await?;
+        assert_eq!(paper.pages, 21);
+        assert!(paper.check_length().unwrap_err().is::<Correction>());
+        assert!(paper.pdf.starts_with(b"%PDF-"));
+        let output = tempfile::tempdir()?;
+        let delivery = Submission::prepare(
+            br#"{"problems":[{"id":"prob-001","latex":"Test"}]}"#,
+            dir.path(),
+            output.path(),
+        )?;
+        delivery.keep_full("p001", &paper)?;
+        assert_eq!(
+            fs::read(output.path().join("full/prob-001.pdf"))?,
+            paper.pdf
+        );
+        assert_eq!(
+            fs::read_to_string(output.path().join("prob-001.tex"))?,
+            BLANK
+        );
+        let progress = fs::read_to_string(output.path().join("progress.json"))?;
+        let progress: serde_json::Value = serde_json::from_str(&progress)?;
+        assert_eq!(progress["problems"]["p001"]["full_pdf_pages"], 21);
+        assert_eq!(progress["submitted"], 0);
         Ok(())
     }
 }
