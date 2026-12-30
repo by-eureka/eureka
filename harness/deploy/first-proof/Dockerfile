@@ -98,32 +98,35 @@ RUN harness swarm index --source /project/.lake/packages/mathlib/Mathlib \
     --source /project/.lake/packages/TauCeti/TauCeti \
     --exclude FirstProof --exclude 1stProof --output /tmp/catalog.db
 
-FROM ubuntu:24.04 AS runtime
+# Keep Lean and the compiled packages in their original layers. Copying the
+# libraries into another stage would unpack and store them twice on the runner.
+FROM libraries
+USER 0:0
+ENV HOME=/root
 ARG TECTONIC_VERSION=0.17.0
 ARG TECTONIC_SHA256=8533d07f9ccbd7a65824b9e0459041bca34af1eb33daba48f59215593753a3b7
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    ca-certificates curl git libc6-dev libgmp10 libuv1t64 poppler-utils procps python3 ripgrep tini \
-    fontconfig fonts-dejavu-core && rm -rf /var/lib/apt/lists/*
+    poppler-utils procps python3 ripgrep tini fontconfig fonts-dejavu-core \
+    && rm -rf /var/lib/apt/lists/*
 RUN curl --fail --location --retry 3 -o /tmp/tectonic.tar.gz \
       "https://github.com/tectonic-typesetting/tectonic/releases/download/tectonic%40${TECTONIC_VERSION}/tectonic-${TECTONIC_VERSION}-x86_64-unknown-linux-musl.tar.gz" && \
     echo "$TECTONIC_SHA256  /tmp/tectonic.tar.gz" | sha256sum --check --strict && \
     tar -xzf /tmp/tectonic.tar.gz -C /usr/local/bin && rm /tmp/tectonic.tar.gz
 WORKDIR /opt/eureka
 ENV PATH=/opt/lean/bin:/opt/elan/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
-    ELAN_HOME=/opt/elan XDG_CACHE_HOME=/opt/tex-cache
+    XDG_CACHE_HOME=/opt/tex-cache
 COPY src/examples /opt/eureka/examples
 RUN mkdir -p "$XDG_CACHE_HOME" /tmp/tex && cd /opt/eureka/examples/firstproof && \
     for only_cached in '' --only-cached; do for document in warmup blank; do \
       tectonic --untrusted $only_cached -o /tmp/tex "$document.tex" || exit 1; done; done && \
     rm -rf /tmp/tex && chmod -R a+rX "$XDG_CACHE_HOME"
 
-FROM runtime
-COPY --from=lean /opt/lean /opt/lean
 COPY --from=lean /opt/beam-source/skills/lean-beam /opt/eureka/lean-beam/skills/lean-beam
-COPY --from=mathlib /opt/elan /opt/elan
-COPY --from=libraries --chown=0:0 /project/.lake/packages /project/.lake/packages
-RUN for repo in /project/.lake/packages/*; do git config --system --add safe.directory "$repo"; done && \
-    install -d -m 0755 /data/input /data/output
+# The controller checks origins without system Git configuration. Give it
+# ownership of the two directories Git checks. Workers use the explicit list.
+RUN set -eu; for repo in /project/.lake/packages/*; do \
+      chown 0:0 "$repo" "$repo/.git"; git config --system --add safe.directory "$repo"; \
+    done; install -d -m 0755 /data/input /data/output
 COPY --from=harness /src/harness/target/release/harness /src/harness/target/release/eureka-detector /usr/local/bin/
 # Lake's comparator calls bwrap. Eureka calls both bwrap and systemd-run.
 COPY --from=harness /src/harness/target/release/confine /usr/bin/bwrap
