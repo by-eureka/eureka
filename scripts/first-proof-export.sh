@@ -9,8 +9,11 @@ revision=$(git rev-parse HEAD)
 deploy=harness/deploy/first-proof
 sources=(
     harness/{Cargo.toml,Cargo.lock,src,workflows,contracts,deploy/lean-releases.json}
+    # The Rust crates load their unit modules by path, including during cargo fmt.
+    harness/tests/{unit,cli_exit.rs,responses.rs,beam_surface.rs,lake_verifier.rs,first_proof_container.py}
+    'harness/tests/fixtures/*.py' 'harness/tests/fixtures/*.sh'
     detector/{Cargo.toml,Cargo.lock,src,probes}
-    worktrees/{Cargo.toml,Cargo.lock,src}
+    worktrees/{Cargo.toml,Cargo.lock,src,tests}
     third_party/codex
     examples/{core,simple,tauceti,firstproof/blank.tex,firstproof/warmup.tex}
 )

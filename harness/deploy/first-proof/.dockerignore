@@ -8,3 +8,5 @@
 **/*.key
 **/target
 **/runs
+src/*/tests
+src/REVISION

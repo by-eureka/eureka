@@ -54,4 +54,12 @@ The service reports reasoning in `usage.completion_tokens_details.reasoning_toke
 
 Start with [the launcher](entrypoint.sh), [the competition profile and delivery checks](src/harness/src/swarm/latex/competition.rs), [the batch scheduler](src/harness/src/swarm/latex/mod.rs) and [per-request token accounting](src/harness/src/responses/tokens.rs). The general harness has other provider adapters. The container command accepts no model overrides. The [local launcher](src/harness/src/bin/confine.rs) runs untrusted tools under separate users and enforces filesystem and socket restrictions. [The Dockerfile](Dockerfile) pins the Lean and Beam runtime, builds the Rust binaries using the lockfiles and prepares the libraries. The source revision is recorded in [src/REVISION](src/REVISION).
 
+The [container checks](src/harness/tests/first_proof_container.py) exercise Lean, Comparator and worker isolation with the network disabled. From the repository root, use the image built above and a disposable test value. No provider account is needed.
+
+```sh
+sudo docker run --rm --network none -e API_KEY=canary-key \
+  -v "$PWD/src/harness/tests:/tests:ro" --entrypoint python3 submitter-run \
+  -I /tests/first_proof_container.py
+```
+
 This export of Eureka is licensed under [Apache-2.0](LICENSE). The bundled [workflow material](src/harness/workflows/LICENSE), [audit probes](src/detector/probes/vendor/LICENSE) and [Codex code](src/third_party/codex/NOTICE) retain their own licenses and notices.
