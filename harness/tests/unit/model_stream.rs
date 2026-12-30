@@ -450,6 +450,7 @@ async fn response_capture_write_failure_keeps_http_errors_and_tools_unprocessed(
                 Some(&capture),
                 "capture",
                 1,
+                None,
             )
             .await
             .expect_err("failed capture must take precedence over interpreting the reply");

@@ -111,7 +111,9 @@ fn replayable(arguments: &str) -> String {
 }
 
 #[derive(Deserialize)]
-struct Chunk {
+struct Chunk<'a> {
+    #[serde(borrow)]
+    model: Option<std::borrow::Cow<'a, str>>,
     #[serde(default)]
     choices: Vec<Choice>,
     usage: Option<Value>,
@@ -191,8 +193,25 @@ impl Stream {
         }
     }
 
-    pub(super) fn push(&mut self, data: &str) -> Result<()> {
+    #[cfg(test)]
+    fn push(&mut self, data: &str) -> Result<()> {
+        self.push_logged(data, None)
+    }
+
+    pub(super) fn push_logged(
+        &mut self,
+        data: &str,
+        call: Option<&mut super::tokens::Call<'_>>,
+    ) -> Result<()> {
         let chunk: Chunk = serde_json::from_str(data)?;
+        if let Some(call) = call {
+            if call.served_model.is_none() {
+                call.served_model = chunk.model.map(|model| model.into_owned());
+            }
+            if let Some(usage) = &chunk.usage {
+                call.usage.clone_from(usage);
+            }
+        }
         if let Some(error) = chunk.error {
             return Err(super::stream_error(&error));
         }

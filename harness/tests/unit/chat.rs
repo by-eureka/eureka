@@ -143,8 +143,13 @@ async fn streamed_tool_calls_keep_their_reasoning_on_the_next_request() -> Resul
         json!({"choices":[],"usage":{"prompt_tokens":30,"completion_tokens":12,
             "prompt_tokens_details":{"cached_tokens":10},"completion_tokens_details":{"reasoning_tokens":5}}}),
     ];
-    let model = Model::on_wire(Wire::Chat, vec![Reply::Events(chunks)], true).await;
+    let mut model = Model::on_wire(Wire::Chat, vec![Reply::Events(chunks)], true).await;
     let dir = tempfile::tempdir()?;
+    let log = dir.path().join("tokens.jsonl");
+    model.client.tokens = Some(crate::responses::TokenLog::create(
+        &log,
+        dir.path().to_owned(),
+    )?);
     let trace = Trace::open(&dir.path().join("trace.jsonl"))?;
     let mut input = vec![Item::user("Prove it.")];
     let body = model.client.body("Be careful.", &input, &[], None);
@@ -157,6 +162,15 @@ async fn streamed_tool_calls_keep_their_reasoning_on_the_next_request() -> Resul
     assert_eq!(result.usage.cached_input_tokens, 10);
     assert_eq!(result.usage.output_tokens, 12);
     assert_eq!(result.usage.reasoning_tokens, 5);
+    let row: Value = serde_json::from_slice(&std::fs::read(log)?)?;
+    assert_eq!(row["input_tokens"], 30);
+    assert_eq!(row["cached_input_tokens"], 10);
+    assert_eq!(row["output_tokens"], 12);
+    assert_eq!(row["reasoning_tokens"], 5);
+    assert_eq!(row["step"], "trace.jsonl");
+    assert_eq!(row["status"], "completed");
+    assert_eq!(row["model"], model.client.config.model);
+    assert_eq!(row["provider"], model.client.config.base_url);
     input.extend(result.items);
     input.extend([Item::output("a", "Nat : Type"), Item::output("b", "done")]);
     let history = messages("deepseek-flash", "Be careful.", &input);

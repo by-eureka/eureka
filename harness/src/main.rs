@@ -101,6 +101,8 @@ struct Cli {
 #[derive(clap::Args, Clone, Debug)]
 struct WorkerOptions {
     #[arg(skip)]
+    tokens: Option<harness::responses::TokenLog>,
+    #[arg(skip)]
     budget: Option<harness::budget::OutputBudget>,
     #[arg(skip)]
     library: Option<harness::agent::research::Library>,
@@ -212,6 +214,7 @@ impl WorkerOptions {
             headers_from_env(&self.header_env)?,
         )?;
         client.budget.clone_from(&self.budget);
+        client.tokens.clone_from(&self.tokens);
         Ok(client)
     }
 }

@@ -10,11 +10,12 @@ use serde_json::{Value, json};
 use std::fs::{File, OpenOptions};
 use std::io::Write;
 use std::os::unix::fs::OpenOptionsExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 pub struct Trace {
+    pub(crate) path: PathBuf,
     agent: Option<crate::coordination::Agent>,
     // Locked per line so concurrent attempts don't interleave.
     file: Mutex<File>,
@@ -39,6 +40,7 @@ impl Trace {
             .mode(0o600)
             .open(path)?;
         Ok(Self {
+            path: path.to_owned(),
             file: Mutex::new(file),
             agent: None,
             error: Mutex::new(None),

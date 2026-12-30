@@ -24,6 +24,8 @@ use tokio::time::Instant;
 
 mod chat;
 mod converse;
+mod tokens;
+pub use tokens::TokenLog;
 
 /// A model server that crashed needs minutes to load its weights again.
 const RECONNECT: Duration = Duration::from_secs(20 * 60);
@@ -461,6 +463,7 @@ pub struct Client {
     http: reqwest::Client,
     pub config: ModelConfig,
     pub budget: Option<OutputBudget>,
+    pub tokens: Option<TokenLog>,
     extra_headers: HeaderMap,
 }
 
@@ -569,6 +572,7 @@ impl Client {
             http,
             config,
             budget: None,
+            tokens: None,
             extra_headers,
         })
     }
@@ -726,7 +730,17 @@ impl Client {
             // Long reasoning can stream for more than 30 minutes. Let the
             // output-token limit bound it; only silence should time out here.
             // agent.rs can still cancel the request when the run is stopped.
-            let response = self.once(http, &request, capture, id, attempt + 1).await;
+            let mut call = self
+                .tokens
+                .as_ref()
+                .map(|log| log.begin(&self.config, &trace.path, id, attempt + 1))
+                .transpose()?;
+            let response = self
+                .once(http, &request, capture, id, attempt + 1, call.as_mut())
+                .await;
+            if let Some(call) = call {
+                call.finish(&response);
+            }
             if let Some(permit) = permit
                 && let Some(tokens) = reported_tokens(&response)
             {
@@ -781,6 +795,7 @@ impl Client {
         capture: Option<&crate::trace::Trace>,
         id: &str,
         attempt: u32,
+        mut call: Option<&mut tokens::Call<'_>>,
     ) -> Result<Attempt> {
         let response = match self.http.execute(request).await {
             Ok(r) => r,
@@ -788,8 +803,16 @@ impl Client {
             Err(e) => return Ok(Attempt::NoReply(format!("transport: {e}"))),
         };
         let status = response.status();
+        if let Some(call) = call.as_deref_mut() {
+            call.http = Some(status.as_u16());
+        }
         if !status.is_success() {
             let text = response.text().await.unwrap_or_default();
+            if let Some(call) = call
+                && let Ok(reply) = serde_json::from_str::<Value>(&text)
+            {
+                call.usage.clone_from(&reply["usage"]);
+            }
             capture_event(
                 capture,
                 id,
@@ -836,7 +859,8 @@ impl Client {
             };
             return converse::completion(&reply);
         }
-        self.stream(response, body, capture, id, attempt).await
+        self.stream(response, body, capture, id, attempt, call)
+            .await
     }
 
     async fn stream(
@@ -846,6 +870,7 @@ impl Client {
         capture: Option<&crate::trace::Trace>,
         id: &str,
         attempt: u32,
+        mut call: Option<&mut tokens::Call<'_>>,
     ) -> Result<Attempt> {
         let mut events = response.bytes_stream().eventsource();
         let mut items = Vec::new();
@@ -877,7 +902,7 @@ impl Client {
                 if event.data.trim() == "[DONE]" {
                     return chat.finish();
                 }
-                if let Err(error) = chat.push(&event.data) {
+                if let Err(error) = chat.push_logged(&event.data, call.as_deref_mut()) {
                     if error.is::<ContextLengthExceeded>() {
                         return Err(error);
                     }
