@@ -26,63 +26,18 @@ RUN git init /opt/beam-source && cd /opt/beam-source && \
     cmake -DLEAN_PREFIX=/opt/lean -P scripts/build-toolchain.cmake && \
     cmake -DLEAN_PREFIX=/opt/lean -DPREFIX=/opt/lean -P scripts/install-toolchain.cmake
 
-# The template's Mathlib, built once. Attempts link it read-only.
-FROM ubuntu:24.04 AS mathlib
-ARG TARGETARCH
-ARG ELAN_VERSION=4.5.0
-ARG ELAN_SHA256_AMD64=797beeb1244d07a6887942f85b32b5c03339c5a69adbb24ffa6ca747eb6bd5e4
-ARG ELAN_SHA256_ARM64=bcbd317af7c5b6a14c55cbaa601045f4bd2513ec36ae38cc0764bd894e270695
-RUN apt-get update && apt-get install -y --no-install-recommends \
-    ca-certificates git curl libc6-dev libgmp10 libuv1t64 \
-    && rm -rf /var/lib/apt/lists/*
-COPY --from=lean /opt/lean /opt/lean
-ENV PATH=/opt/lean/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
-COPY --chown=1000:1000 src/examples/simple /project
+# Lake always resolves the template's pinned installation, even with no network.
 ENV ELAN_HOME=/opt/elan
-# The harness resolves the template's toolchain with elan, which finds the image's Lean.
+ARG ELAN_VERSION=4.5.0
+ARG ELAN_SHA256=797beeb1244d07a6887942f85b32b5c03339c5a69adbb24ffa6ca747eb6bd5e4
 RUN set -eu; \
-    arch=${TARGETARCH:-$(dpkg --print-architecture)}; \
-    case "$arch" in amd64) triple=x86_64; checksum=$ELAN_SHA256_AMD64 ;; \
-      arm64) triple=aarch64; checksum=$ELAN_SHA256_ARM64 ;; *) exit 1 ;; esac; \
+    test "$(dpkg --print-architecture)" = amd64; \
     curl --fail --location --retry 3 -o /tmp/elan.tar.gz \
-      "https://github.com/leanprover/elan/releases/download/v${ELAN_VERSION}/elan-${triple}-unknown-linux-gnu.tar.gz"; \
-    echo "$checksum  /tmp/elan.tar.gz" | sha256sum --check --strict; \
-    tar -xzf /tmp/elan.tar.gz -C /tmp && /tmp/elan-init -y --no-modify-path --default-toolchain none; \
-    rm /tmp/elan.tar.gz /tmp/elan-init
-RUN mkdir -p /opt/elan/toolchains && \
-    ln -s /opt/lean "/opt/elan/toolchains/$(sed -e 's|/|--|g' -e 's|:|---|g' /project/lean-toolchain)"
-WORKDIR /project
-ENV HOME=/tmp
-USER 1000:1000
-# setup-file touches server artifacts that a batch build may skip, so it runs
-# before the packages become read-only. Cache archives contain mode-0600 oleans
-# and attempts run as another user, so the same step makes every package file
-# readable. A later step would copy each file into a new layer.
-RUN lake exe cache get && lake build Proofs && \
-    printf 'import Mathlib\n' > RuntimeImports.lean && \
-    lake setup-file RuntimeImports.lean > /tmp/runtime-setup.json && \
-    rm RuntimeImports.lean /tmp/runtime-setup.json && \
-    chmod -R u=rwX,go=rX /project/.lake/packages
-
-# Restore TauCeti at the revision agreed on by the planner and the verifier.
-# Its lock file pins the same Mathlib, but the remote has no .git suffix.
-FROM mathlib AS libraries
-COPY --chown=1000:1000 src/examples/tauceti /project
-RUN set -eu; \
-    tau=/project/.lake/packages/TauCeti; \
-    git init -q "$tau"; \
-    git -C "$tau" remote add origin https://github.com/TauCetiProject/TauCeti.git; \
-    rev=$(sed -n 's/^rev = "\(.*\)"/\1/p' lakefile.toml); \
-    git -C "$tau" fetch --depth=1 origin "$rev"; git -C "$tau" checkout --detach FETCH_HEAD; \
-    test "$(git -C "$tau" rev-parse HEAD)" = "$rev"; cmp "$tau/lean-toolchain" lean-toolchain; \
-    git -C .lake/packages/mathlib remote set-url origin https://github.com/leanprover-community/mathlib4; \
-    cd "$tau"; mkdir -p .lake; ln -s /project/.lake/packages .lake/packages; \
-    export LAKE_CACHE_DIR=/tmp/tau-cache; \
-    GITHUB_ENV=/dev/null LAKE_CACHE_MAX_REVS=1 bash scripts/lake-cache-get.sh .; \
-    LAKE_ARTIFACT_CACHE=true LAKE_RESTORE_ARTIFACTS=true lake build TauCeti --no-build --fail-fast; \
-    unlink .lake/packages; chmod -R u=rwX,go=rX "$tau"; \
-    cd /project; printf 'import Mathlib\nimport TauCeti.Algebra.AddCircle\n#check AddCircle.zsmul_coe_eq_zero\n' | lake env lean --stdin
-
+      "https://github.com/leanprover/elan/releases/download/v${ELAN_VERSION}/elan-x86_64-unknown-linux-gnu.tar.gz"; \
+    echo "$ELAN_SHA256  /tmp/elan.tar.gz" | sha256sum --check --strict; \
+    tar -xzf /tmp/elan.tar.gz -C /tmp; /tmp/elan-init -y --no-modify-path --default-toolchain none; \
+    mkdir -p /opt/elan/toolchains; \
+    ln -s /opt/lean "/opt/elan/toolchains/$(sed -e 's|/|--|g' -e 's|:|---|g' /tmp/release/lean-toolchain)"
 
 # Build both controllers and the local launcher with their committed lockfiles.
 FROM rust:1.98.1-slim-bookworm@sha256:dacc9e51f252243eb59d2fb4cb4ad8b0d3f607b6a82c398cf8a321e59ff778a7 AS harness
@@ -91,47 +46,46 @@ COPY src/ .
 RUN cargo build --release --locked --bins --manifest-path harness/Cargo.toml && \
     cargo build --release --locked --manifest-path detector/Cargo.toml --target-dir harness/target
 
-# The strategist and the Lean workers search exactly the libraries that they import.
-FROM libraries AS index
-COPY --from=harness /src/harness/target/release/harness /usr/local/bin/harness
-RUN harness swarm index --source /project/.lake/packages/mathlib/Mathlib \
-    --source /project/.lake/packages/TauCeti/TauCeti \
-    --exclude FirstProof --exclude 1stProof --output /tmp/catalog.db
+# Load the exact library snapshot even if upstream drops its compiled cache.
+# Only the package tree enters the runtime. The snapshot's launcher never runs.
+FROM debganguly/infinilean@sha256:506c9bd457910e463756b461e5c392c1cd93eecccf16d63c10a0a53d8477a215 AS packages
 
-# Keep Lean and the compiled packages in their original layers. Copying the
-# libraries into another stage would unpack and store them twice on the runner.
-FROM libraries
-USER 0:0
-ENV HOME=/root
+FROM ubuntu:24.04 AS runtime
 ARG TECTONIC_VERSION=0.17.0
 ARG TECTONIC_SHA256=8533d07f9ccbd7a65824b9e0459041bca34af1eb33daba48f59215593753a3b7
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    poppler-utils procps python3 ripgrep tini fontconfig fonts-dejavu-core \
-    && rm -rf /var/lib/apt/lists/*
+    ca-certificates curl git libc6-dev libgmp10 libuv1t64 poppler-utils procps python3 ripgrep tini \
+    fontconfig fonts-dejavu-core && rm -rf /var/lib/apt/lists/*
 RUN curl --fail --location --retry 3 -o /tmp/tectonic.tar.gz \
       "https://github.com/tectonic-typesetting/tectonic/releases/download/tectonic%40${TECTONIC_VERSION}/tectonic-${TECTONIC_VERSION}-x86_64-unknown-linux-musl.tar.gz" && \
     echo "$TECTONIC_SHA256  /tmp/tectonic.tar.gz" | sha256sum --check --strict && \
     tar -xzf /tmp/tectonic.tar.gz -C /usr/local/bin && rm /tmp/tectonic.tar.gz
 WORKDIR /opt/eureka
 ENV PATH=/opt/lean/bin:/opt/elan/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
-    XDG_CACHE_HOME=/opt/tex-cache
+    ELAN_HOME=/opt/elan XDG_CACHE_HOME=/opt/tex-cache
 COPY src/examples /opt/eureka/examples
 RUN mkdir -p "$XDG_CACHE_HOME" /tmp/tex && cd /opt/eureka/examples/firstproof && \
     for only_cached in '' --only-cached; do for document in warmup blank; do \
       tectonic --untrusted $only_cached -o /tmp/tex "$document.tex" || exit 1; done; done && \
     rm -rf /tmp/tex && chmod -R a+rX "$XDG_CACHE_HOME"
 
+COPY --from=lean /opt/lean /opt/lean
 COPY --from=lean /opt/beam-source/skills/lean-beam /opt/eureka/lean-beam/skills/lean-beam
-# The controller checks origins without system Git configuration. Give it
-# ownership of the two directories Git checks. Workers use the explicit list.
-RUN set -eu; for repo in /project/.lake/packages/*; do \
-      chown 0:0 "$repo" "$repo/.git"; git config --system --add safe.directory "$repo"; \
-    done; install -d -m 0755 /data/input /data/output
+COPY --from=lean /opt/elan /opt/elan
+COPY --from=packages /project/.lake/packages /project/.lake/packages
+RUN set -eu; cd /project; \
+    cp /opt/eureka/examples/core/lean-toolchain .; \
+    cp /opt/eureka/examples/tauceti/lakefile.toml /opt/eureka/examples/tauceti/lake-manifest.json .; \
+    for repo in .lake/packages/*; do git config --system --add safe.directory "$PWD/$repo"; done; \
+    printf 'import Mathlib\nimport TauCeti.Algebra.AddCircle\n#check AddCircle.zsmul_coe_eq_zero\n' | lake env lean --stdin; \
+    install -d -m 0755 /data/input /data/output
 COPY --from=harness /src/harness/target/release/harness /src/harness/target/release/eureka-detector /usr/local/bin/
 # Lake's comparator calls bwrap. Eureka calls both bwrap and systemd-run.
 COPY --from=harness /src/harness/target/release/confine /usr/bin/bwrap
 RUN ln /usr/bin/bwrap /usr/bin/systemd-run
-COPY --from=index --chown=0:0 /tmp/catalog.db /opt/eureka/catalog.db
+RUN harness swarm index --source /project/.lake/packages/mathlib/Mathlib \
+    --source /project/.lake/packages/TauCeti/TauCeti \
+    --exclude FirstProof --exclude 1stProof --output /opt/eureka/catalog.db
 COPY entrypoint.sh /usr/local/bin/first-proof
 ENTRYPOINT ["/usr/bin/tini", "--"]
 CMD ["/bin/sh", "/usr/local/bin/first-proof"]

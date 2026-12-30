@@ -16,6 +16,8 @@ Provide one variable, `API_KEY`, in a separate `secrets.env` via the agreed secu
 
 Use the standard Docker installation on the host. The image needs the kernel's Landlock ABI 4 or later. All build dependencies, including the TeX bundle, are fetched during the build. No GPU, nested Docker daemon, privileged mode, Docker socket or additional mounts are needed.
 
+The build copies only `/project/.lake/packages` from the public [Infinilean snapshot](https://hub.docker.com/r/debganguly/infinilean/tags), pinned by digest in the Dockerfile. This preserves the compiled dependencies of [TauCeti v4.35.0+patch1](https://github.com/TauCetiProject/TauCeti/tree/040e460d13a512f97280ca701265d75f71114490) when upstream caches change. The controller checks each package's Git revision and origin against the [Lake manifest](src/examples/tauceti/lake-manifest.json) before the first model call. All proof workers run inside the submitted container.
+
 ```sh
 sudo docker build -t submitter-run .
 mkdir output
