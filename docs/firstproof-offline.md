@@ -108,7 +108,7 @@ Some questions never get a Lean proof in time. Set `ONESHOT` to also ask the mod
 DEFINITIONS=3 ONESHOT=8 scripts/firstproof-run.sh questions answers
 ~~~
 
-These requests run next to the proof search. [One prompt](../examples/firstproof/oneshot.md) asks for the article. It has to compile offline within 20 pages, and the model gets up to five chances to repair it. Then eight separate sessions [referee it](../examples/firstproof/referee.md). One vote against it ends that attempt. These sessions are quick (low effort). An article with eight votes goes to three referees at full effort, and two of them have to accept it. Last come two [critics](../examples/firstproof/critic.md). Each is told that an expert found a fatal error in the article and looks for it at full effort. If one reports an error, three more sessions [judge the claim](../examples/firstproof/claim.md), and two of them are enough to turn the article down. Then other readers have to [prove its steps](#make-readers-prove-the-steps) themselves. With `DEFINITIONS=3` the author and the referees also see the definition notes. The critics see only the question. The first article that survives becomes the answer, and the swarm keeps working on the question. A Lean proof replaces it.
+These requests run next to the proof search. [One prompt](../examples/firstproof/oneshot.md) asks for the article. It has to compile offline within 20 pages, and the model gets up to five chances to repair it. Then eight separate sessions [referee it](../examples/firstproof/referee.md). One vote against it ends that attempt. These sessions are quick (low effort). An article with eight votes goes to three referees at full effort, and two of them have to accept it. Three more ignore the proofs and check that the article [gives what the question asks for](../examples/firstproof/answered.md). Two of them can turn it down. Then come two [critics](../examples/firstproof/critic.md). Each is told that an expert found a fatal error in the article and looks for it at full effort. If one reports an error, three more sessions [judge the claim](../examples/firstproof/claim.md), and two of them are enough to turn the article down. Then other readers have to [prove its steps](#make-readers-prove-the-steps) themselves. With `DEFINITIONS=3` the author and the referees also see the definition notes. The critics see only the question. The first article that survives becomes the answer, and the swarm keeps working on the question. A Lean proof replaces it.
 
 Set `REVISIONS=2` to give a rejected article a second and a third chance. Its author [gets the report](../examples/firstproof/revise.md) and writes a better article, which goes through all of the checks again.
 
@@ -186,6 +186,12 @@ Some wrong articles are turned down only in the last row, because that test lack
 This is no guarantee. A later rehearsal published another article with the same false step. The readers who have to prove a step accept it, and GLM-5.3-Flash rejects it in four of ten readings.
 
 The author does not get to revise an article that the second model turned down. I let the author revise 10 wrong ones with the reports of GLM-5.3. All 20 new versions were still wrong, and the second model accepted some of them.
+
+## Check that the article answers the question
+
+A correct article can still miss the question. In one rehearsal the question asked for a closed form, and the published answer was an infinite series that nobody had summed. The referees' instructions cover this case, and all eleven referees accepted it. So three readers at full effort look at nothing else. They list what the question asks for and quote the sentence that delivers each item.
+
+On the 102 articles and answers from the test of the proofs above and on four more published answers, two of the three turned down none of 64 right articles and five of 40 wrong ones, among them that answer. At low effort, two of five turned down two right articles.
 
 ## Limits of the readers
 

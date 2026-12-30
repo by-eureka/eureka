@@ -18,23 +18,24 @@ accepted only if it compiles offline, has at most 20 pages, and eight separate r
 vote against it is enough. With --papers DIR the results that it cites are then looked up on arXiv, and a published
 statement that contradicts the cited one turns it down. Three readers of each paper that it quotes check whether the
 paper proves the result in the case where the article uses it, and two of them can turn it down. Then up to three
-referees read it at full effort, and two of them have to accept it. Then two critics are told that it contains a fatal
+referees read it at full effort, and two of them have to accept it. Three more ignore the proofs and compare the result
+with what the question asks for, and two of them can turn it down. Then two critics are told that it contains a fatal
 error and look for it. They see neither notes nor papers, because readers trust a quote even where the paper words a
 definition loosely. Three checkers judge what a critic reports, and two of them are enough to turn the article down.
 Then three readers have to write out the proof of the hardest step, and others get one lemma each and see nothing else.
-The article is turned down if two cannot prove the hardest step, or two cannot prove the same lemma.
-With --second-model ID that model, at the same endpoint, reads the article last, five times, and two votes against it
-are enough. A model often believes its own false step, and another one may not. Its author gets no second try with that
-article. If the second model does not reply for an hour, the article counts without it. Once three articles have failed
-these last two checks, the question gets no answer in plain language. With --revisions N the author gets the report on a rejected article and
-writes a better article, up to N times, and each version goes through all of these checks. With --rounds N the work on a
-question goes on after all of its samples have failed: two teams write notes on what the failed articles establish and
-what is missing, eight new articles per team start from the notes, and the next notes from those articles. No referee
-sees these notes. Lean checks none of this. OUT/accepted gets the first accepted article of each question, which also
-ends the work on it. With --notes DIR and --papers DIR the author and the readers also get the definitions and the
-published results. The referees at full effort wait for the search for papers to end, at most --papers-wait seconds
-after the start, because a paper can show that a note is wrong. At most --jobs samples run at once. After two hours a
-local server that has fewer than 64 requests gets more of them.
+The article is turned down if two cannot prove the hardest step, or two cannot prove the same lemma. With --second-
+model ID that model, at the same endpoint, reads the article last, five times, and two votes against it are enough. A
+model often believes its own false step, and another one may not. Its author gets no second try with that article. If
+the second model does not reply for an hour, the article counts without it. Once three articles have failed these last
+two checks, the question gets no answer in plain language. With --revisions N the author gets the report on a rejected
+article and writes a better article, up to N times, and each version goes through all of these checks. With --rounds N
+the work on a question goes on after all of its samples have failed: two teams write notes on what the failed articles
+establish and what is missing, eight new articles per team start from the notes, and the next notes from those
+articles. No referee sees these notes. Lean checks none of this. OUT/accepted gets the first accepted article of each
+question, which also ends the work on it. With --notes DIR and --papers DIR the author and the readers also get the
+definitions and the published results. The referees at full effort wait for the search for papers to end, at most
+--papers-wait seconds after the start, because a paper can show that a note is wrong. At most --jobs samples run at
+once. After two hours a local server that has fewer than 64 requests gets more of them.
 
 "lean" watches FILE, the results.json of the swarm, until it is stopped. Lean can prove a statement that leaves out a
 condition, and then the proof is worthless. For each article with a Lean proof, N readers at full effort compare the
@@ -67,7 +68,7 @@ BLANK = (PROMPTS / 'blank.tex').read_text()
 PREAMBLE = BLANK[:BLANK.index('No solution claimed.')].strip()
 REPAIRS = 5
 STRICT, CRITICS, CHECKERS = 3, 2, 3
-LEMMAS, ALONE, STEPS = 8, 2, 3
+ASKED, LEMMAS, ALONE, STEPS = 3, 8, 2, 3
 SECOND, AGAINST, DOUBTS, PATIENCE = 5, 2, 3, 3600
 SECOND_EFFORT = 'high'
 PROVERS, LAST = 'readers who had to prove a step', 'the second model'
@@ -431,6 +432,12 @@ def objection(args, model, work, parts, name, question):
     against = [reply for reply in replies if not says(reply, 'VERDICT', 'accept')]
     if len(against) * 2 > STRICT:
         return 'the referees at full effort', against[0]
+    if not settled(args, name):
+        with ThreadPoolExecutor(ASKED) as pool:
+            replies = [*pool.map(lambda k: full(f'asked-{k}', 'answered.md', parts['question']), range(ASKED))]
+        against = [reply for reply in replies if says(reply, 'ANSWER', 'incomplete')]
+        if len(against) * 2 > ASKED:
+            return 'readers who compared it with the question', against[0]
     if not settled(args, name):
         with ThreadPoolExecutor(CRITICS) as pool:
             for number, claim in enumerate(pool.map(attack, range(CRITICS)), 1):

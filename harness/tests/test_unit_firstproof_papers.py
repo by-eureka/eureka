@@ -274,7 +274,7 @@ class Papers(unittest.TestCase):
                 ask.answer(args, ask.Model(args), 'a.tex', 0)
             self.assertTrue((args.out / 'accepted/a.tex').exists())
             seen = {name.partition('-')[0]: papers for name, papers in prompts if name != 'reply'}
-            self.assertEqual(seen, {'vote': False, 'cited': False, 'strict': ends, 'critic': False, 'split': ends, 'step': ends})
+            self.assertEqual(seen, {'vote': False, 'cited': False, 'strict': ends, 'asked': ends, 'critic': False, 'split': ends, 'step': ends})
             self.assertGreaterEqual(len(waited), 3)
 
     def test_the_readers_see_papers_that_came_while_the_author_wrote(self):

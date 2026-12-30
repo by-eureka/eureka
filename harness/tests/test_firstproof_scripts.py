@@ -307,14 +307,14 @@ class Run(Scripts):
                 if body['model'] == 'gone':
                     return self.send_error(404)
                 prompt = body['messages'][0]['content']
-                task = next((task for task in ('Split the submission', 'LEMMA: proved', 'STEP: complete') if task in prompt), '')
+                task = next((task for task in ('Split the submission', 'LEMMA: proved', 'STEP: complete', 'ANSWER: complete') if task in prompt), '')
                 if task:
                     test.proofs.append((task, body['reasoning_effort'], prompt))
                     label, _, passes = task.partition(': ')
                     number = sum(kind in ('write', 'revise') for kind, _, _ in test.prompts) - 1
                     with lock:
                         words = test.unproved[number] if number < len(test.unproved) else []
-                        verdict = next((words.remove(word) or 'gap' for word in words if word in prompt), passes)
+                        verdict = next((words.remove(word) or ('incomplete' if label == 'ANSWER' else 'gap') for word in words if word in prompt), passes)
                     return self.answer(f'{label}: {verdict}\nThe proof stops here.' if passes else '\n'.join(
                         f'<lemma name="Lemma {k}">\n<statement>\nLemma {k}.\n</statement>\n<proof>\nClear.\n</proof>\n</lemma>' for k in (1, 2)))
                 kind = ('lean' if '<theorem>' in prompt else 'team' if '<attempt ' in prompt else 'revise' if '<report>' in prompt else 'check' if '<claim>' in prompt else 'critic' if 'ERROR: found' in prompt
@@ -464,10 +464,23 @@ class Run(Scripts):
         self.assertEqual([('Lemma 2' in report, 'The proof stops here.' in report) for report in reports], [(True, True), (False, True)])
         tasks = [(task, effort) for task, effort, _ in self.proofs]
         self.assertEqual({task: tasks.count(task) for task in tasks}, {
-            ('Split the submission', 'low'): 3, ('LEMMA: proved', 'max'): 3 + 2 + 3, ('STEP: complete', 'max'): 9})
+            ('Split the submission', 'low'): 3, ('LEMMA: proved', 'max'): 3 + 2 + 3, ('STEP: complete', 'max'): 9,
+            ('ANSWER: complete', 'max'): 9})
         # A reader of one lemma sees neither the question nor the rest of the article.
         self.assertFalse(any('Question a.tex?' in prompt or 'proof.' in prompt.partition('<lemma>')[2]
                              for task, _, prompt in self.proofs if task == 'LEMMA: proved'))
+
+    def test_an_article_has_to_give_what_the_question_asks_for(self):
+        self.prepare(model=False)
+        self.questions.joinpath('b c.tex').unlink()
+        endpoint = self.chat(BLANK.replace('No solution claimed.', 'A proof.'), ['accept'] * 16)
+        self.unproved.extend([['ANSWER'] * 2, ['ANSWER']])
+        self.env |= {'ONESHOT': '1', 'REVISIONS': '1'}
+        self.run_script(*endpoint, MODE='crash')
+        log = (self.work / 'oneshot.log').read_text()
+        self.assertIn('a.tex 0 turned down by readers who compared it with the question', log)
+        self.assertIn('a.tex 0 revision 1 accepted', log)
+        self.assertEqual([kind for kind, _, _ in self.prompts].count('critic'), 2)  # none for the first article
 
     def test_the_author_of_a_new_article_can_repair_a_step_that_readers_could_not_prove(self):
         self.prepare(model=False)
