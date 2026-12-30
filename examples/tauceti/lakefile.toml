@@ -1,0 +1,9 @@
+name = "beam_tauceti"
+
+[[lean_lib]]
+name = "Proofs"
+
+[[require]]
+name = "TauCeti"
+git = "https://github.com/TauCetiProject/TauCeti.git"
+rev = "040e460d13a512f97280ca701265d75f71114490"

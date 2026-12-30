@@ -24,8 +24,15 @@ pub fn mcp(sandbox: &Sandbox) -> tokio::process::Command {
 
 /// Check the trusted dependency snapshot before creating attempts or spending tokens.
 pub fn validate_packages(template: &Path, packages: &Path) -> Result<()> {
-    let manifest: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(template.join("lake-manifest.json"))?)?;
+    validate_package_manifest(
+        &std::fs::read(template.join("lake-manifest.json"))?,
+        packages,
+    )
+}
+
+/// Swarm profiles embed the same manifest that a standalone project puts on disk.
+pub fn validate_package_manifest(manifest: &[u8], packages: &Path) -> Result<()> {
+    let manifest: serde_json::Value = serde_json::from_slice(manifest)?;
     let entries = manifest["packages"]
         .as_array()
         .context("manifest packages must be an array")?;
@@ -38,7 +45,8 @@ pub fn validate_packages(template: &Path, packages: &Path) -> Result<()> {
         let path = packages.join(name);
         ensure!(
             path.is_dir(),
-            "prepared package {name} is missing; run scripts/setup-runtime.sh"
+            "prepared package {name} is missing from {}. Check --packages and the selected library",
+            packages.display()
         );
         if entry["type"] == "git" {
             let expected = entry["rev"]
@@ -58,6 +66,23 @@ pub fn validate_packages(template: &Path, packages: &Path) -> Result<()> {
                         .eq(["", expected]),
                 "prepared package {name} does not match manifest revision {expected}; extract matching packages"
             );
+            // Lake updates origin even at the right revision. A .git suffix
+            // alone can trigger a write to the read-only packages mount.
+            // Relative paths are resolved inside the workspace by Lake.
+            if let Some(url) = entry["url"].as_str().filter(|s| s.contains("://")) {
+                let remote = Command::new("git")
+                    .env("GIT_CONFIG_NOSYSTEM", "1")
+                    .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                    .arg("-C")
+                    .arg(&path)
+                    .args(["remote", "get-url", "origin"])
+                    .output()?;
+                ensure!(
+                    remote.status.success() && remote.stdout.trim_ascii_end() == url.as_bytes(),
+                    "prepared package {name} has a different origin than the Lake manifest. \
+                     Choose the --packages directory for this library"
+                );
+            }
         }
     }
     Ok(())

@@ -212,6 +212,31 @@ fn preparing_a_refutation_changes_only_the_generated_project_and_declared_target
 }
 
 #[test]
+fn a_refutation_rechecks_imported_theorems_but_cannot_negate_them() {
+    let mut p = Project::new();
+    p.config["theorem_names"] = json!(["Math.α", "support"]);
+    p.save();
+    crate::proof_files::Manifest::WithImports {
+        files: vec!["Proofs/Solution.lean".into()],
+        contracts: vec!["Proofs/Support.lean".into()],
+        imported_theorems: vec!["support".into()],
+    }
+    .write(p.root())
+    .unwrap();
+    assert!(refutation_template(p.root(), Some("support")).is_err());
+    let scratch = refutation_template(p.root(), None).unwrap();
+    let root = scratch.path().join("project");
+    let config: Value =
+        serde_json::from_slice(&fs::read(root.join("config.json")).unwrap()).unwrap();
+    assert_eq!(
+        config["theorem_names"],
+        json!(["EurekaRefutation.refutation", "support"])
+    );
+    let challenge = fs::read_to_string(root.join("Proofs/EurekaRefutationChallenge.lean")).unwrap();
+    assert!(challenge.contains("¬ (type_of% @_root_.«Math».«α»)"));
+}
+
+#[test]
 fn refutations_require_one_unambiguous_theorem_and_preserve_existing_modules() {
     let mut p = Project::new();
     p.config["theorem_names"] = json!(["one", "two"]);
@@ -419,6 +444,33 @@ fn multi_file_rust_pool_exports_a_reference_without_a_proof_manifest() {
         args.windows(2)
             .any(|a| a == [json!("--challenge-from-export"), json!(reference)])
     );
+}
+
+#[test]
+fn a_swarm_proof_with_a_partial_helper_is_rejected_before_the_comparator_runs() {
+    use worktrees::{Error, RelPath};
+    let p = Project::new();
+    let mut v = process_verifier(&p);
+    v.for_release = true;
+    fs::write(p.dir.path().join("tool bin/mode"), "accept").unwrap();
+    let options = worktrees::Options::default();
+    let pool = Pool::create(p.root(), p.dir.path(), options, std::sync::Arc::new(v)).unwrap();
+    let task = pool
+        .task(RelPath::new("Proofs/Solution.lean").unwrap())
+        .unwrap();
+    let proof = "theorem goal : True := trivial\n";
+    let verify = |name: &str, text: &str| {
+        let mut attempt = task.attempt(name).unwrap();
+        attempt.write(text.as_bytes()).unwrap();
+        attempt.freeze().unwrap().verify()
+    };
+    let helper = "partial def search (n : Nat) : Nat := search (n + 1)";
+    let Err(Error::Rejected(report)) = verify("helper", &format!("{proof}\n{helper}\n")) else {
+        panic!("expected a rejection")
+    };
+    assert!(report.starts_with(&format!("Proofs/Solution.lean:3: `{helper}`")));
+    assert!(!p.dir.path().join("tool bin/invocations").exists());
+    assert!(verify("clean", proof).is_ok());
 }
 
 #[test]

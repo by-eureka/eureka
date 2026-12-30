@@ -54,6 +54,7 @@ pub async fn context(dir: &Path) -> Ctx {
     Ctx {
         id: "lead".into(),
         role: Role::Lead,
+        peer: None,
         root,
         proof_files: vec![target.clone(), RelPath::new("Helper.lean").unwrap()],
         target,

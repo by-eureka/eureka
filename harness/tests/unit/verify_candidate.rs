@@ -13,6 +13,7 @@ enum Reply {
     Accepted,
     Rejected,
     Unavailable,
+    Unmounted,
     Panicked,
 }
 
@@ -37,6 +38,11 @@ impl Verifier for ScriptedVerifier {
             Reply::Accepted => Ok("both files checked".into()),
             Reply::Rejected => Err(VerifyError::Rejected("unfinished declaration".into())),
             Reply::Unavailable => Err(std::io::Error::other("service unavailable").into()),
+            Reply::Unmounted => Err(std::io::Error::other(
+                "bwrap: Can't bind mount /oldroot/ on /newroot/: Unable to apply mount flags: \
+                 remount \"/newroot/tmp/containerd-mount1\": Invalid argument",
+            )
+            .into()),
             Reply::Panicked => panic!("verifier task interrupted"),
         }
     }
@@ -120,7 +126,7 @@ async fn check_rounds(replies: &'static [Reply], messages: &[&str], blocked_repo
             assert_sources(&task.publish(verified).unwrap().published().root());
         }
         Reply::Rejected => assert!(matches!(result, Err(Error::Rejected(_)))),
-        Reply::Unavailable | Reply::Panicked => {
+        Reply::Unavailable | Reply::Unmounted | Reply::Panicked => {
             assert!(matches!(result, Err(Error::VerifierFailed(_))))
         }
     }
@@ -171,6 +177,25 @@ async fn persistent_failures_stop_after_two_recorded_rounds() {
         false,
     )
     .await;
+}
+
+#[tokio::test]
+async fn a_sandbox_that_lost_a_mount_gets_more_rounds() {
+    use Reply::{Accepted, Unavailable, Unmounted};
+    let lost = "containerd-mount1";
+    check_rounds(
+        &[Unmounted, Unmounted, Unmounted, Accepted],
+        &[lost, lost, lost, "both files checked"],
+        false,
+    )
+    .await;
+    check_rounds(
+        &[Unmounted, Unavailable],
+        &[lost, "service unavailable"],
+        false,
+    )
+    .await;
+    check_rounds(&[Unmounted; 6], &[lost; 6], false).await;
 }
 
 #[tokio::test]

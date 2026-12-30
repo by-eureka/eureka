@@ -159,6 +159,29 @@ fn restoring_a_snapshot_keeps_original_modes_and_untouched_files() {
 }
 
 #[test]
+fn preparing_a_verifier_does_not_consume_a_live_attempt_or_publish_a_proof() {
+    let f = Fixture::new();
+    let pool = f.pool();
+    let t = task(&pool);
+    let mut attempt = t.attempt("worker").unwrap();
+    attempt.write(b"private edit").unwrap();
+    t.clone().prepare_verifier().unwrap();
+    assert!(t.winner().unwrap().is_none());
+    assert_eq!(
+        fs::read(pool.store().join("source/Solution.lean")).unwrap(),
+        b"original"
+    );
+    attempt.write(b"final proof").unwrap();
+    let published = t
+        .publish(attempt.freeze().unwrap().verify().unwrap())
+        .unwrap();
+    assert_eq!(
+        fs::read(published.published().file()).unwrap(),
+        b"final proof"
+    );
+}
+
+#[test]
 fn a_transient_verifier_failure_keeps_the_frozen_candidate_retryable() {
     use std::error::Error as _;
     use std::sync::atomic::AtomicBool;

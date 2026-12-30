@@ -32,6 +32,38 @@ This guide follows `dev`. For a stable installation, use the [instructions on ma
 
 To have a model **find** a proof, [prepare the Docker runtime](harness/deploy/README.md#setup) and [start a proof run](docs/runs.md#start-a-proof-run). The same independent check decides whether a candidate can be published.
 
+## Start from a question in LaTeX
+
+With the dev runtime ready and `DEEPSEEK_API_KEY` exported, give the swarm one self-contained question per file. For example, try a question whose answer is negative.
+
+~~~bash
+scripts/build.sh --detector
+source scripts/env.sh
+mkdir -p runs/questions
+echo 'If $p$ and $q$ are primes, must $p^2+q^2$ be even?' > runs/questions/primes.tex
+"$HARNESS" swarm latex --input runs/questions/primes.tex --run runs/primes \
+  --packages "$PACKAGES" --image "$BEAM_IMAGE" --model deepseek-flash --effort low --logprobs=false
+~~~
+
+Read `runs/primes/results.json`. A `verified` entry links the statement review, checked Lean project and independent audit. Lean checks the proof against the locked statement. To have a fresh reader compare the entire proof with the question before release, add [`--review-proof`](docs/swarm.md#check-the-answer-against-the-question). Inspect both decisions. The translation still needs mathematical judgment.
+
+[Review a statement before spending time on proofs](docs/swarm.md#start-from-latex) · [Fetch the First Proof questions](examples/firstproof/README.md)
+
+## Run a repository swarm
+
+A swarm gives different parts of a repository to separate Lean workers. After setting up the [dev runtime](harness/deploy/README.md#setup) and exporting your model key, generate a small plan from this checkout and run it.
+
+~~~bash
+source scripts/env.sh
+mkdir -p runs
+"$HARNESS" swarm plan --repo . --revision HEAD --prefix examples/core/Proofs \
+  --extension lean --output runs/plan.json
+"$HARNESS" swarm --repo . --plan runs/plan.json --run runs/swarm \
+  --packages "$PACKAGES" --image "$BEAM_IMAGE" --jobs 2 --logprobs=false
+~~~
+
+Each worker gets source lines from the pinned commit and its own Lean workspace. Read `runs/swarm/report.json` for the results and unfinished tasks. [Plan your own repository, add contracts, inspect messages or resume a run](docs/swarm.md).
+
 ## Find a guide
 
 | I want to… | Start here |

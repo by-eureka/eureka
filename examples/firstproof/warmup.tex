@@ -1,0 +1,121 @@
+% Build this trusted sample once to populate Tectonic's offline cache.
+\documentclass[11pt]{article}
+\usepackage[margin=1in]{geometry}
+\usepackage{amsmath,amssymb,amsthm}
+\newtheorem{theorem}{Theorem}
+\newtheorem{lemma}[theorem]{Lemma}
+\theoremstyle{definition}
+\newtheorem{definition}[theorem]{Definition}
+\theoremstyle{remark}
+\newtheorem{remark}[theorem]{Remark}
+\begin{document}
+% A title uses sizes and math fonts that the body never touches.
+\title{A Sum of Squares \textit{and} \textbf{Bounds} on \(\mathbb{R}^n_{k_1}\) for \(\alpha\le\sum_i\mathcal{A}_i\)}
+\author{Anonymous \and \textit{A.} \textbf{B.}}
+\date{January 1}
+\maketitle
+\begin{abstract}
+A \textbf{bold}, \emph{italic}, \textsc{small}, \textsf{sans} and \texttt{typed} abstract with
+\(\sum_{i=1}^n x_i^2\ge\mathbb{E}[X]_{\mathbf{v}}\) and \(\mathfrak{g}\subseteq\mathcal{F}\).
+\end{abstract}
+\tableofcontents
+\section{Numbered \(\mathbb{Z}^n_i\): \textit{statement} of \texttt{A}}
+\subsection{Numbered \(\alpha_i^2\) and \emph{emphasis}}
+\subsubsection{Numbered \(\mathcal{A}_i\)}
+\paragraph{Case \(k=1\).}
+\section*{A sum of squares}
+\begin{theorem}
+Let \(x_1,\ldots,x_n\in\mathbb{R}\), where \(n\in\mathbb{N}\). Then
+\[
+  \left(\sum_{i=1}^n x_i\right)^2 \leq n\sum_{i=1}^n x_i^2.
+\]
+\end{theorem}
+\begin{proof}
+Expand \(\sum_{i<j}(x_i-x_j)^2\). The result is the difference
+between the right and left sides.
+\end{proof}
+\noindent\textbf{Equality} holds if all entries of \(\mathbf{x}\) are equal.
+\emph{This document exercises only the compiler.}
+% Tectonic fetches many fonts only when a glyph is actually used.
+\subsection*{Common notation}
+\[
+  \mathcal A_{i_j}^{2^k}\quad \mathbb Q_{\mathbb Z}\quad
+  \mathbf{a}_{\mathbf{b}}\quad\implies\quad\sum_{i=1}^k 2^{i^j}
+  \quad\checkmark\quad \underset{u\sim v}{\max}\, f(u)
+\]
+\[
+  (\boldsymbol{\alpha}+\mathsf{B}+\mathfrak{g})^{\mathsf T}
+  \quad \mathcal{A}_{\mathfrak p}\quad
+  \mathbb{Z}^{\mathbb Z}\quad\varnothing\quad A_{\boldsymbol{\beta}}^{\mathbf{*}}
+\]
+\newcommand{\sample}{%
+  \textsc{Sample} \texttt{A} \textsf{B} \textbf{C} \textit{D}
+  \(1+\mathbf v_i+\mathbb E[X^2]+\sum_i x_i\)
+  % Each alphabet in text, script and scriptscript style at the current size.
+  \(x_{i_j}+1_{2_3}+\mathcal{A}_{\mathcal{B}_{\mathcal{C}}}+\mathbf{a}_{\mathbf{b}_{\mathbf{c}}}
+  +\mathbb{E}_{\mathbb{F}_{\mathbb{G}}}+\mathfrak{g}_{\mathfrak{h}_{\mathfrak{k}}}
+  +\mathsf{T}_{\mathsf{S}_{\mathsf{R}}}+\mathit{ab}_{\mathit{c}_{\mathit{d}}}+\mathtt{a}_{\mathtt{b}_{\mathtt{c}}}
+  +\boldsymbol{\alpha}_{\boldsymbol{\beta}_{\boldsymbol{\gamma}}}+\boldsymbol{\nabla}_{\boldsymbol{\nabla}_{\boldsymbol{\nabla}}}
+  +\lesssim_{\lesssim_{\lesssim}}\nmid_{\nmid_{\nmid}}\to_{\to_{\to}}
+  \bigl(\Bigl(\biggl(\Biggl(\sqrt{\textstyle\int\bigoplus x}\Biggr)\biggr)\Bigr)\bigr)\)\par}
+\newcommand{\samples}{\sample{\bfseries\sample}{\itshape\sample}{\bfseries\itshape\sample}{\slshape\sample}{\boldmath\sample}}
+{\tiny\samples}
+{\scriptsize\samples}
+{\footnotesize\samples}
+{\small\samples}
+\samples
+{\large\samples}
+{\Large\samples}
+{\LARGE\samples}
+{\huge\samples}
+{\Huge\samples}
+\begin{definition}A \emph{definition} with \(\mathbb{F}_q\) \cite{key}.\end{definition}
+\begin{lemma}[Named \(L^2\) bound]\label{l}An italic statement with 1, 2 and \textup{(i)}.\end{lemma}
+\begin{remark}See Lemma~\ref{l} and \eqref{e}.\end{remark}
+\begin{enumerate}\item[(i)] One \begin{itemize}\item Two \begin{itemize}\item Three\end{itemize}\end{itemize}\end{enumerate}
+\begin{equation}\label{e}\tag{\(*\)}
+  \iint_D\oint\prod_{j}\bigcup_k\bigoplus_l\Bigl(\frac{\partial f}{\partial x}\Bigr)\,\widehat{ABC}\,\widetilde{xyz}\,\overline{D}
+  \;\lesssim\;\nmid\;\ltimes\;\rightsquigarrow\;\hookrightarrow\;\mapsto\;\longrightarrow\;\asymp\;\bot\;\dagger\;\ell\;\hbar\;\Re\;\aleph\;\nabla
+\end{equation}
+\begin{align*}\begin{pmatrix}a&b\\c&d\end{pmatrix}&=\begin{cases}1&x>0\\0&\text{else}\end{cases}\quad\left\lfloor\frac{\frac{a}{b}}{\frac{c}{d}}\right\rfloor\left\langle\begin{matrix}1\\2\\3\\4\\5\end{matrix}\right\rangle\end{align*}
+\begin{tabular}{|l|r|}\hline a & \textbf{b}\\\hline\end{tabular}
+\begin{quote}``Quoted'' text --- with -- dashes, H\"older, \'Etale, \o, \ss, \S1 and \P.\end{quote}
+\par\textbf{\textit{Notation}}\footnote{A footnote with \(\alpha_1=0\).}
+\newcommand{\indices}{\(P_{\text{in}}^{\text{out}}(X_{\alpha_{\text{min}}})\)}
+\indices\quad\emph{\indices}\quad\textbf{\indices}
+\[
+  A_{i\in I_{j\in J}}^{\mathbb R^{\mathbb N}}
+  \quad B^{i\ge j^{\pm 1}} \quad
+  C^{\mathcal{A}_{\mathcal{B}}}_{\mathbf{u}_{\mathbf{v}}}
+\]
+\[
+   \underbrace{S_1 + \cdots + S_n}_{n\text{ summands}}\quad
+   \binom{a+b}{c}\qquad a\xrightarrow{\sim} b\quad\text{and}\quad
+   \frac{\mathbb{E}[X^2]}{\sqrt{1+x^2}}\ge 0.
+\]
+% One glyph from every font of the families above, because the samples cannot cover each use. For example,
+% a sum inside an exponent needs cmex8.
+\makeatletter
+\@for\name:=%
+  cmb10,cmbsy5,cmbsy6,cmbsy7,cmbsy8,cmbsy9,cmbsy10,cmbx5,cmbx6,cmbx7,cmbx8,cmbx9,cmbx10,cmbx12,cmbxsl10,cmbxti10,%
+  cmcsc8,cmcsc9,cmcsc10,cmdunh10,cmex7,cmex8,cmex9,cmex10,cmitt10,cmmi5,cmmi6,cmmi7,cmmi8,cmmi9,cmmi10,cmmi12,%
+  cmmib5,cmmib6,cmmib7,cmmib8,cmmib9,cmmib10,cmr5,cmr6,cmr7,cmr8,cmr9,cmr10,cmr12,cmr17,cmsl8,cmsl9,cmsl10,cmsl12,%
+  cmsltt10,cmss8,cmss9,cmss10,cmss12,cmss17,cmssbx10,cmssdc10,cmssi8,cmssi9,cmssi10,cmssi12,cmssi17,cmsy5,cmsy6,%
+  cmsy7,cmsy8,cmsy9,cmsy10,cmtcsc10,cmti7,cmti8,cmti9,cmti10,cmti12,cmtt8,cmtt9,cmtt10,cmtt12,cmu10,cmvtt10,eufb5,%
+  eufb7,eufb10,eufm5,eufm7,eufm10,msam5,msam7,msam10,msbm5,msbm7,msbm10%
+\do{{\font\one=\name\relax\one\char80 }\penalty0 }
+% The same for text: every family, weight, shape and size. Text in a subscript goes down to 5 points.
+\@for\family:=\rmfamily,\sffamily,\ttfamily\do{%
+  \@for\weight:=\mdseries,\bfseries\do{%
+    \@for\shape:=\upshape,\itshape,\slshape,\scshape\do{%
+      \@for\size:=5,6,7,8,9,10,10.95,12,14.4,17.28,20.74,24.88\do{%
+        {\fontsize{\size}{\size}\family\weight\shape Ab1\textdegree\textbullet\ }}}}}
+\makeatother
+\[2^{\sum_i x_i^{\sum_j y_j}}\]
+\begin{verbatim}
+No input from a model is used during setup.
+\end{verbatim}
+\begin{thebibliography}{9}
+\bibitem{key} A. Author, \emph{Title}, \textbf{12} (2026), 1--20.
+\end{thebibliography}
+\end{document}

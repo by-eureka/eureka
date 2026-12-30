@@ -267,6 +267,12 @@ pub trait Verifier: Send + Sync {
     /// Include checker version, toolchain/dependency identities, theorem set,
     /// challenge configuration, and axiom policy. Must remain stable.
     fn policy_id(&self) -> &str;
+    /// Optionally precompute trusted inputs from the immutable baseline.
+    /// Concurrent calls for the same pool must be safe. Verification must
+    /// still work when a caller skips this step.
+    fn prepare(&self, _pool: &Pool) -> io::Result<()> {
+        Ok(())
+    }
     fn verify(&self, input: &Verification<'_>) -> Result<String, VerifyError>;
 }
 
@@ -651,6 +657,11 @@ pub struct Task {
 }
 
 impl Task {
+    /// Use the policy and baseline bound to this task, outside any attempt.
+    pub fn prepare_verifier(&self) -> io::Result<()> {
+        self.pool.0.verifier.prepare(&self.pool)
+    }
+
     pub fn target(&self) -> &RelPath {
         &self.target
     }

@@ -1,5 +1,6 @@
 //! Trusted submission scope and the on-disk form used by restart and reverification.
 use anyhow::{Context, Result, ensure};
+use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -8,44 +9,112 @@ use worktrees::{Frozen, RelPath, Task, read_beneath};
 pub const MAX_FILE: u64 = 4 * 1024 * 1024;
 pub type Sources = BTreeMap<RelPath, String>;
 
+// Both editable files and fixed imports are existing, ordinary Lean modules.
+// Pool::create rejects symlinks and oversized inputs when capturing the template.
+fn lean_source(root: &Path, name: &str, challenge: &str) -> Result<RelPath> {
+    let path = RelPath::new(name)?;
+    ensure!(
+        name.ends_with(".lean") && !path.as_path().ends_with("lakefile.lean") && name != challenge,
+        "protected or invalid proof path: {path}"
+    );
+    ensure!(
+        root.join(path.as_path()).is_file(),
+        "missing proof file {path}"
+    );
+    Ok(path)
+}
+
+/// The worker and the comparator both import the same module names. Only
+/// the private challenge build replaces an implementation with its contract.
+#[derive(Deserialize, Serialize)]
+#[serde(untagged, deny_unknown_fields)]
+pub enum Manifest {
+    Files(Vec<String>),
+    WithImports {
+        files: Vec<String>,
+        contracts: Vec<String>,
+        /// These comparator targets belong to the imports. Retain them
+        /// when replacing a local conjecture by its negation.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        imported_theorems: Vec<String>,
+    },
+}
+
+impl Manifest {
+    fn read(root: &Path) -> Result<Option<Self>> {
+        match std::fs::read(root.join("proof-files.json")) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            data => Ok(Some(
+                serde_json::from_slice(&data?).context("invalid proof-files.json")?,
+            )),
+        }
+    }
+
+    pub fn write(&self, root: &Path) -> Result<()> {
+        let path = root.join("proof-files.json");
+        std::fs::write(&path, serde_json::to_vec_pretty(self)?)
+            .with_context(|| format!("write {}", path.display()))
+    }
+
+    pub fn imported_theorems(&self) -> &[String] {
+        match self {
+            Self::Files(_) => &[],
+            Self::WithImports {
+                imported_theorems, ..
+            } => imported_theorems,
+        }
+    }
+
+    pub(crate) fn retarget(root: &Path, target: String) -> Result<Self> {
+        let mut manifest = Self::read(root)?.unwrap_or_else(|| Self::Files(vec![]));
+        let (Self::Files(files) | Self::WithImports { files, .. }) = &mut manifest;
+        *files = vec![target];
+        manifest.write(root)?;
+        Ok(manifest)
+    }
+
+    /// Called on a fresh, unmodified pool snapshot before executing any
+    /// candidate code. Contract files are inert data in all worker projects.
+    pub(crate) fn restore_contracts(root: &Path, challenge: &str) -> Result<()> {
+        let Some(Self::WithImports {
+            files, contracts, ..
+        }) = Self::read(root)?
+        else {
+            return Ok(());
+        };
+        for name in contracts {
+            let path = lean_source(root, &name, challenge)?;
+            ensure!(!files.contains(&name), "editable import: {name}");
+            let dest = root.join(path.as_path());
+            std::fs::rename(dest.with_extension("lean.contract"), &dest)
+                .with_context(|| format!("restore contract for {name}"))?;
+        }
+        Ok(())
+    }
+}
+
 /// Without a manifest, preserve the existing single-file CLI.
 pub fn scope(
     template: &Path,
     requested_primary: Option<&str>,
     challenge: &str,
 ) -> Result<(RelPath, BTreeSet<RelPath>)> {
-    let manifest = template.join("proof-files.json");
-    let data = match std::fs::read(manifest) {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+    let names = match Manifest::read(template)? {
+        None => {
             return Ok((
                 RelPath::new(requested_primary.unwrap_or("Proofs/Solution.lean"))?,
                 BTreeSet::new(),
             ));
         }
-        result => result?,
+        Some(Manifest::Files(files) | Manifest::WithImports { files, .. }) => files,
     };
-    let names: Vec<String> = serde_json::from_slice(&data).context("invalid proof-files.json")?;
     let first = names
         .first()
         .context("proof-files.json must name at least one file")?;
     let primary = RelPath::new(requested_primary.unwrap_or(first))?;
     let mut files = BTreeSet::new();
     for name in names {
-        let path = RelPath::new(&name)?;
-        ensure!(
-            name.ends_with(".lean")
-                && path
-                    .as_path()
-                    .file_name()
-                    .is_some_and(|n| n != "lakefile.lean")
-                && name != challenge,
-            "protected or invalid proof path: {path}"
-        );
-        // Pool::create rejects symlinks and oversized inputs when it captures the template.
-        ensure!(
-            template.join(path.as_path()).is_file(),
-            "missing proof file {path}"
-        );
+        let path = lean_source(template, &name, challenge)?;
         ensure!(files.insert(path), "duplicate proof path: {name}");
     }
     ensure!(

@@ -15,6 +15,7 @@ use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 pub struct Trace {
+    agent: Option<crate::coordination::Agent>,
     // Locked per line so concurrent attempts don't interleave.
     file: Mutex<File>,
     error: Mutex<Option<String>>,
@@ -39,8 +40,14 @@ impl Trace {
             .open(path)?;
         Ok(Self {
             file: Mutex::new(file),
+            agent: None,
             error: Mutex::new(None),
         })
+    }
+
+    pub fn with_agent(mut self, agent: Option<crate::coordination::Agent>) -> Self {
+        self.agent = agent;
+        self
     }
 
     /// `event` doesn't return errors, so a failed write is remembered and
@@ -53,6 +60,11 @@ impl Trace {
     }
 
     pub fn event(&self, attempt: &str, kind: &str, fields: Value) {
+        if let Some(agent) = &self.agent
+            && let Err(error) = agent.record_event(attempt, kind, &fields)
+        {
+            *self.error.lock().unwrap() = Some(error.to_string());
+        }
         let ms = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
@@ -105,6 +117,50 @@ mod tests {
     use super::*;
     use std::collections::BTreeSet;
     use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn retired_swarm_workers_keep_their_trace_but_cannot_update_the_board() {
+        use crate::coordination::{Board, Peer};
+
+        let dir = tempfile::tempdir().unwrap();
+        let peer = Peer {
+            id: "base".into(),
+            capability: "prove",
+            assignment: "prove the base case".into(),
+            targets: vec![],
+        };
+        let board = Board::open(dir.path(), "plan", std::iter::once(peer)).unwrap();
+        let agent = board.activate("base", "first", &[]).unwrap();
+        let path = dir.path().join("events.jsonl");
+        let trace = Trace::open(&path).unwrap().with_agent(Some(agent));
+        trace.event("attempt-000001", "attempt_start", json!({"role": "Lead"}));
+        trace.check().unwrap();
+        board.activate("base", "retry", &[]).unwrap();
+        let before = Board::graph(dir.path()).unwrap();
+        assert!(
+            before["nodes"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|n| n["kind"] == "spawn")
+        );
+        trace.event(
+            "attempt-000001",
+            "attempt_end",
+            json!({"status": "verified"}),
+        );
+        assert!(
+            trace
+                .check()
+                .unwrap_err()
+                .to_string()
+                .contains("retired task attempt")
+        );
+        assert_eq!(Board::graph(dir.path()).unwrap(), before);
+        let log = std::fs::read_to_string(&path).unwrap();
+        let last: Value = serde_json::from_str(log.lines().last().unwrap()).unwrap();
+        assert_eq!(last["event"], "attempt_end");
+    }
 
     #[test]
     fn concurrent_events_append_complete_records_and_reopening_preserves_them() {

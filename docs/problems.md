@@ -24,6 +24,19 @@ File-specific tools start with the first entry. Without this list, the usual edi
 
 A multi-file attempt saves `candidate/` with the original relative paths. Pass the directory to `--seed` or to [reverification](runs.md#verify-a-saved-candidate).
 
+## Recheck a swarm task with imports
+
+Use the whole attempt template. When a worker imports an earlier proof, the swarm writes a second form of `proof-files.json`.
+
+~~~json
+{
+  "files": ["Proofs/Solution.lean"],
+  "contracts": ["Proofs/Accepted/base.lean"]
+}
+~~~
+
+Only `files` are editable. The worker sees the checked proof in `Proofs/Accepted/base.lean`. Before exporting the challenge, the verifier puts the original `base.lean.contract` at the same module path in a private copy. This keeps a single Lean name for each dependency, even if several branches of a proof import it. The comparator checks the candidate against that independent export. Keep both files when moving a template.
+
 ## Choose a workflow
 
 | Goal | Workflow | Result to look for |
