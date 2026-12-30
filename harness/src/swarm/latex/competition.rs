@@ -30,7 +30,7 @@ mod tests;
 
 /// The CLI profile is fixed inside the image. A correction works on the saved
 /// draft or proof graph. Never start an independent seed or replay a question.
-fn profile(work: &Path, log: TokenLog) -> Result<Batch> {
+fn profile(work: &Path, log: TokenLog, questions: usize) -> Result<Batch> {
     let input = work.join("input");
     let run = work.join("run");
     let edition = work.join("edition");
@@ -48,6 +48,9 @@ fn profile(work: &Path, log: TokenLog) -> Result<Batch> {
     fn path(p: &Path) -> Result<&str> {
         p.to_str().context("invalid competition path")
     }
+    // Size the shared pool once. Small preflights need fewer slots, and the
+    // full batch can lend every free slot to a question still in progress.
+    let jobs = (3 * questions).min(12).to_string();
     #[rustfmt::skip]
     let mut batch = Batch::try_parse_from([
         "latex", "--input", path(&input)?, "--run", path(&run)?, "--writeups", path(&edition)?,
@@ -57,7 +60,7 @@ fn profile(work: &Path, log: TokenLog) -> Result<Batch> {
         "--math-planner", path(&planner)?, "--decompose", "48", "--review-lemmas",
         "--challenge-stalled", "--review-proof", "--max-turns", "400", "--max-output-tokens", "131072",
         "--rounds", "1", "--seeds", "1", "--attempts", "8", "--seconds", "84600",
-        "--jobs", "12", "--helper-budget", "0", "--memory-mib", "8192",
+        "--jobs", &jobs, "--helper-budget", "0", "--memory-mib", "8192",
     ])?;
     batch.workers.runtime.tokens = Some(log);
     Ok(batch)
@@ -297,7 +300,8 @@ pub(in crate::swarm) async fn first_proof(stop: CancellationToken) -> Result<()>
         Path::new("/data/output"),
     )?);
     submission.heartbeat("starting")?;
-    let batch = profile(work, submission.tokens.clone())?;
+    let questions = submission.results.lock().unwrap().len();
+    let batch = profile(work, submission.tokens.clone(), questions)?;
     let result = submission.run(batch, stop.clone()).await.and_then(|()| {
         let counts = submission.tokens.counts()?;
         ensure!(

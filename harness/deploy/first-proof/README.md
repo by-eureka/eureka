@@ -38,7 +38,7 @@ Use a fresh output directory. The same command accepts a shorter preflight set o
 
 Comparator checks the formal theorem. The correspondence of that theorem to the original question and the correctness of the separate exposition still require judgment.
 
-The scheduler shares 12 worker slots across the batch. The batch has a 23 hour 30 minute work budget. The launcher reserves the remaining time for shutdown and imposes a final stop before the 24 hour deadline.
+The scheduler starts with three slots per input question, up to 12 shared slots. The ten-question batch starts all ten questions and can lend spare slots to any active question. The batch has a 23 hour 30 minute work budget. The launcher reserves the remaining time for shutdown and imposes a final stop before the 24 hour deadline.
 
 ## Files in `/data/output`
 

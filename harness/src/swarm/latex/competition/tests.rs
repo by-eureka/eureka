@@ -7,7 +7,10 @@ use serde_json::Value;
 fn one_flash_workflow_per_question() -> Result<()> {
     let work = tempfile::tempdir()?;
     let tokens = TokenLog::create(&work.path().join("tokens.jsonl"), work.path().join("run"))?;
-    let batch = profile(work.path(), tokens)?;
+    let single = profile(work.path(), tokens.clone(), 1)?;
+    assert_eq!(single.workers.jobs, 3);
+    assert_eq!(single.slots(1).spare.available_permits(), 2);
+    let batch = profile(work.path(), tokens, 10)?;
     assert_eq!((batch.seeds, batch.rounds), (1, 1));
     assert!(batch.seconds < 24 * 3600);
     assert!(batch.writeups.is_some() && batch.review_proof && !batch.review_only);
@@ -15,7 +18,8 @@ fn one_flash_workflow_per_question() -> Result<()> {
     assert_eq!(batch.library, Library::TauCeti);
     assert_eq!(batch.slots(10).active, 10);
     let workers = &batch.workers;
-    assert!(workers.jobs <= 32 && workers.helper_budget == 0);
+    assert_eq!(workers.jobs, 12);
+    assert_eq!(workers.helper_budget, 0);
     assert!(workers.proof_model.is_none() && workers.draft_model.is_none());
     assert!(workers.helper_model.is_none() && workers.retry_model.is_none());
     let client = workers.runtime.model_client()?;
