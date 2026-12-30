@@ -1,0 +1,10 @@
+*
+!src/
+!src/**
+!entrypoint.sh
+**/.git
+**/.env*
+**/*.env
+**/*.key
+**/target
+**/runs

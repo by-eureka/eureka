@@ -1,0 +1,35 @@
+#!/usr/bin/env bash
+# Assemble the organizers' private repository from one committed dev revision.
+set -euo pipefail
+source "$(dirname "$0")/env.sh"
+dest=$(realpath -m -- "${1:?usage: scripts/first-proof-export.sh NEW_DIRECTORY}")
+[[ ! -e "$dest" && ! -L "$dest" ]] || { echo "Choose a new directory." >&2; exit 1; }
+cd "$ROOT"
+revision=$(git rev-parse HEAD)
+deploy=harness/deploy/first-proof
+sources=(
+    harness/{Cargo.toml,Cargo.lock,src,workflows,contracts,deploy/lean-releases.json}
+    detector/{Cargo.toml,Cargo.lock,src,probes}
+    worktrees/{Cargo.toml,Cargo.lock,src}
+    third_party/codex
+    examples/{core,simple,tauceti,firstproof/blank.tex,firstproof/warmup.tex}
+)
+git diff --quiet "$revision" -- "$deploy" "${sources[@]}" || {
+    echo "Commit the submission changes before exporting." >&2
+    exit 1
+}
+
+mkdir -p "$(dirname "$dest")"
+stage=$(mktemp -d "$dest.staging.XXXXXX")
+trap 'rm -rf -- "$stage"' EXIT
+git archive "$revision:$deploy" | tar -xf - -C "$stage"
+git archive --prefix=src/ "$revision" -- "${sources[@]}" | tar -xf - -C "$stage"
+printf '%s\n' "$revision" > "$stage/src/REVISION"
+grep -Fxq "ARG BEAM_REV=$(git rev-parse "$revision:lean-beam")" "$stage/Dockerfile" || {
+    echo "Update BEAM_REV to match the Lean Beam gitlink." >&2
+    exit 1
+}
+mv -nT -- "$stage" "$dest"
+[[ ! -d "$stage" ]] || exit 1
+trap - EXIT
+echo "Exported $revision to $dest"

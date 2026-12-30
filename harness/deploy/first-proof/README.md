@@ -1,0 +1,55 @@
+# Eureka for First Proof Batch 4
+
+Eureka starts with the LaTeX in the organizers' input file. It attempts each problem once. A single Rust process coordinates the workers, checks the resulting Lean proofs and publishes anonymous mathematical solutions as they finish.
+
+## Model and access
+
+| Roles | Model | Weights | Provider | Identifier sent to Chat Completions |
+|---|---|---|---|---|
+| Translation, statement review, planning, critique, proving, compaction, writing and article review | DeepSeek V4.1 Flash Eureka v1 Mixed | [Mixed checkpoint](https://huggingface.co/By-Eureka/DeepSeek-V4.1-Flash-Eureka-v1-Mixed) | TACC via By-Eureka | `By-Eureka/DeepSeek-V4.1-Flash-Eureka-v1-Mixed` |
+
+The [Eureka fine-tune](https://huggingface.co/By-Eureka/DeepSeek-V4.1-Flash-Eureka-v1) derives from [DeepSeek-V4.1-Flash-1214](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1214). Only the mixed checkpoint is called. The controller uses `https://firstproof.by-eureka.org/v1/chat/completions` with high reasoning effort. There is no fallback model. Library search uses a local SQLite index of Mathlib and TauCeti. The run makes no web searches.
+
+Provide one variable, `API_KEY`, in a separate `secrets.env` via the agreed secure channel. Keep it outside the repository. Both the preflight and the scored run use the account. The image reads the key at startup and removes it from the worker environment.
+
+## Run on Ubuntu 24.04, x86-64
+
+Use the standard Docker installation on the host. The image needs the kernel's Landlock ABI 4 or later. All build dependencies, including the TeX bundle, are fetched during the build. No GPU, nested Docker daemon, privileged mode, Docker socket or additional mounts are needed.
+
+```sh
+sudo docker build -t submitter-run .
+mkdir output
+sudo docker run --rm \
+  -v "$PWD/input.json:/data/input/input.json:ro" \
+  -v "$PWD/output:/data/output" \
+  --env-file ../secrets.env submitter-run
+```
+
+Use a fresh output directory. The same command accepts a shorter preflight set or all ten problems in a single file. The container reads the `problems` array, with a string `id` and `latex` in each entry. Every ID must be unique and usable as a visible filename. Source text is preserved byte for byte after JSON decoding.
+
+## What gets submitted
+
+1. The controller assigns each question a private workspace. A translator proposes a Lean statement. Separate readers compare the question with the elaborated definitions, hypotheses and conclusion.
+2. After a faithful assessment, a strategist and critic can explore the argument. Lean checks any proposed reduction before workers take on its premises. Workers share results, correct drafts and repair failed steps within the same proof graph. There is one seed, one round and no restart from an earlier run.
+3. Lean's Comparator checks the proof in a clean project. The release audit checks the assembled proof and a reviewer reconsiders the original question in light of that proof. The allowed axioms are `propext`, `Classical.choice` and `Quot.sound`.
+4. An author writes the solution. Tectonic compiles it offline and Poppler checks the page count. Separate readers assess the argument and its advertised claims. Only the reviewed TeX of a paper between 1 and 20 pages can replace the initial abstention.
+
+Comparator checks the formal theorem. The correspondence of that theorem to the original question and the correctness of the separate exposition still require judgment.
+
+The scheduler shares 12 worker slots across the batch. The batch has a 23 hour 30 minute work budget. The launcher reserves the remaining time for shutdown and imposes a final stop before the 24 hour deadline.
+
+## Files in `/data/output`
+
+| File | Contents |
+|---|---|
+| `<id>.tex` | A complete anonymous document. Until a solution clears all checks it says “No solution claimed.” Each update uses an atomic rename. |
+| `progress.json` | UTC timestamp, run status, call counts and a map from internal task IDs to the organizers' IDs. Each entry records the source digest, outcome and, on submission, page count and proof, audit and TeX digests. Updated every minute and on each result. |
+| `tokens.jsonl` | One row per model request, including retries. Each records the step, agent, requested model, provider, returned model when available, time, HTTP status, input, cached input, output, hidden reasoning and total token counts. |
+
+The service reports reasoning in `usage.completion_tokens_details.reasoning_tokens`. Reasoning is included in output, and cached input in input. Do not add those fields twice. Missing counts remain `null`, including for interrupted requests for which the service gave no final usage. The heartbeat counts completed calls with missing input, output or reasoning counts. The public logs omit prompts and response bodies.
+
+## Review guide
+
+Start with [the launcher](entrypoint.sh), [the competition profile and delivery checks](src/harness/src/swarm/latex/competition.rs), [the batch scheduler](src/harness/src/swarm/latex/mod.rs) and [per-request token accounting](src/harness/src/responses/tokens.rs). The general harness has other provider adapters. The container command accepts no model overrides. The [local launcher](src/harness/src/bin/confine.rs) runs untrusted tools under separate users and enforces filesystem and socket restrictions. [The Dockerfile](Dockerfile) pins the Lean and Beam runtime, builds the Rust binaries using the lockfiles and prepares the libraries. The source revision is recorded in [src/REVISION](src/REVISION).
+
+This export of Eureka is licensed under [Apache-2.0](LICENSE). The bundled [workflow material](src/harness/workflows/LICENSE), [audit probes](src/detector/probes/vendor/LICENSE) and [Codex code](src/third_party/codex/NOTICE) retain their own licenses and notices.

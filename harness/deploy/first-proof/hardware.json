@@ -1,0 +1,7 @@
+{
+  "instance_type": "r7i.2xlarge",
+  "env_vars": true,
+  "rationale": "Eight CPUs and 64 GiB of RAM support concurrent Lean elaboration, Mathlib and TauCeti imports, and independent Comparator checks. Model inference runs remotely. The volume holds the Docker build layers, compiled libraries and private proof workspaces.",
+  "timeout_minutes": 1440,
+  "storage_gb": 200
+}

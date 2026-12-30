@@ -4,6 +4,11 @@ Follow the [quick start](../README.md#run-a-repository-swarm) to run a group of 
 
 ## Start from LaTeX
 
+For the First Proof Batch 4 container, export a committed revision with
+`scripts/first-proof-export.sh runs/batch4-submission`. The new directory is
+the root of the private submission. Follow its [README](../harness/deploy/first-proof/README.md)
+for the two mounts and the single secret. A live preflight spends account quota.
+
 Prepare the [dev runtime](../harness/deploy/README.md#setup) and export `DEEPSEEK_API_KEY` or [configure another provider](runs.md#use-another-provider). Use one UTF-8 question per `.tex` file. The controller reads text directly. It takes only the immediate `.tex` files in a directory, rejects symlinks and pins the bytes in a private Git snapshot. Keep solutions outside the input directory.
 
 When the question refers to a named object without defining it, you can pass `--references runs/notes`. For `orbit.tex` put the definition and a citation in `runs/notes/orbit.md`. The note is optional for each question. At least one filename must match. Only matching regular UTF-8 notes enter the snapshot under `references/`. Keep answers and private data out of these files.
