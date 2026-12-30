@@ -22,7 +22,7 @@ Settings (environment):
   SECOND_PROVIDER  the OpenRouter host for that model, written like PROVIDER (default: any host)
   MAX_REQUESTS  model calls at once (default 96)
   HOURS         wall clock for everything (default 23.5, so that the last answers are out before the 24-hour limit)
-  ONESHOT_JOBS  articles at once (default a quarter of MAX_REQUESTS)
+  ONESHOT_JOBS  articles at once (default five eighths of MAX_REQUESTS)
   JOBS, SEEDS, ONESHOT, REVISIONS, TEAM_ROUNDS, PAPERS, DEFINITIONS, LEAN_READERS, EFFORT, ...   as in firstproof-run.sh
 """
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -48,7 +48,7 @@ RETRY_SECONDS = 1200          # how long the proxy keeps trying before the calle
 # OpenRouter sends 402 also while the running calls fill the spending budget, and 404 while the pinned host is away.
 RETRIED = {401, 402, 404, 408, 409, 425, 429, 500, 502, 503, 504, 520, 522, 524, 529}
 MIRROR, HEARTBEAT, REMIND = 10, 60, 60
-DEFAULTS = {'JOBS': '20', 'SEEDS': '3', 'DEFINITIONS': '3', 'LEAN_READERS': '3', 'ONESHOT': '8', 'REVISIONS': '2', 'TEAM_ROUNDS': '20',
+DEFAULTS = {'JOBS': '20', 'SEEDS': '3', 'DEFINITIONS': '3', 'LEAN_READERS': '3', 'ONESHOT': '8', 'REVISIONS': '2', 'TEAM_ROUNDS': '40',
             'SECOND_MODEL': 'z-ai/glm-5.3-flash', 'PAPERS': '1', 'MAX_REQUESTS': '96'}
 
 
@@ -229,8 +229,8 @@ def handler(upstream, token):
 def main():
     source, output = Path(sys.argv[1]), Path(sys.argv[2])
     env = {**DEFAULTS, **os.environ}
-    # Articles start at once and take an hour each. Without a limit they would hold every call and the proof search none.
-    env.setdefault('ONESHOT_JOBS', str(max(int(env['MAX_REQUESTS']) // 4, 1)))
+    # An article mostly has one call open at a time. The rest is for the proof search and for readers who work side by side.
+    env.setdefault('ONESHOT_JOBS', str(max(int(env['MAX_REQUESTS']) * 5 // 8, 1)))
     clock = time.time()
     output.mkdir(parents=True, exist_ok=True)
     problems = json.loads(source.read_text())['problems']

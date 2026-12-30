@@ -112,7 +112,7 @@ These requests run next to the proof search. [One prompt](../examples/firstproof
 
 Set `REVISIONS=2` to give a rejected article a second and a third chance. Its author [gets the report](../examples/firstproof/revise.md) and writes a better article, which goes through all of the checks again.
 
-At most 24 of these attempts run at once (`ONESHOT_JOBS`). In two rehearsals the proof search filled the server for about nine hours and then left more and more of it idle. So after two hours, further attempts start whenever the local server has fewer than 64 requests.
+At most 24 of these attempts run at once (`ONESHOT_JOBS`). In two rehearsals the proof search filled the server for about nine hours and then left more and more of it idle. So after two hours, further attempts start whenever the local server has fewer than 64 requests. The [Batch 4 container](first-proof.md) runs up to 60 at once. With 24, the 16 articles of a round waited for each other, and a round took up to 100 minutes.
 
 ## Start again from what failed
 
@@ -120,19 +120,21 @@ Many attempts at a hard question fail in the same place. Set `TEAM_ROUNDS=20` to
 
 I tried this on the ten Batch 3 questions and on 12 others that had no right article yet. A model judged the articles against the authors' solutions:
 
-| Batch 3 question | Single attempts | Round 3 | Round 4 | Round 5 | Round 6 |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| 5, right | 0 of 32 | 0 of 16 | 0 of 16 | 1 of 16 | 8 of 16 |
-| 8, half right | 0 of 31 | 0 of 16 | 0 of 16 | 1 of 16 | 7 of 16 |
-| 2, half right | 0 of 31 | 0 of 16 | 1 of 16 | 0 of 16 | 2 of 16 |
+| Batch 3 question | Single attempts | Round 3 | Round 4 | Round 5 | Round 6 | Round 10 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 5, right | 0 of 32 | 0 of 16 | 0 of 16 | 1 of 16 | 8 of 16 | 15 of 16 |
+| 2, at least half right | 0 of 31 | 0 of 16 | 1 of 16 | 0 of 16 | 2 of 16 | 16 of 16 |
+| 8, half right | 0 of 31 | 0 of 16 | 0 of 16 | 1 of 16 | 7 of 16 | 2 of 16 |
 
-The other seven Batch 3 questions got no article that was even half right, and neither did the 12 others. So the rounds help with few questions, and only after hours.
+In round 10, 9 of the articles on question 2 are right in full.
+
+The other seven Batch 3 questions got no article that was even half right, and neither did the 11 others that reached round 10. So the rounds help with few questions, and only after hours.
 
 In a rehearsal of the [Batch 4 container](first-proof.md), question 5 of Batch 3 got a right article from the second round, after nine and a half hours. Its eight single attempts had all failed.
 
 More articles also mean more chances to fool the referees. So I sent 67 articles from these rounds through all checks of this page. They accepted all 9 right ones, none of 11 half right ones and 8 of 47 wrong ones. All 8 answer the same question with the same false step. The model believes that step, so none of these checks catches it, and the notes pass it on to every new article.
 
-Three rehearsals of the container with rounds showed the same. The rounds gave one right answer and three wrong ones, although a second model had read two of the wrong ones last, five times each. That is why the next two sections exist. After three articles that pass the referees and the critics and fail one of these last checks, the question gets no answer in plain language. Its proof search goes on.
+Three rehearsals of the container with rounds showed the same. The rounds gave two right answers, one that is mostly right and three wrong ones, although a second model had read two of the wrong ones last, five times each. That is why the next two sections exist. After three articles that pass the referees and the critics and fail one of these last checks, the question gets no answer in plain language. Its proof search goes on.
 
 In four rehearsals of the container with 21 attempts per question, the attempts ran out after 9 to 13 hours, and then about 80 of 96 requests stood idle. All ten right answers in plain language to 22 questions outside First Proof came from the first three attempts. So the container makes eight attempts and then goes on in rounds.
 

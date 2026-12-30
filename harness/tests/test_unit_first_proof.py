@@ -186,7 +186,7 @@ class DriverTest(unittest.TestCase):
                 run.kill()
             self.assertIn('1/2 solutions written', json.loads((temp / 'out/progress.json').read_text())['status'])
             self.assertNotIn(provider_key, (temp / 'w/work.env').read_text())
-            self.assertIn('\nONESHOT_JOBS=5\n', (temp / 'w/work.env').read_text())
+            self.assertIn('\nONESHOT_JOBS=12\n', (temp / 'w/work.env').read_text())
             self.assertFalse(key.exists())
 
 
