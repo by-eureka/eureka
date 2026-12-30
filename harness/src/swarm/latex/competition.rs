@@ -1,0 +1,285 @@
+//! First Proof owns the container lifetime and the two mounts. Run one ordinary
+//! LaTeX batch and release each finished paper while its peers are still working.
+use super::{Batch, Outcome, Writeup, writeup::ABSTENTION};
+use anyhow::{Context, Result, ensure};
+use clap::Parser;
+use harness::{campaign::plan::digest, responses::TokenLog};
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs,
+    io::Write,
+    os::unix::fs::{DirBuilderExt, PermissionsExt},
+    path::{Path, PathBuf},
+    sync::Mutex,
+    time::Duration,
+};
+use tokio_util::sync::CancellationToken;
+
+const MODEL: &str = "By-Eureka/DeepSeek-V4.1-Flash-Eureka-v1-Mixed";
+const PROVIDER: &str = "https://firstproof.by-eureka.org/v1";
+const KEY: &str = "/run/first-proof.key";
+const HEARTBEAT: Duration = Duration::from_secs(60);
+
+#[cfg(test)]
+mod tests;
+
+/// The CLI profile is fixed inside the image. A correction works on the saved
+/// draft or proof graph. Never start an independent seed or replay a question.
+fn profile(work: &Path, log: TokenLog) -> Result<Batch> {
+    let input = work.join("input");
+    let run = work.join("run");
+    let edition = work.join("edition");
+    let planner = work.join("planner.json");
+    fs::write(
+        &planner,
+        serde_json::to_vec_pretty(&json!({
+            "provider": "worker", "model": MODEL, "effort": "high",
+            "max_sessions": 8, "max_turns": 42, "max_output_tokens": 131072,
+            "library_index": "/opt/eureka/catalog.db", "lean_experiments": 18,
+            "peer_questions": {"max_calls": 4, "max_turns": 24},
+            "outline_review_turns": 32, "outline_review_effort": "high"
+        }))?,
+    )?;
+    fn path(p: &Path) -> Result<&str> {
+        p.to_str().context("invalid competition path")
+    }
+    #[rustfmt::skip]
+    let mut batch = Batch::try_parse_from([
+        "latex", "--input", path(&input)?, "--run", path(&run)?, "--writeups", path(&edition)?,
+        "--library", "tauceti", "--packages", "/project/.lake/packages", "--image", "local",
+        "--wire-api", "chat", "--base-url", PROVIDER, "--api-key-file", KEY,
+        "--model", MODEL, "--effort", "high", "--logprobs=false",
+        "--math-planner", path(&planner)?, "--decompose", "48", "--review-lemmas",
+        "--challenge-stalled", "--review-proof", "--max-turns", "400", "--max-output-tokens", "131072",
+        "--rounds", "1", "--seeds", "1", "--attempts", "8", "--seconds", "84600",
+        "--jobs", "12", "--helper-budget", "0", "--memory-mib", "8192",
+    ])?;
+    batch.workers.runtime.tokens = Some(log);
+    Ok(batch)
+}
+
+#[derive(Deserialize)]
+struct Input {
+    problems: Vec<Problem>,
+}
+
+#[derive(Deserialize)]
+struct Problem {
+    id: String,
+    latex: String,
+}
+
+#[derive(Serialize)]
+struct ResultEntry {
+    id: String,
+    source_sha256: String,
+    status: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    paper: Option<Paper>,
+}
+
+#[derive(Serialize)]
+struct Paper {
+    pages: u32,
+    tex_sha256: String,
+    proof_sha256: String,
+    audit_sha256: String,
+}
+
+/// Only these files leave the private work directory. The key in the progress
+/// map is the first component of each model call's relative trace path.
+pub(super) struct Submission {
+    output: PathBuf,
+    results: Mutex<BTreeMap<String, ResultEntry>>,
+    tokens: TokenLog,
+}
+
+impl Submission {
+    fn prepare(input: &[u8], work: &Path, output: &Path) -> Result<Self> {
+        let Input { problems } = serde_json::from_slice(input).context("read Batch 4 input")?;
+        ensure!(!problems.is_empty(), "empty problem set");
+        ensure!(
+            fs::read_dir(output)?.next().is_none(),
+            "use an empty output mount"
+        );
+        // SCP skips hidden files. IDs only become filenames after validation.
+        // Model-visible paths and Git arguments use opaque local names.
+        let mut ids = BTreeSet::new();
+        for Problem { id, latex } in &problems {
+            ensure!(
+                !id.trim().is_empty()
+                    && !id.starts_with('.')
+                    && id.len() <= 251
+                    && !id.contains(['/', '\\'])
+                    && !id.chars().any(char::is_control),
+                "invalid problem id"
+            );
+            ensure!(ids.insert(id), "duplicate problem id");
+            ensure!(
+                !latex.trim().is_empty()
+                    && !latex.contains('\0')
+                    && latex.len() as u64 <= harness::proof_files::MAX_FILE,
+                "empty, binary or oversized problem"
+            );
+        }
+        let sources = work.join("input");
+        fs::create_dir(&sources)?;
+        let mut entries = BTreeMap::new();
+        for (i, Problem { id, latex }) in problems.into_iter().enumerate() {
+            let name = format!("p{:03}", i + 1);
+            fs::write(sources.join(format!("{name}.tex")), &latex)?;
+            entries.insert(
+                name,
+                ResultEntry {
+                    id,
+                    source_sha256: digest(latex.as_bytes()),
+                    status: "pending",
+                    paper: None,
+                },
+            );
+        }
+        let tokens = TokenLog::create(&output.join("tokens.jsonl"), work.join("run"))?;
+        for entry in entries.values() {
+            publish(
+                &output.join(format!("{}.tex", entry.id)),
+                ABSTENTION.as_bytes(),
+            )?;
+        }
+        Ok(Self {
+            output: output.to_owned(),
+            tokens,
+            results: Mutex::new(entries),
+        })
+    }
+
+    pub(super) fn record(&self, name: &str, outcome: &Outcome) -> Result<()> {
+        let mut results = self.results.lock().unwrap();
+        let entry = results
+            .get_mut(name.trim_end_matches(".tex"))
+            .context("unknown question")?;
+        ensure!(entry.status == "pending", "question already completed");
+        entry.status = match outcome {
+            Outcome::Verified {
+                proof_review: Some(_),
+                sha256,
+                audit,
+                writeup:
+                    Some(Writeup::Draft {
+                        document,
+                        tex_sha256,
+                        ..
+                    }),
+                ..
+            } => {
+                // Publish exactly the bytes that compiled and passed both readers.
+                let tex = document.tex.as_bytes();
+                ensure!(
+                    (1..=20).contains(&document.pages) && &digest(tex) == tex_sha256,
+                    "invalid reviewed document"
+                );
+                let paper = Paper {
+                    pages: document.pages,
+                    tex_sha256: tex_sha256.clone(),
+                    proof_sha256: sha256.clone(),
+                    audit_sha256: digest(&fs::read(audit)?),
+                };
+                publish(&self.output.join(format!("{}.tex", entry.id)), tex)?;
+                entry.paper = Some(paper);
+                "submitted"
+            }
+            Outcome::Verified { .. } => "abstained_after_proof",
+            Outcome::ProofLimit { .. } => "proof_limit",
+            Outcome::Untranslated { .. } => "untranslated",
+            Outcome::Reviewed { .. } => "statement_unresolved",
+            Outcome::Refuted { .. } => "refuted",
+            Outcome::Unproved { .. } => "unproved",
+            Outcome::Error { .. } => "error",
+        };
+        drop(results);
+        self.heartbeat("running")
+    }
+
+    fn heartbeat(&self, status: &str) -> Result<()> {
+        let counts = self.tokens.counts()?;
+        let results = self.results.lock().unwrap();
+        let progress = json!({
+            "timestamp_utc": chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+            "status": status,
+            "submitted": results.values().filter(|p| p.paper.is_some()).count(),
+            "calls": counts, "problems": *results
+        });
+        publish(
+            &self.output.join("progress.json"),
+            &serde_json::to_vec_pretty(&progress)?,
+        )
+    }
+
+    async fn run(&self, batch: Batch, stop: CancellationToken) -> Result<()> {
+        let mut heartbeat = tokio::time::interval(HEARTBEAT);
+        heartbeat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        let work = batch.run_with(stop.clone(), Some(self));
+        tokio::pin!(work);
+        loop {
+            tokio::select! {
+                result = &mut work => return result,
+                _ = heartbeat.tick() => {
+                    self.heartbeat("running")?;
+                    if let Some(code) = self.tokens.counts()?.rejected {
+                        anyhow::bail!("model service rejected requests with HTTP {code}");
+                    }
+                },
+                _ = stop.cancelled() => {
+                    // The operator can stop a shorter preflight. Papers are durable
+                    // already. Give active requests time to record partial counts.
+                    return tokio::time::timeout(Duration::from_secs(5), &mut work).await.unwrap_or(Ok(()));
+                },
+            }
+        }
+    }
+}
+
+fn publish(path: &Path, bytes: &[u8]) -> Result<()> {
+    let mut file = tempfile::NamedTempFile::new_in(path.parent().context("missing output mount")?)?;
+    file.write_all(bytes)?;
+    file.as_file()
+        .set_permissions(fs::Permissions::from_mode(0o644))?;
+    file.as_file().sync_all()?;
+    file.persist(path)?;
+    Ok(())
+}
+
+pub(in crate::swarm) async fn first_proof(stop: CancellationToken) -> Result<()> {
+    ensure!(
+        !fs::read_to_string(KEY)?.trim().is_empty(),
+        "missing API_KEY"
+    );
+    let work = Path::new("/var/tmp/first-proof");
+    fs::DirBuilder::new().mode(0o700).create(work)?;
+    let input = fs::read("/data/input/input.json")?;
+    let submission = Submission::prepare(&input, work, Path::new("/data/output"))?;
+    submission.heartbeat("starting")?;
+    let batch = profile(work, submission.tokens.clone())?;
+    let result = submission.run(batch, stop.clone()).await.and_then(|()| {
+        let counts = submission.tokens.counts()?;
+        ensure!(
+            counts.rejected.is_none(),
+            "provider rejected credentials or quota"
+        );
+        ensure!(
+            counts.completed > 0 || stop.is_cancelled(),
+            "no model request completed"
+        );
+        Ok(())
+    });
+    let status = if result.is_err() {
+        "failed"
+    } else if stop.is_cancelled() {
+        "stopped"
+    } else {
+        "finished"
+    };
+    submission.heartbeat(status)?;
+    result
+}

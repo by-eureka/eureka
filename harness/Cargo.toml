@@ -11,6 +11,7 @@ publish = false
 # Attempt workspaces, verification and winner publication.
 worktrees = { path = "../worktrees" }
 anyhow = "1"
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
 thiserror = "2"
 tempfile = "3"
 # Publish complete evidence directories without replacing a concurrent result.

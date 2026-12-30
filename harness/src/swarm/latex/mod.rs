@@ -1,6 +1,8 @@
 //! A problem moves from source to statement review to proof. The ordinary
 //! swarm owns every Lean attempt, its dependencies, retries and publication.
 mod alignment;
+mod competition;
+pub(super) use competition::first_proof;
 mod decompose;
 mod input;
 mod review;
@@ -227,7 +229,15 @@ impl Batch {
         }
     }
 
-    pub async fn run(mut self, stop: CancellationToken) -> Result<()> {
+    pub async fn run(self, stop: CancellationToken) -> Result<()> {
+        self.run_with(stop, None).await
+    }
+
+    async fn run_with(
+        mut self,
+        stop: CancellationToken,
+        submission: Option<&competition::Submission>,
+    ) -> Result<()> {
         ensure!(
             !self.review_lemmas || self.decompose > 0,
             "--review-lemmas needs a positive --decompose limit"
@@ -299,7 +309,7 @@ impl Batch {
         pin(&image_file, image.as_bytes())?;
         self.workers.runtime.image = image;
 
-        let work = self.process(stop.clone());
+        let work = self.process(stop.clone(), submission);
         tokio::pin!(work);
         tokio::select! {
             result = &mut work => result,
@@ -310,7 +320,11 @@ impl Batch {
         }
     }
 
-    async fn process(&self, stop: CancellationToken) -> Result<()> {
+    async fn process(
+        &self,
+        stop: CancellationToken,
+        submission: Option<&competition::Submission>,
+    ) -> Result<()> {
         let mut results = BTreeMap::new();
         let report = self.run.join("results.json");
         let snapshot = self.run.join("source");
@@ -422,10 +436,11 @@ impl Batch {
                     && results
                         .get(&name)
                         .is_some_and(|r| matches!(r, Outcome::Verified { .. }));
+                let delivery = submission.map_or(Ok(()), |s| s.record(&name, &outcome));
                 if !hidden {
                     results.insert(name, outcome);
                 }
-                if let Err(error) = checkpoint(&report, &results) {
+                if let Err(error) = delivery.and_then(|()| checkpoint(&report, &results)) {
                     stop.cancel();
                     while running.next().await.is_some() {}
                     return Err(error);
@@ -435,6 +450,17 @@ impl Batch {
         println!("LaTeX results {}", report.display());
         if let Some(edition) = edition {
             edition.publish(&results)?;
+        }
+        if submission.is_some() {
+            // An abstention is a valid competition result. A broken run is not.
+            ensure!(
+                stop.is_cancelled()
+                    || results
+                        .values()
+                        .any(|outcome| !matches!(outcome, Outcome::Error { .. })),
+                "every question failed before a verdict"
+            );
+            return Ok(());
         }
         ensure!(!stop.is_cancelled(), "batch interrupted");
         ensure!(

@@ -1,0 +1,155 @@
+use super::*;
+use crate::swarm::latex::{ReviewFiles, writeup::Document};
+use harness::{campaign::plan::Library, responses::Wire};
+use serde_json::Value;
+
+#[test]
+fn one_flash_workflow_per_question() -> Result<()> {
+    let work = tempfile::tempdir()?;
+    let tokens = TokenLog::create(&work.path().join("tokens.jsonl"), work.path().join("run"))?;
+    let batch = profile(work.path(), tokens)?;
+    assert_eq!((batch.seeds, batch.rounds), (1, 1));
+    assert!(batch.seconds < 24 * 3600);
+    assert!(batch.writeups.is_some() && batch.review_proof && !batch.review_only);
+    assert!(batch.plan.is_none() && batch.references.is_none() && batch.decision.is_none());
+    assert_eq!(batch.library, Library::TauCeti);
+    assert_eq!(batch.slots(10).active, 10);
+    let workers = &batch.workers;
+    assert!(workers.jobs <= 32 && workers.helper_budget == 0);
+    assert!(workers.proof_model.is_none() && workers.draft_model.is_none());
+    assert!(workers.helper_model.is_none() && workers.retry_model.is_none());
+    let client = workers.runtime.model_client()?;
+    assert_eq!(client.config.wire, Wire::Chat);
+    assert_eq!(client.config.model, MODEL);
+    assert_eq!(client.config.base_url, PROVIDER);
+    assert_eq!(client.config.effort, "high");
+    assert!(client.tokens.is_some());
+    assert!(
+        workers
+            .runtime
+            .for_exploration()
+            .model_client()?
+            .tokens
+            .is_some()
+    );
+    let planner = serde_json::to_value(batch.math_planner.unwrap())?;
+    assert_eq!(planner["provider"], "worker");
+    assert_eq!(planner["model"], MODEL);
+    assert_eq!(planner["effort"], "high");
+    assert_eq!(planner["outline_review_effort"], "high");
+    assert!(planner["web_search"].is_null() && planner["deepseek_papers"].is_null());
+    Ok(())
+}
+
+#[test]
+fn invalid_ids_and_stale_results_fail_before_writing() -> Result<()> {
+    let work = tempfile::tempdir()?;
+    let output = tempfile::tempdir()?;
+    let prepare = |id: &str| {
+        let bytes = json!({"problems":[{"id":"first","latex":"A"},{"id":id,"latex":"B"}]});
+        Submission::prepare(bytes.to_string().as_bytes(), work.path(), output.path())
+    };
+    for id in [
+        "",
+        "  ",
+        "first",
+        "/etc",
+        "../other",
+        ".hidden",
+        r"x\y",
+        "line\n",
+        &"a".repeat(252),
+    ] {
+        assert!(prepare(id).is_err(), "{id:?}");
+    }
+    assert!(fs::read_dir(work.path())?.next().is_none());
+    assert!(fs::read_dir(output.path())?.next().is_none());
+    let stale = output.path().join("first.tex");
+    fs::write(&stale, "earlier answer")?;
+    assert!(prepare("new").is_err());
+    assert_eq!(fs::read_to_string(stale)?, "earlier answer");
+    Ok(())
+}
+
+#[test]
+fn publish_only_the_reviewed_bytes_and_keep_unfinished_answers_blank() -> Result<()> {
+    let work = tempfile::tempdir()?;
+    let output = tempfile::tempdir()?;
+    let question = "  $x \\in \\mathbb{R}$\r\n";
+    let input = json!({"problems":[
+        {"id":"Z.2", "latex":question},
+        {"id":"prob-001", "latex":"second"},
+        {"id":"preflight α", "latex":"third"}
+    ]});
+    let batch = Submission::prepare(input.to_string().as_bytes(), work.path(), output.path())?;
+    assert_eq!(
+        fs::read_to_string(work.path().join("input/p001.tex"))?,
+        question
+    );
+    let answer = output.path().join("Z.2.tex");
+    assert_eq!(fs::read_to_string(&answer)?, ABSTENTION);
+    let audit = work.path().join("audit.json");
+    fs::write(&audit, b"{}")?;
+    let text = ABSTENTION.replace("No solution claimed.", "Reviewed document");
+    // Exercise the typed delivery boundary only. Comparator acceptance and
+    // the real typesetter have separate container tests.
+    let verdict = |reviewed: bool, pages, tex_sha256| Outcome::Verified {
+        review: ReviewFiles {
+            decision: PathBuf::new(),
+            translator_findings: None,
+            strategy_findings: vec![],
+        },
+        proof_review: reviewed.then_some(PathBuf::new()),
+        audit: audit.clone(),
+        project: PathBuf::new(),
+        candidate: PathBuf::new(),
+        sha256: digest(b"proof"),
+        writeup: Some(Writeup::Draft {
+            review: PathBuf::new(),
+            claims_review: PathBuf::new(),
+            tex_sha256,
+            pages,
+            document: Document {
+                tex: text.clone(),
+                pages,
+                pdf: vec![],
+            },
+        }),
+    };
+    let hash = digest(text.as_bytes());
+    assert!(
+        batch
+            .record("p001.tex", &verdict(true, 21, hash.clone()))
+            .is_err()
+    );
+    assert!(
+        batch
+            .record("p001.tex", &verdict(true, 2, digest(b"other")))
+            .is_err()
+    );
+    assert_eq!(fs::read_to_string(&answer)?, ABSTENTION);
+    batch.record("p001.tex", &verdict(true, 20, hash.clone()))?;
+    batch.record("p002.tex", &verdict(false, 1, hash))?;
+    let failure = Outcome::Error {
+        detail: "private".into(),
+    };
+    assert!(batch.record("p001.tex", &failure).is_err());
+    assert_eq!(fs::read_to_string(answer)?, text);
+    assert_eq!(
+        fs::read_to_string(output.path().join("prob-001.tex"))?,
+        ABSTENTION
+    );
+    assert_eq!(
+        fs::read_to_string(output.path().join("preflight α.tex"))?,
+        ABSTENTION
+    );
+    let progress: Value = serde_json::from_slice(&fs::read(output.path().join("progress.json"))?)?;
+    assert_eq!(progress["submitted"], 1);
+    assert_eq!(progress["problems"]["p001"]["paper"]["pages"], 20);
+    assert_eq!(progress["problems"]["p003"]["status"], "pending");
+    assert!(!progress.to_string().contains("private"));
+    for entry in fs::read_dir(output.path())? {
+        assert_eq!(entry?.metadata()?.permissions().mode() & 0o777, 0o644);
+    }
+    Ok(())
+}

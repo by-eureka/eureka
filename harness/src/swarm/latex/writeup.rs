@@ -1,6 +1,9 @@
 //! Exposition is downstream of proof replay. A failed article can only
 //! change the paper we deliver. It cannot change the mathematical result.
 mod tex;
+#[cfg(test)]
+pub(super) use tex::Document;
+pub(super) const ABSTENTION: &str = tex::BLANK;
 
 use super::{
     Outcome,
