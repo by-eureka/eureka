@@ -1,6 +1,6 @@
 """Run inside the submission image, as its root user, to attack the launcher that replaces Bubblewrap and systemd:
 
-    docker run --rm -e API_KEY=canary-key -v "$PWD/harness/tests:/tests:ro" --entrypoint python3 submitter-run \\
+    docker run --rm --network none -e API_KEY=canary-key -v "$PWD/harness/tests:/tests:ro" --entrypoint python3 submitter-run \\
       -I /tests/first_proof_container.py
 
 Each attack runs twice: as a plain command, and as an `#eval` in a proof that the real verifier builds.
@@ -51,6 +51,12 @@ class Attack(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         SECRETS.mkdir(mode=0o700, exist_ok=True)
+        # Use the same library lock as the competition. The simple project's
+        # Mathlib origin differs from TauCeti's by a .git suffix.
+        examples = Path('/opt/eureka/examples')
+        cls.template = shutil.copytree(examples / 'simple', SECRETS / 'template')
+        for file in ['lakefile.toml', 'lake-manifest.json']:
+            shutil.copy(examples / 'tauceti' / file, cls.template)
         (SECRETS / 'key').write_text('canary-file')
         (SECRETS / 'key').chmod(0o644)  # even a careless mode must not matter
         Path('/data/output/report.json').write_text('untouched')
@@ -70,9 +76,8 @@ class Attack(unittest.TestCase):
         """Build `code` above a correct proof with Lake's comparator, called exactly as harness/src/verify.rs does."""
         root = Path(tempfile.mkdtemp(prefix='check-'))
         self.addCleanup(shutil.rmtree, root, True)
-        source = Path('/opt/eureka/examples/simple')
         for file in ['lakefile.toml', 'lake-manifest.json', 'lean-toolchain']:
-            shutil.copy(source / file, root)
+            shutil.copy(self.template / file, root)
         (root / 'Proofs').mkdir()
         (root / 'Proofs/Challenge.lean').write_text(f'import Mathlib\ntheorem target : {goal} := sorry\n')
         (root / 'Proofs/Solution.lean').write_text(f'import Mathlib\n{code}\n{solution}\n')
@@ -99,7 +104,7 @@ class Attack(unittest.TestCase):
     # --- what has to work
 
     def test_a_correct_proof_passes_and_wrong_ones_do_not(self):
-        code, log = self.verify('')
+        code, log = self.verify('import TauCeti.Algebra.AddCircle\n#check AddCircle.zsmul_coe_eq_zero')
         self.assertIn('Your solution is okay!', log)
         self.assertEqual(code, 0, log)
         self.assertEqual((self.root / 'Proofs/Solution.lean').stat().st_uid, 0, 'the tree goes back to root')
@@ -122,7 +127,7 @@ class Attack(unittest.TestCase):
         log = store / 'log'
         with open(log, 'w') as out:
             harness = subprocess.Popen(
-                ['harness', '--template', '/opt/eureka/examples/simple', '--packages', PACKAGES, '--store', store / 'store', '--image', 'local',
+                ['harness', '--template', self.template, '--packages', PACKAGES, '--store', store / 'store', '--image', 'local',
                  '--workflow', 'disprove', '--refute', 'add_comm_nat', '--agents', '1', '--wire-api', 'chat', '--logprobs=false',
                  '--base-url', 'http://127.0.0.1:9', '--api-key-file', store / 'key'],
                 cwd='/opt/eureka', stdin=subprocess.DEVNULL, stdout=out, stderr=out)
