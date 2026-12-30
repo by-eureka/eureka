@@ -4,6 +4,22 @@ mod tex;
 pub(super) use tex::{Document, MAX_PAGES};
 pub(super) const ABSTENTION: &str = tex::BLANK;
 
+/// Put the independent author's body in the same anonymous template as the
+/// Lean author. Send that exact typeset source to every reader.
+pub(super) async fn typeset_article(reply: &str, dir: &Path) -> Result<Document> {
+    let (_, rest) = reply
+        .split_once(r"\begin{document}")
+        .context("missing document start")?;
+    let (body, _) = rest
+        .rsplit_once(r"\end{document}")
+        .context("missing document end")?;
+    ensure!(
+        body.trim() != "No solution claimed.",
+        "article author abstained"
+    );
+    tex::compile(tex::article(body)?, dir).await
+}
+
 use super::{
     Outcome,
     competition::Submission,

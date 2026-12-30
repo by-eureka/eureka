@@ -86,6 +86,8 @@ RUN ln /usr/bin/bwrap /usr/bin/systemd-run
 RUN harness swarm index --source /project/.lake/packages/mathlib/Mathlib \
     --source /project/.lake/packages/TauCeti/TauCeti \
     --exclude FirstProof --exclude 1stProof --output /opt/eureka/catalog.db
+COPY src/articles/ /opt/eureka/
+RUN python3 -IB scripts/firstproof-ask.py --help >/dev/null
 COPY entrypoint.sh /usr/local/bin/first-proof
 ENTRYPOINT ["/usr/bin/tini", "--"]
 CMD ["/bin/sh", "/usr/local/bin/first-proof"]

@@ -149,6 +149,7 @@ async fn streamed_tool_calls_keep_their_reasoning_on_the_next_request() -> Resul
     model.client.tokens = Some(crate::responses::TokenLog::create(
         &log,
         dir.path().to_owned(),
+        3,
     )?);
     let trace = Trace::open(&dir.path().join("trace.jsonl"))?;
     let mut input = vec![Item::user("Prove it.")];

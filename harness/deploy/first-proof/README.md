@@ -1,16 +1,19 @@
 # Eureka for First Proof Batch 4
 
-Eureka starts with the LaTeX in the organizers' input file. It attempts each problem once. A single Rust process coordinates the workers, checks the resulting Lean proofs and publishes anonymous mathematical solutions as they finish.
+Eureka starts with the LaTeX in the organizers' input file. It attempts each problem once. The Rust controller runs the Lean swarm and an independent mathematical author in parallel. It publishes one anonymous answer per problem and records which checks it passed.
 
 ## Model and access
 
 | Roles | Model | Weights | Provider | Identifier sent to Chat Completions |
 |---|---|---|---|---|
 | Translation, statement review, planning, critique, proving, compaction, writing and article review | DeepSeek V4.1 Flash Eureka v1 Mixed | [Mixed checkpoint](https://huggingface.co/By-Eureka/DeepSeek-V4.1-Flash-Eureka-v1-Mixed) | TACC via By-Eureka | `By-Eureka/DeepSeek-V4.1-Flash-Eureka-v1-Mixed` |
+| Final review of independently written articles | Kimi K3.1 Pro Highspeed | [Kimi K3.1 Pro](https://huggingface.co/moonshotai/Kimi-K3.1-Pro) | [Amazon Bedrock US](https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-moonshot-ai-kimi-k3-1-highspeed.html) | `us.moonshotai.kimi-k3.1` |
 
-The [Eureka fine-tune](https://huggingface.co/By-Eureka/DeepSeek-V4.1-Flash-Eureka-v1) derives from [DeepSeek-V4.1-Flash-1214](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1214). Only the mixed checkpoint is called. The controller uses `https://firstproof.by-eureka.org/v1/chat/completions` with high reasoning effort. There is no fallback model. Library search uses a local SQLite index of Mathlib and TauCeti. The run makes no web searches.
+The [Eureka fine-tune](https://huggingface.co/By-Eureka/DeepSeek-V4.1-Flash-Eureka-v1) derives from [DeepSeek-V4.1-Flash-1214](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1214). Both models use Chat Completions with high reasoning effort. Flash calls go to `https://firstproof.by-eureka.org/v1`. The last readers of independent articles use `https://bedrock-runtime.us-east-1.amazonaws.com/openai/v1`. Both share the same request limit. A failed final review leaves the last accepted copy in place. There is no fallback provider.
 
-Provide one variable, `API_KEY`, in a separate `secrets.env` via the agreed secure channel. Keep it outside the repository. Both the preflight and the scored run use the account. The image reads the key at startup and removes it from the worker environment.
+Library search uses a local SQLite index of Mathlib and TauCeti. The independent author can search arXiv via HTTPS and check cited results against the source. The cutoff is December 31, 2025. Only passages matched to the paper are passed on as quotations.
+
+Provide `API_KEY` for Flash and `AWS_BEARER_TOKEN_BEDROCK` for Kimi in a separate `secrets.env` via the agreed secure channel. Keep it outside the repository. Both credentials must cover the full run. The entry point stores them in separate private files and removes them from the environment before any workers start. The Python workflow sends requests to Rust over private pipes.
 
 ## Run on Ubuntu 24.04, x86-64
 
@@ -36,9 +39,13 @@ Use a fresh output directory. The same command accepts a shorter preflight set o
 3. Lean's Comparator checks the proof in a clean project. The release audit checks the assembled proof and a reviewer reconsiders the original question in light of that proof. The allowed axioms are `propext`, `Classical.choice` and `Quot.sound`.
 4. An author writes the solution. Tectonic compiles it offline and Poppler checks the page count. Separate readers assess the argument and its advertised claims. The template uses 10-point Latin Modern on A4. If a reviewed paper exceeds 20 pages, the controller saves its complete PDF before requesting a shorter exposition. A revision must pass the same checks.
 
+In parallel, [Aman Goel’s independent article workflow](src/articles/scripts/firstproof-ask.py) starts from the same question. Flash writes three definition notes, searches for papers and writes a complete article. Referee reports can prompt up to seven revisions of that article. Eight initial referees, additional readers, critics and readers reconstructing the hardest steps and individual lemmas check it. The last five readings use Kimi. Two negative votes at that stage reject the article. Each improvement must clear the same checks. Three more Flash readers compare a proved Lean statement with the original question. A majority finding a gap withholds that paper.
+
+An accepted article can be published while the Lean search continues. A reviewed, audited Lean-backed solution replaces it and takes precedence over any later informal revision. An informal article has no proof or audit digest.
+
 Comparator checks the formal theorem. The correspondence of that theorem to the original question and the correctness of the separate exposition still require judgment.
 
-The scheduler starts with three slots per input question, up to 12 shared slots. The ten-question batch starts all ten questions and can lend spare slots to any active question. The batch has a 23 hour 30 minute work budget. The launcher reserves the remaining time for shutdown and imposes a final stop before the 24 hour deadline.
+The controller allows three concurrent model calls per input question, up to 32 total. The Lean scheduler can use up to 12 worker slots. The ten-question batch starts all ten questions and can lend spare slots to any active question. The batch has a 23 hour 30 minute work budget. The launcher reserves the remaining time for shutdown and imposes a final stop before the 24 hour deadline.
 
 ## Files in `/data/output`
 
@@ -47,10 +54,10 @@ The scheduler starts with three slots per input question, up to 12 shared slots.
 | `<id>.tex` | A complete anonymous document. Until a solution clears all checks it says “No solution claimed.” Each update uses an atomic rename. |
 | `<id>.pdf` | The typeset copy of the submitted solution, with at most 20 pages. |
 | `full/<id>.pdf` | Optional supplementary copy of the first reviewed paper over 20 pages. It stays available even if no shorter version passes review. The only scoring entry for that question is the top-level TeX file. |
-| `progress.json` | UTC timestamp, run status, call counts and a map from internal task IDs to the organizers' IDs. Each entry records the source digest, outcome and, on submission, page count and proof, audit and TeX digests. Updated every minute and on each result. |
+| `progress.json` | UTC timestamp, run status, call counts and a map from internal task IDs to the organizers' IDs. Each entry records the source digest, Lean status, article status and published route. The paper includes page count and file digests. Only the Lean route includes proof and audit digests. Updated every minute and on each result. |
 | `tokens.jsonl` | One row per model request, including retries. Each records the step, agent, requested model, provider, returned model when available, time, HTTP status, input, cached input, output, hidden reasoning and total token counts. |
 
-The service reports reasoning in `usage.completion_tokens_details.reasoning_tokens`. Reasoning is included in output, and cached input in input. Do not add those fields twice. Missing counts remain `null`, including for interrupted requests for which the service gave no final usage. The heartbeat counts completed calls with missing input, output or reasoning counts. The public logs omit prompts and response bodies.
+When available, the service reports reasoning in `usage.completion_tokens_details.reasoning_tokens`. Reasoning is included in output, and cached input in input. Do not add those fields twice. Missing counts remain `null`, including for interrupted requests for which the service gave no final usage. The heartbeat counts completed calls with missing input, output or reasoning counts. The public logs omit prompts and response bodies.
 
 ## Review guide
 

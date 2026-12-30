@@ -25,6 +25,7 @@ const PROVIDER: &str = "https://firstproof.by-eureka.org/v1";
 const KEY: &str = "/run/first-proof.key";
 const HEARTBEAT: Duration = Duration::from_secs(60);
 
+mod articles;
 #[cfg(test)]
 mod tests;
 
@@ -82,8 +83,15 @@ struct ResultEntry {
     id: String,
     source_sha256: String,
     status: &'static str,
+    article_status: &'static str,
+    #[serde(skip)]
+    stop_article: CancellationToken,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    correspondence: Option<&'static str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     full_pdf_pages: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    full_pdf_route: Option<&'static str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     paper: Option<Paper>,
 }
@@ -93,14 +101,25 @@ struct Paper {
     pages: u32,
     tex_sha256: String,
     pdf_sha256: String,
-    proof_sha256: String,
-    audit_sha256: String,
+    #[serde(flatten)]
+    evidence: Evidence,
+}
+
+#[derive(Serialize)]
+#[serde(tag = "route", rename_all = "snake_case")]
+enum Evidence {
+    Lean {
+        proof_sha256: String,
+        audit_sha256: String,
+    },
+    Informal,
 }
 
 /// Only these files leave the private work directory. The key in the progress
 /// map is the first component of each model call's relative trace path.
 pub(super) struct Submission {
     output: PathBuf,
+    articles: PathBuf,
     results: Mutex<BTreeMap<String, ResultEntry>>,
     tokens: TokenLog,
 }
@@ -135,22 +154,35 @@ impl Submission {
         }
         let sources = work.join("input");
         fs::create_dir(&sources)?;
+        let articles = work.join("run/articles");
         let mut entries = BTreeMap::new();
         for (i, Problem { id, latex }) in problems.into_iter().enumerate() {
             let name = format!("p{:03}", i + 1);
-            fs::write(sources.join(format!("{name}.tex")), &latex)?;
+            let file = format!("{name}.tex");
+            fs::write(sources.join(&file), &latex)?;
+            let question = articles.join(&name).join("questions");
+            harness::storage::create_private_dir(&question)?;
+            fs::copy(sources.join(&file), question.join(&file))?;
             entries.insert(
                 name,
                 ResultEntry {
                     id,
                     source_sha256: digest(latex.as_bytes()),
                     status: "pending",
+                    article_status: "pending",
+                    stop_article: CancellationToken::new(),
+                    correspondence: None,
                     full_pdf_pages: None,
+                    full_pdf_route: None,
                     paper: None,
                 },
             );
         }
-        let tokens = TokenLog::create(&output.join("tokens.jsonl"), work.join("run"))?;
+        let tokens = TokenLog::create(
+            &output.join("tokens.jsonl"),
+            work.join("run"),
+            (3 * entries.len()).min(32),
+        )?;
         for entry in entries.values() {
             publish(
                 &output.join(format!("{}.tex", entry.id)),
@@ -159,18 +191,20 @@ impl Submission {
         }
         Ok(Self {
             output: output.to_owned(),
+            articles,
             tokens,
             results: Mutex::new(entries),
         })
     }
 
     pub(super) fn keep_full(&self, task: &str, document: &Document) -> Result<()> {
+        self.supplement(task, document, "lean")
+    }
+
+    fn supplement(&self, task: &str, document: &Document, route: &'static str) -> Result<()> {
         let mut results = self.results.lock().unwrap();
         let entry = results.get_mut(task).context("unknown question")?;
-        ensure!(
-            document.pages > MAX_PAGES && entry.status == "pending",
-            "unexpected full version"
-        );
+        ensure!(document.pages > MAX_PAGES, "unexpected full version");
         // A later shortening attempt must never replace the original.
         if entry.full_pdf_pages.is_none() {
             let full = self.output.join("full");
@@ -178,6 +212,49 @@ impl Submission {
             fs::set_permissions(&full, fs::Permissions::from_mode(0o755))?;
             publish(&full.join(format!("{}.pdf", entry.id)), &document.pdf)?;
             entry.full_pdf_pages = Some(document.pages);
+            entry.full_pdf_route = Some(route);
+        }
+        drop(results);
+        self.heartbeat("running")
+    }
+
+    // The same lock covers the priority check, both atomic replacements and
+    // the digests. A late informal revision cannot displace a checked proof.
+    fn deliver(
+        &self,
+        entry: &mut ResultEntry,
+        document: &Document,
+        evidence: Evidence,
+    ) -> Result<()> {
+        ensure!(
+            (1..=MAX_PAGES).contains(&document.pages),
+            "invalid page count"
+        );
+        let tex = document.tex.as_bytes();
+        let paper = Paper {
+            pages: document.pages,
+            tex_sha256: digest(tex),
+            pdf_sha256: digest(&document.pdf),
+            evidence,
+        };
+        publish(
+            &self.output.join(format!("{}.pdf", entry.id)),
+            &document.pdf,
+        )?;
+        publish(&self.output.join(format!("{}.tex", entry.id)), tex)?;
+        entry.paper = Some(paper);
+        Ok(())
+    }
+
+    fn article(&self, id: &str, document: &Document) -> Result<()> {
+        if document.pages > MAX_PAGES {
+            return self.supplement(id, document, "informal");
+        }
+        let mut results = self.results.lock().unwrap();
+        let entry = results.get_mut(id).context("unknown question")?;
+        if entry.status != "submitted" {
+            self.deliver(entry, document, Evidence::Informal)?;
+            entry.article_status = "accepted";
         }
         drop(results);
         self.heartbeat("running")
@@ -190,6 +267,12 @@ impl Submission {
             .context("unknown question")?;
         ensure!(entry.status == "pending", "question already completed");
         entry.status = match outcome {
+            Outcome::Verified { .. } if entry.correspondence == Some("gap") => "correspondence_gap",
+            Outcome::Verified {
+                proof_review: Some(_),
+                writeup: Some(Writeup::Draft { .. }),
+                ..
+            } if entry.correspondence != Some("cleared") => "correspondence_error",
             Outcome::Verified {
                 proof_review: Some(_),
                 sha256,
@@ -208,22 +291,18 @@ impl Submission {
                     (1..=MAX_PAGES).contains(&document.pages) && &digest(tex) == tex_sha256,
                     "invalid reviewed document"
                 );
-                let paper = Paper {
-                    pages: document.pages,
-                    tex_sha256: tex_sha256.clone(),
-                    pdf_sha256: digest(&document.pdf),
-                    proof_sha256: sha256.clone(),
-                    audit_sha256: digest(&fs::read(audit)?),
-                };
-                publish(
-                    &self.output.join(format!("{}.pdf", entry.id)),
-                    &document.pdf,
+                self.deliver(
+                    entry,
+                    document,
+                    Evidence::Lean {
+                        proof_sha256: sha256.clone(),
+                        audit_sha256: digest(&fs::read(audit)?),
+                    },
                 )?;
-                publish(&self.output.join(format!("{}.tex", entry.id)), tex)?;
-                entry.paper = Some(paper);
+                entry.stop_article.cancel();
                 "submitted"
             }
-            Outcome::Verified { .. } if entry.full_pdf_pages.is_some() => "full_pdf_only",
+            Outcome::Verified { .. } if entry.full_pdf_route == Some("lean") => "full_pdf_only",
             Outcome::Verified { .. } => "abstained_after_proof",
             Outcome::ProofLimit { .. } => "proof_limit",
             Outcome::Untranslated { .. } => "untranslated",
@@ -243,6 +322,8 @@ impl Submission {
             "timestamp_utc": chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
             "status": status,
             "submitted": results.values().filter(|p| p.paper.is_some()).count(),
+            "lean_backed": results.values().filter(|p| p.status == "submitted").count(),
+            "informal_only": results.values().filter(|p| matches!(&p.paper, Some(Paper { evidence: Evidence::Informal, .. }))).count(),
             "calls": counts, "problems": *results
         });
         publish(
@@ -255,11 +336,21 @@ impl Submission {
         let mut heartbeat = tokio::time::interval(HEARTBEAT);
         heartbeat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         batch.submission = Some(self.clone());
-        let work = batch.run(stop.clone());
+        let client = batch.workers.runtime.model_client()?;
+        let seconds = batch.seconds;
+        let work = async {
+            let (formal, articles) =
+                tokio::join!(batch.run(stop.clone()), self.run_articles(&client, &stop));
+            articles?;
+            formal
+        };
         tokio::pin!(work);
+        let deadline = tokio::time::sleep(Duration::from_secs(seconds));
+        tokio::pin!(deadline);
         loop {
             tokio::select! {
                 result = &mut work => return result,
+                _ = &mut deadline, if !stop.is_cancelled() => stop.cancel(),
                 _ = heartbeat.tick() => {
                     self.heartbeat("running")?;
                     if let Some(code) = self.tokens.counts()?.rejected {

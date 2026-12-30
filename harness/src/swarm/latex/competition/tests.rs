@@ -6,7 +6,11 @@ use serde_json::Value;
 #[test]
 fn one_flash_workflow_per_question() -> Result<()> {
     let work = tempfile::tempdir()?;
-    let tokens = TokenLog::create(&work.path().join("tokens.jsonl"), work.path().join("run"))?;
+    let tokens = TokenLog::create(
+        &work.path().join("tokens.jsonl"),
+        work.path().join("run"),
+        3,
+    )?;
     let single = profile(work.path(), tokens.clone(), 1)?;
     assert_eq!(single.workers.jobs, 3);
     assert_eq!(single.slots(1).spare.available_permits(), 2);
@@ -121,6 +125,13 @@ fn publish_only_the_reviewed_bytes_and_keep_unfinished_answers_blank() -> Result
         }),
     };
     let hash = digest(text.as_bytes());
+    batch
+        .results
+        .lock()
+        .unwrap()
+        .get_mut("p001")
+        .unwrap()
+        .correspondence = Some("cleared");
     assert!(
         batch
             .record("p001.tex", &verdict(true, 21, hash.clone()))
@@ -132,7 +143,29 @@ fn publish_only_the_reviewed_bytes_and_keep_unfinished_answers_blank() -> Result
             .is_err()
     );
     assert_eq!(fs::read_to_string(&answer)?, ABSTENTION);
+    let article = Document {
+        tex: "Article".into(),
+        pdf: b"article bytes".to_vec(),
+        pages: 3,
+    };
+    batch.article("p001", &article)?;
+    assert_eq!(fs::read_to_string(&answer)?, article.tex);
+    let first: Value = serde_json::from_slice(&fs::read(output.path().join("progress.json"))?)?;
+    assert_eq!(first["informal_only"], 1);
+    assert_eq!(first["lean_backed"], 0);
+    assert_eq!(first["problems"]["p001"]["paper"]["route"], "informal");
+    assert!(
+        first["problems"]["p001"]["paper"]
+            .get("proof_sha256")
+            .is_none()
+    );
     batch.record("p001.tex", &verdict(true, 20, hash.clone()))?;
+    assert!(
+        batch.results.lock().unwrap()["p001"]
+            .stop_article
+            .is_cancelled()
+    );
+    batch.article("p001", &article)?;
     batch.record("p002.tex", &verdict(false, 1, hash))?;
     let failure = Outcome::Error {
         detail: "private".into(),
@@ -151,11 +184,66 @@ fn publish_only_the_reviewed_bytes_and_keep_unfinished_answers_blank() -> Result
     );
     let progress: Value = serde_json::from_slice(&fs::read(output.path().join("progress.json"))?)?;
     assert_eq!(progress["submitted"], 1);
+    assert_eq!(progress["informal_only"], 0);
+    assert_eq!(progress["lean_backed"], 1);
+    assert_eq!(progress["problems"]["p001"]["paper"]["route"], "lean");
     assert_eq!(progress["problems"]["p001"]["paper"]["pages"], 20);
     assert_eq!(progress["problems"]["p003"]["status"], "pending");
     assert!(!progress.to_string().contains("private"));
     for entry in fs::read_dir(output.path())? {
         assert_eq!(entry?.metadata()?.permissions().mode() & 0o777, 0o644);
     }
+    Ok(())
+}
+
+#[test]
+fn a_proof_with_a_gap_or_no_correspondence_report_cannot_displace_an_article() -> Result<()> {
+    let work = tempfile::tempdir()?;
+    let output = tempfile::tempdir()?;
+    let input = json!({"problems":[{"id":"A","latex":"first"},{"id":"B","latex":"second"}]});
+    let batch = Submission::prepare(input.to_string().as_bytes(), work.path(), output.path())?;
+    let paper = || Document {
+        tex: "independent".into(),
+        pages: 2,
+        pdf: b"article".to_vec(),
+    };
+    let outcome = Outcome::Verified {
+        review: ReviewFiles {
+            decision: PathBuf::new(),
+            translator_findings: None,
+            strategy_findings: vec![],
+        },
+        proof_review: Some(PathBuf::new()),
+        audit: PathBuf::new(),
+        project: PathBuf::new(),
+        candidate: PathBuf::new(),
+        sha256: digest(b"proof"),
+        writeup: Some(Writeup::Draft {
+            review: PathBuf::new(),
+            claims_review: PathBuf::new(),
+            tex_sha256: digest(b"independent"),
+            pages: 2,
+            document: paper(),
+        }),
+    };
+    batch
+        .results
+        .lock()
+        .unwrap()
+        .get_mut("p001")
+        .unwrap()
+        .correspondence = Some("gap");
+    batch.article("p001", &paper())?;
+    batch.record("p001.tex", &outcome)?;
+    batch.record("p002.tex", &outcome)?;
+    batch.article("p002", &paper())?;
+    let progress: Value = serde_json::from_slice(&fs::read(output.path().join("progress.json"))?)?;
+    assert_eq!(progress["problems"]["p001"]["status"], "correspondence_gap");
+    assert_eq!(
+        progress["problems"]["p002"]["status"],
+        "correspondence_error"
+    );
+    assert_eq!(progress["informal_only"], 2);
+    assert_eq!(progress["lean_backed"], 0);
     Ok(())
 }

@@ -143,6 +143,9 @@ class Arxiv:
             number = re.search(r'/abs/([\w.\-/]+?)(v\d+)?$', text('id'))
             if not number:
                 continue
+            day = text('published')[:10].replace('-', '')
+            if self.before and (not re.fullmatch(r'\d{8}', day) or day > self.before):
+                continue
             # A later version may already hold what the date is meant to keep out.
             late = self.before and text('updated')[:10].replace('-', '') > self.before
             papers.append({'id': number[1] + ('v1' if late else number[2] or ''), 'date': text('published')[:10],

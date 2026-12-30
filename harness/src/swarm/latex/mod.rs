@@ -409,6 +409,11 @@ impl Batch {
                                 self.solve(repo, &p, slots, stop.child_token())
                             })
                             .await;
+                        if let Some(submission) = &self.submission {
+                            submission
+                                .compare(&p.name, &outcome, &self.workers.runtime)
+                                .await;
+                        }
                         if outcome.answered() {
                             stop.cancel();
                         }

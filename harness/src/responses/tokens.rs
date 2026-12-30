@@ -12,11 +12,14 @@ use std::{
     sync::{Arc, Mutex},
     time::{SystemTime, UNIX_EPOCH},
 };
+use tokio::sync::{Semaphore, SemaphorePermit};
 
 #[derive(Clone, Debug)]
 pub struct TokenLog {
     root: PathBuf,
     state: Arc<Mutex<State>>,
+    slots: Arc<Semaphore>,
+    primary: bool,
 }
 
 #[derive(Debug)]
@@ -36,18 +39,42 @@ pub struct Counts {
 }
 
 impl TokenLog {
-    pub fn create(path: &Path, root: PathBuf) -> Result<Self> {
+    pub fn create(path: &Path, root: PathBuf, requests: usize) -> Result<Self> {
+        ensure!(
+            (1..=Semaphore::MAX_PERMITS).contains(&requests),
+            "invalid request limit"
+        );
         let file = File::create_new(path)?;
         // First Proof collects these files as the host's unprivileged user.
         file.set_permissions(Permissions::from_mode(0o644))?;
         Ok(Self {
             root,
+            primary: true,
+            slots: Arc::new(Semaphore::new(requests)),
             state: Arc::new(Mutex::new(State {
                 file,
                 counts: Counts::default(),
                 error: None,
             })),
         })
+    }
+
+    /// A refusal from a separate reviewer must not cancel the proof search.
+    /// Both services still write to the same ledger and share the same limit.
+    pub fn reviewer(&self) -> Self {
+        Self {
+            primary: false,
+            ..self.clone()
+        }
+    }
+
+    // All clients in a competition share this ledger, even when the proof
+    // scheduler and the article reviewers are working independently.
+    pub(super) async fn acquire(&self) -> SemaphorePermit<'_> {
+        self.slots
+            .acquire()
+            .await
+            .expect("request pool never closes")
     }
 
     pub fn counts(&self) -> Result<Counts> {
@@ -159,7 +186,7 @@ impl Drop for Call<'_> {
                 state.counts.incomplete_usage += 1;
             }
         }
-        if matches!(self.http, Some(401..=403)) {
+        if self.log.primary && matches!(self.http, Some(401..=403)) {
             state.counts.rejected = self.http;
         }
     }
@@ -175,7 +202,7 @@ mod tests {
         let dir = tempfile::tempdir()?;
         let path = dir.path().join("tokens.jsonl");
         let trace = dir.path().join("p001/planner/trace.jsonl");
-        let log = TokenLog::create(&path, dir.path().to_owned())?;
+        let log = TokenLog::create(&path, dir.path().to_owned(), 3)?;
         let config = config(Wire::Chat);
         let start = |attempt| log.begin(&config, &trace, "lead", attempt);
         let mut first = start(1)?;
@@ -205,6 +232,20 @@ mod tests {
         assert_eq!(rows[1]["reasoning_tokens"], 16667);
         assert_eq!(rows[1]["total_tokens"], 23093);
         assert_eq!(log.counts()?.finished, 2);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn clients_share_the_request_limit_and_release_on_drop() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let log = TokenLog::create(&dir.path().join("usage"), dir.path().to_owned(), 3)?;
+        let other = log.clone();
+        let first = log.acquire().await;
+        let _second = other.acquire().await;
+        let _third = log.acquire().await;
+        assert!(other.slots.try_acquire().is_err());
+        drop(first);
+        assert!(other.slots.try_acquire().is_ok());
         Ok(())
     }
 }

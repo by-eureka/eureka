@@ -691,6 +691,10 @@ impl Client {
         Ok(Some(permit))
     }
 
+    async fn request_slot(&self) -> Option<tokio::sync::SemaphorePermit<'_>> {
+        Some(self.tokens.as_ref()?.acquire().await)
+    }
+
     /// One completion, with retries on 429/5xx/transport errors.
     pub async fn complete(
         &self,
@@ -708,6 +712,7 @@ impl Client {
                 }
                 tokio::time::sleep(backoff(attempt)).await;
             }
+            let _slot = self.request_slot().await;
             let mut request = Cow::Borrowed(body);
             let permit = self.reserve(&mut request).await?;
             // Look up a rotated credential after waiting for a reservation.
@@ -775,7 +780,10 @@ impl Client {
         let mut told = false;
         loop {
             let probe = self.http.get(&url).timeout(Duration::from_secs(30));
-            if probe.send().await.is_ok() || since.elapsed() >= RECONNECT {
+            let slot = self.request_slot().await;
+            let reachable = probe.send().await.is_ok();
+            drop(slot);
+            if reachable || since.elapsed() >= RECONNECT {
                 return;
             }
             if !told {

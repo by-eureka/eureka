@@ -49,6 +49,7 @@ Repeat the command to resume. It keeps every finished reply and vote.
 import argparse
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextlib import contextmanager
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -201,6 +202,34 @@ class Model:
                 say(path, 'no reply')
                 return ''
         return path.read_text()
+
+
+class Harness(Model):
+    """The competition controller owns the key, request slots, TeX sandbox and output files.
+
+    One private pipe per question and role. Each call is a single JSON line in each
+    direction. Readers share the pipe, never their conversations.
+    """
+    local = False
+
+    def __init__(self, args, primary=None):
+        self.args, self.final_reader = args, primary is not None
+        if primary is None:
+            self.lock = threading.Lock()
+            self.output, sys.stdout = sys.stdout, sys.stderr
+        else:
+            self.lock, self.output = primary.lock, primary.output
+
+    def exchange(self, **message):
+        with self.lock:
+            print(json.dumps(message, ensure_ascii=False), file=self.output, flush=True)
+            line = sys.stdin.readline()
+            if not line:
+                raise RuntimeError('competition controller closed the pipe')
+            return json.loads(line)
+
+    def request(self, prompt, effort, tokens, step):
+        return self.exchange(step=step, prompt=prompt, final_reader=self.final_reader)
 
 
 class Slots:
@@ -386,7 +415,14 @@ def compiled(args, model, work, reply):
         return '', 'no article'
     # TeX stops at the first error, so a document with several needs a repair for each.
     for attempt in range(REPAIRS + 1):
-        log = problem(tex) if tex else 'The reply holds no document.'
+        if tex and isinstance(model, Harness):
+            result = model.exchange(compile=tex)
+            log = result.get('error', '')
+            if not log:
+                # Every reader must see precisely the bytes that compiled.
+                tex = result['tex']
+        else:
+            log = problem(tex) if tex else 'The reply holds no document.'
         if not log:
             save(work / 'main.tex', tex)
             return tex, ''
@@ -461,6 +497,8 @@ def objection(args, model, work, parts, name, question):
         with ThreadPoolExecutor(SECOND) as pool:
             replies = [*pool.map(lambda k: args.second.reply(work / f'second-{k}.md', prompt, SECOND_EFFORT,
                                                              args.max_output_tokens, PATIENCE), range(SECOND))]
+        if isinstance(model, Harness) and any(not reply.strip() for reply in replies):
+            raise ValueError('incomplete final review')
         against = [reply for reply in replies if reply.strip() and not says(reply, 'VERDICT', 'accept')]
         if len(against) >= AGAINST:
             return LAST, '\n\n'.join(against[:2])
@@ -572,6 +610,10 @@ def version(args, model, name, label, work, template='oneshot.md', extra='', **p
     if settled(args, name):
         return None
     if not reader:
+        if isinstance(model, Harness):
+            pages = model.exchange(accept=hashlib.sha256(tex.encode()).hexdigest())
+            if pages > 20:
+                return tex, f'The article has {pages} pages. Shorten it to 20 without dropping any argument or credit.', 'length'
         save(args.out / 'accepted' / name, tex)
         say(name, label, 'accepted')
         return None if template == 'improve.md' else better(args, model, name, label, work, tex)
@@ -694,6 +736,9 @@ def lean(args, model):
             votes = [*pool.map(lambda k: model.reply(args.out / 'replies' / digest / f'{k}.md', prompt, args.effort,
                                                      args.max_output_tokens), range(args.samples))]
         gaps = [vote for vote in votes if says(vote, 'VERDICT', 'gap')]
+        if isinstance(model, Harness) and not any(says(vote, 'VERDICT', word)
+                                                  for vote in votes for word in ('gap', 'faithful', 'inconclusive')):
+            raise ValueError('no correspondence verdict')
         save(args.out / f"{digest}.{'gap' if len(gaps) * 2 > len(votes) else 'ok'}", (gaps or votes)[0])
         say(name, f'{len(gaps)} of {len(votes)} readers say that the Lean theorem does not answer the question')
 
@@ -710,22 +755,29 @@ def lean(args, model):
                 if result['status'] == 'verified' and article.get('status') == 'draft' and digest not in seen:
                     seen[digest] = pool.submit(check, name, result, digest)
                     seen[digest].add_done_callback(lambda run: run.exception() and say('failed:', repr(run.exception())))
+            if isinstance(model, Harness):
+                # Rust hands us one completed proof and waits for its readers.
+                for run in seen.values():
+                    run.result()
+                return
             time.sleep(5)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('action', choices=['define', 'papers', 'answer', 'lean'])
-    for flag in ['--questions', '--out', '--api-key-file']:
+    for flag in ['--questions', '--out']:
         parser.add_argument(flag, type=Path, required=True)
+    parser.add_argument('--harness', action='store_true', help='use the Rust controller on stdin/stdout')
+    parser.add_argument('--api-key-file', type=Path)
     parser.add_argument('--notes', type=Path)
     parser.add_argument('--papers', type=Path)
     parser.add_argument('--papers-wait', type=float, default=7200)
     parser.add_argument('--results', type=Path)
     parser.add_argument('--before', default='')
     parser.add_argument('--arxiv-index', type=Path)
-    parser.add_argument('--base-url', required=True)
-    parser.add_argument('--model', required=True)
+    parser.add_argument('--base-url')
+    parser.add_argument('--model')
     parser.add_argument('--second-model', default='')
     parser.add_argument('--samples', type=int, default=8)
     parser.add_argument('--revisions', type=int, default=0)
@@ -738,18 +790,28 @@ def main():
     parser.add_argument('--retry-seconds', type=float, default=30)
     parser.add_argument('--extra-after', type=float, default=7200)
     args = parser.parse_args()
+    if args.harness:
+        if args.api_key_file or args.base_url or args.model or args.second_model or args.rounds:
+            parser.error('the competition controller owns the model and the single round')
+        model = Harness(args)
+    else:
+        if not (args.api_key_file and args.base_url and args.model):
+            parser.error('supply --api-key-file, --base-url and --model')
+        model = Model(args)
     args.votes = max(args.votes, 1)
     args.papers_end = time.monotonic() + args.papers_wait
     if args.action == 'lean':
-        return lean(args, Model(args))
+        return lean(args, model)
     action = {'define': define, 'papers': papers, 'answer': answer}[args.action]
     samples = args.samples if action is answer else 1
     # The searches for a question end after three hours. Looking up the citations of a finished article is worth it any time.
     args.arxiv = firstproof_papers.Arxiv(args.out / 'arxiv', args.before,
                                           3 * 3600 if action is papers else float('inf'), args.arxiv_index)
     names = sorted(path.name for path in args.questions.glob('*.tex'))
-    model = Model(args)
-    args.second = Model(argparse.Namespace(**{**vars(args), 'model': args.second_model})) if args.second_model else None
+    if args.harness:
+        args.second = Harness(args, model) if action is answer else None
+    else:
+        args.second = Model(argparse.Namespace(**{**vars(args), 'model': args.second_model})) if args.second_model else None
     slots = Slots(args, model)
 
     def sample(name, number):
@@ -763,6 +825,8 @@ def main():
             runs += [(name, groups.submit(rounds, args, model, name, slots, [run for other, run in runs if other == name]))
                      for name in names]
         for _, run in runs:
+            if args.harness:
+                run.result()
             if run.exception():
                 say('failed:', repr(run.exception()))
     if action is answer:

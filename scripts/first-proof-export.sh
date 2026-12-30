@@ -22,7 +22,12 @@ sources=(
     third_party/codex
     examples/{core,simple,tauceti,firstproof/blank.tex,firstproof/warmup.tex}
 )
-git diff --quiet "$revision" -- "$deploy" "${sources[@]}" || {
+articles=(
+    scripts/{firstproof-ask.py,firstproof_papers.py}
+    examples/firstproof/{definitions,oneshot,revise,improve,referee,answered,step,split,lemma,claim,critic,lean}.md
+    examples/firstproof/{search,pick,quote,cited,proof,compare,trace,team}.md
+)
+git diff --quiet "$revision" -- "$deploy" "${sources[@]}" "${articles[@]}" || {
     echo "Commit the submission changes before exporting." >&2
     exit 1
 }
@@ -32,6 +37,7 @@ stage=$(mktemp -d "$dest.staging.XXXXXX")
 trap 'rm -rf -- "$stage"' EXIT
 git archive "$revision:$deploy" | tar -xf - -C "$stage"
 git archive --prefix=src/ "$revision" -- "${sources[@]}" | tar -xf - -C "$stage"
+git archive --prefix=src/articles/ "$revision" -- "${articles[@]}" | tar -xf - -C "$stage"
 printf '%s\n' "$revision" > "$stage/src/REVISION"
 grep -Fxq "ARG BEAM_REV=$(git rev-parse "$revision:lean-beam")" "$stage/Dockerfile" || {
     echo "Update BEAM_REV to match the Lean Beam gitlink." >&2
