@@ -403,8 +403,12 @@ impl<'a> Reviewed<'a> {
             && !reply.outline.is_empty()
             && reply.proposal.is_none()
         {
+            eprintln!(
+                "{}: checking the argument with {}",
+                claim.id, claim.runtime.model
+            );
             critique::examine(
-                claim,
+                &settings.review_client(claim)?,
                 &path,
                 packet,
                 &reply.outline,

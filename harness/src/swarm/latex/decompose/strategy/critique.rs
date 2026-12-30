@@ -1,8 +1,9 @@
 //! An outline can contain a false intermediate claim that never appears in
 //! the reduction. Give a worker a fresh look before choosing Lean statements.
 //! Its note travels with the outline and has no authority over a task.
-use super::{Claim, LeanTools, Observation, Receipt, Session, agent, pin, validate_text};
+use super::{LeanTools, Observation, Receipt, Session, agent, pin, validate_text};
 use anyhow::{Result, ensure};
+use harness::responses::Client;
 use serde_json::{Value, json};
 use std::{fs, io::BufReader, num::NonZeroUsize, path::Path};
 use tokio_util::sync::CancellationToken;
@@ -17,7 +18,7 @@ const INSTRUCTIONS: &str = "Try to break the most doubtful step of the proposed 
     is nothing useful to add.";
 
 pub(super) async fn examine(
-    claim: &Claim<'_>,
+    client: &Client,
     path: &Path,
     packet: &Value,
     outline: &str,
@@ -32,12 +33,8 @@ pub(super) async fn examine(
     })
     .to_string();
     pin(&dir.join("packet.json"), prompt.as_bytes())?;
-    eprintln!(
-        "{}: checking the argument with {}",
-        claim.id, claim.runtime.model
-    );
     let result = agent::report(
-        &claim.runtime.model_client()?,
+        client,
         turns.get(),
         INSTRUCTIONS,
         &prompt,

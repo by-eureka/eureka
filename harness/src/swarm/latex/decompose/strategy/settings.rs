@@ -40,6 +40,8 @@ pub(in crate::swarm::latex) struct Settings {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) outline_review_turns: Option<NonZeroUsize>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    outline_review_effort: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) peer_questions: Option<PeerLimits>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) deepseek_papers: Option<PaperSearch>,
@@ -55,6 +57,12 @@ impl Settings {
             !settings.model.trim().is_empty() && !settings.effort.trim().is_empty(),
             "set planner model and effort"
         );
+        if let Some(effort) = &settings.outline_review_effort {
+            ensure!(
+                settings.outline_review_turns.is_some() && !effort.trim().is_empty(),
+                "outline_review_effort requires a nonempty effort and outline_review_turns"
+            );
+        }
         if let Some(search) = &settings.web_search {
             ensure!(
                 matches!(settings.provider, Provider::OpenAI),
@@ -81,6 +89,16 @@ impl Settings {
                 .questions
                 .as_ref()
                 .is_none_or(|names| names.iter().any(|q| q == name))
+    }
+
+    // Outline review always uses the worker model and connection.
+    pub(super) fn review_client(&self, claim: &Claim<'_>) -> Result<Client> {
+        let Some(effort) = &self.outline_review_effort else {
+            return claim.runtime.model_client();
+        };
+        let mut options = claim.runtime.clone();
+        options.effort.clone_from(effort);
+        options.model_client()
     }
 
     pub(super) fn client(&self, claim: &Claim<'_>) -> Result<Client> {

@@ -10,6 +10,63 @@ fn config() -> Value {
 }
 
 #[test]
+fn outline_effort_is_scoped_to_the_worker_review() -> Result<()> {
+    use crate::swarm::latex::Batch;
+    use clap::Parser;
+
+    let batch = Batch::try_parse_from([
+        "latex",
+        "--packages",
+        "lib",
+        "--input",
+        "q",
+        "--run",
+        "out",
+        "--wire-api",
+        "chat",
+        "--no-bearer-auth",
+        "--effort",
+        "",
+        "--model",
+        "worker",
+    ])?;
+    let dir = tempdir()?;
+    let file = dir.path().join("planner.json");
+    let claim = Claim {
+        repo: dir.path(),
+        plan: &file,
+        id: "q",
+        runtime: &batch.workers.runtime,
+    };
+    let parse = |args: &Value| {
+        fs::write(&file, serde_json::to_vec(args)?)?;
+        Settings::read(file.to_str().unwrap())
+    };
+    let mut args = config();
+    args["outline_review_turns"] = json!(8);
+    let original = parse(&args)?;
+    assert_eq!(serde_json::to_value(&original)?, args);
+    let body = |client: harness::responses::Client| client.body("", &[], &[], None);
+    let worker = body(claim.runtime.model_client()?);
+    assert!(worker.get("reasoning_effort").is_none());
+    assert_eq!(body(original.review_client(&claim)?), worker);
+    args["outline_review_effort"] = json!("high");
+    let settings = parse(&args)?;
+    assert_eq!(body(settings.client(&claim)?)["reasoning_effort"], "high");
+    let mut expected = worker.clone();
+    expected["reasoning_effort"] = json!("high");
+    assert_eq!(body(settings.review_client(&claim)?), expected);
+    assert_eq!(body(claim.runtime.model_client()?), worker);
+    args["effort"] = json!("low");
+    let mixed = parse(&args)?;
+    assert_eq!(body(mixed.client(&claim)?)["reasoning_effort"], "low");
+    assert_eq!(body(mixed.review_client(&claim)?), expected);
+    args["outline_review_effort"] = json!(" ");
+    assert!(parse(&args).is_err());
+    Ok(())
+}
+
+#[test]
 fn search_and_session_limits_are_explicit_per_question() -> Result<()> {
     let dir = tempdir()?;
     let file = dir.path().join("planner.json");
@@ -38,6 +95,7 @@ fn search_and_session_limits_are_explicit_per_question() -> Result<()> {
         ("max_sessions", json!(0)),
         ("lean_experiments", json!(0)),
         ("outline_review_turns", json!(0)),
+        ("outline_review_effort", json!("high")),
         ("peer_questions", json!({"max_calls":0,"max_turns":1})),
         ("peer_questions", json!({"max_calls":1,"max_turns":0})),
         (
