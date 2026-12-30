@@ -42,13 +42,15 @@ local server that has fewer than 64 requests gets more of them.
 "lean" watches FILE, the results.json of the swarm, until it is stopped. Lean can prove a statement that leaves out a
 condition, and then the proof is worthless. For each article with a Lean proof, N readers at full effort compare the
 theorem with the question, the notes and the published results. OUT gets <sha256 of the article>.gap with a report if
-most of them find a gap, otherwise <sha256 of the article>.ok.
+most of them find a gap, otherwise <sha256 of the article>.ok. The article can be thinner than the proof. So N more
+readers see only the question and the article, and <sha256 of the article>.thin says what most of them miss in it.
 
 Repeat the command to resume. It keeps every finished reply and vote.
 """
 import argparse
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextlib import contextmanager
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -690,12 +692,27 @@ def lean(args, model):
         wait_for_papers(args, name)
         prompt = fill((PROMPTS / 'lean.md').read_text(), theorem=json.dumps(theorem, ensure_ascii=False),
                       question=with_notes(args, name, (args.questions / name).read_text()))
-        with ThreadPoolExecutor(args.samples) as pool:
-            votes = [*pool.map(lambda k: model.reply(args.out / 'replies' / digest / f'{k}.md', prompt, args.effort,
-                                                     args.max_output_tokens), range(args.samples))]
+        # A grader sees only the article, and Lean does not check that.
+        text = next((path.read_text() for path in Path(result['writeup'].get('review', '')).parent.glob('build-*/main.tex')
+                     if hashlib.sha256(path.read_bytes()).hexdigest() == digest), '')
+        written = fill((PROMPTS / 'written.md').read_text(), article=text.strip(), question=(args.questions / name).read_text().strip())
+
+        def ask(prefix, prompt):
+            with ThreadPoolExecutor(args.samples) as pool:
+                return [*pool.map(lambda k: model.reply(args.out / 'replies' / digest / f'{prefix}{k}.md', prompt, args.effort,
+                                                        args.max_output_tokens), range(args.samples))]
+
+        with ThreadPoolExecutor(2) as pool:
+            readers = pool.submit(ask, 'written-', written) if text else None
+            votes = ask('', prompt)
+            missing = [vote for vote in readers.result() if says(vote, 'TEXT', 'missing')] if readers else []
+        # This mark comes first, because the other one releases the article.
+        if len(missing) * 2 > args.samples:
+            save(args.out / f'{digest}.thin', missing[0])
         gaps = [vote for vote in votes if says(vote, 'VERDICT', 'gap')]
         save(args.out / f"{digest}.{'gap' if len(gaps) * 2 > len(votes) else 'ok'}", (gaps or votes)[0])
-        say(name, f'{len(gaps)} of {len(votes)} readers say that the Lean theorem does not answer the question')
+        say(name, f'{len(gaps)} of {len(votes)} readers say that the Lean theorem does not answer the question,',
+            f'{len(missing)} that the article leaves out a step')
 
     seen = {}
     with ThreadPoolExecutor(EXTRA) as pool:

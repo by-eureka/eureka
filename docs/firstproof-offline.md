@@ -100,6 +100,19 @@ So set `LEAN_READERS=3` as well. When a theorem has a proof and an article, thre
 
 The false statements all concern one question, so this says little about other mistakes. Eight of the 24 have proofs. I read those, and they match their questions.
 
+### Read its article alone
+
+Lean checks the theorem and not the article about it, but a grader sees only the article. In a rehearsal, a plain-language answer was right and complete. Then a Lean proof of the same question finished, and its article took over. For the hardest lemma it gave "a short case check" and a table of the outcome, and all three grades went down.
+
+So as many readers again see only the question and the article. [They are told](../examples/firstproof/written.md) that the theorem is right and look for a step that the text announces instead of proving. If two of three miss a step, the article does not replace a plain-language answer. Without one it still counts, and a plain-language answer that is accepted later takes its place.
+
+| Graded articles with a Lean proof | Articles | At least two of three readers miss a step |
+| --- | ---: | ---: |
+| all grades full | 28 | 2 |
+| some grade lower | 2 | 2 |
+
+One of the last two is the article above, for which I wrote the prompt. In the other 26 articles with full grades no reader misses anything. The two that they turn down rest on long lists of numbers "verified directly". Turning down a good article costs little, because the answer that stays has passed all checks for plain-language articles.
+
 ## Answer in plain language too
 
 Some questions never get a Lean proof in time. Set `ONESHOT` to also ask the model for whole articles, for example eight per question.
@@ -201,7 +214,7 @@ On the 102 articles and answers from the test of the proofs above and on four mo
 
 Some published answers have the right result and most of a proof, but one step is only sketched. Often a single reader had objected to that step, and one vote was not enough. So the author of an accepted article [gets these objections](../examples/firstproof/improve.md), checks each one and writes a final version. It goes through all of the checks again and takes the place of the first one only if it passes. If single readers still object to it, there is one more turn. If nobody objected to the first version, the author corrects only slips and leftovers of a draft. An objection of a critic is left out if a checker calls it mistaken, because critics are told to find an error and sometimes invent one.
 
-The accepted article is the answer from the start, so nothing is lost if the run ends before the better version. A plain-language version never replaces an article with a Lean proof.
+The accepted article is the answer from the start, so nothing is lost if the run ends before the better version. A plain-language version replaces an article with a Lean proof only if [readers miss a step in it](#read-its-article-alone).
 
 I tried this on twelve published answers with four new versions each, and three gradings by a model for each version, before any check:
 
