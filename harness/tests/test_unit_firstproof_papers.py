@@ -230,7 +230,8 @@ class Papers(unittest.TestCase):
         self.site['/e-print/2301.00001v1'] = archive({'paper.tex': MAIN, 'sections/main.tex': SECTION})
         quotes = '## arXiv:2301.00001v1, A. Author, On series (2023)\n\n## arXiv:2301.00002v1, A. Author, More on series (2023)'
         for article, verdicts, expected in (('By arXiv:2301.00001 it is.', ['beyond', 'covered', 'beyond'], True),
-                                            ('By arXiv:2301.00001 it is.', ['beyond', 'unclear', 'covered'], False),
+                                            ('By arXiv:2301.00001 it is.', ['beyond', 'unclear', 'covered'], True),
+                                            ('By arXiv:2301.00001 it is.', ['covered', 'unclear', 'covered'], False),
                                             ('By arXiv:2301.00002 it is.', [], False), ('It is.', [], False)):
             left = list(verdicts)
 
@@ -270,7 +271,7 @@ class Papers(unittest.TestCase):
                 prompts.append((Path(step).name, 'asks for more' in prompt))
                 return 'ERROR: none' if 'critic' in step else 'NONE' if 'cited' in step else 'VERDICT: accept'
             with (mock.patch.object(ask.Model, 'request', request), mock.patch.object(ask.time, 'sleep', pause),
-                  mock.patch.object(ask, 'compiled', lambda *_: ('An article.', ''))):
+                  mock.patch.object(ask, 'compiled', lambda *_: ('An article.', '')), mock.patch.object(ask, 'BETTER', 0)):
                 ask.answer(args, ask.Model(args), 'a.tex', 0)
             self.assertTrue((args.out / 'accepted/a.tex').exists())
             seen = {name.partition('-')[0]: papers for name, papers in prompts if name != 'reply'}

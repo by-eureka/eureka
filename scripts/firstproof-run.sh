@@ -94,14 +94,15 @@ for name in "${names[@]}"; do
     [ -e "$answers/$name" ] || put "$blank" "$name"
 done
 
-run=$work/run plain=$work/oneshot/accepted
+run=$work/run plain=$work/oneshot/accepted  # work/plain has the articles from there that are in the answers
 child='' helper='' reader='' defined='' closing=''
 
 # Questions without a Lean proof. A plain-language answer leaves its question open.
 unanswered() {
     local name
     for name in "${names[@]}"; do
-        ! cmp -s "$blank" "$answers/$name" && ! cmp -s "$plain/$name" "$answers/$name" || echo "$name"
+        ! cmp -s "$blank" "$answers/$name" && ! cmp -s "$plain/$name" "$answers/$name" &&
+            ! cmp -s "$work/plain/$name" "$answers/$name" || echo "$name"
     done
 }
 
@@ -118,9 +119,19 @@ cleared() { # DIGEST
 collect() {
     local digest name file
     for name in "${names[@]}"; do
-        if [ -s "$plain/$name" ] && cmp -s "$blank" "$answers/$name"; then
-            put "$plain/$name" "$name"
-            say "answered $name in plain language, without a Lean proof"
+        # A better version may replace an answer in plain language, but never one with a Lean proof.
+        if [ -s "$plain/$name" ] && ! cmp -s "$plain/$name" "$answers/$name"; then
+            if cmp -s "$blank" "$answers/$name"; then
+                put "$plain/$name" "$name"
+                say "answered $name in plain language, without a Lean proof"
+            elif cmp -s "$work/plain/$name" "$answers/$name"; then
+                put "$plain/$name" "$name"
+                say "answered $name again, with a better version in plain language"
+            else
+                continue
+            fi
+            mkdir -p "$work/plain"
+            cp "$answers/$name" "$work/plain/$name"
         fi
     done
     [ -s "$run/results.json" ] || return 0

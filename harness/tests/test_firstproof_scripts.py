@@ -287,11 +287,12 @@ class Run(Scripts):
         """A Chat endpoint that writes ARTICLE, repairs it on request, and gives one verdict per referee session.
         Referees at full effort accept unless self.strict says otherwise. A critic finds nothing unless self.claims holds
         what the checkers make of its report. Readers who have to prove a step succeed, unless self.unproved has a word of
-        their prompt in its list for this article. Their prompts go to self.proofs."""
+        their prompt in its list for this article. Their prompts go to self.proofs. An author asked for a better version of an
+        accepted article has none, unless self.improves is set."""
         reported = {}
         test, self.notes, self.theorems = self, [], []
         self.prompts, self.verdicts, self.strict, self.claims, self.running, self.peak = [], verdicts, [], [], None, 0
-        self.second, self.proofs, self.unproved = [], [], []
+        self.second, self.proofs, self.unproved, self.improves = [], [], [], False
         open_requests, lock = set(), threading.Lock()
 
         class Chat(http.server.BaseHTTPRequestHandler):
@@ -311,12 +312,15 @@ class Run(Scripts):
                 if task:
                     test.proofs.append((task, body['reasoning_effort'], prompt))
                     label, _, passes = task.partition(': ')
-                    number = sum(kind in ('write', 'revise') for kind, _, _ in test.prompts) - 1
+                    number = sum(kind in ('write', 'revise', 'improve') for kind, _, _ in test.prompts + test.proofs) - 1
                     with lock:
                         words = test.unproved[number] if number < len(test.unproved) else []
                         verdict = next((words.remove(word) or ('incomplete' if label == 'ANSWER' else 'gap') for word in words if word in prompt), passes)
                     return self.answer(f'{label}: {verdict}\nThe proof stops here.' if passes else '\n'.join(
                         f'<lemma name="Lemma {k}">\n<statement>\nLemma {k}.\n</statement>\n<proof>\nClear.\n</proof>\n</lemma>' for k in (1, 2)))
+                if '<objections>' in prompt:
+                    test.proofs.append(('improve', body['reasoning_effort'], prompt))
+                    return self.answer(article.replace('A proof', 'A final proof') if test.improves else 'Nothing to improve.')
                 kind = ('lean' if '<theorem>' in prompt else 'team' if '<attempt ' in prompt else 'revise' if '<report>' in prompt else 'check' if '<claim>' in prompt else 'critic' if 'ERROR: found' in prompt
                         else ('second' if body['model'] == 'other' else 'strict' if body['reasoning_effort'] == 'max' else 'referee') if '<submission>' in prompt else 'repair' if '<log>' in prompt
                         else 'search' if 'searches on arXiv' in prompt else 'define' if '<question>' in prompt else 'write')
@@ -465,10 +469,50 @@ class Run(Scripts):
         tasks = [(task, effort) for task, effort, _ in self.proofs]
         self.assertEqual({task: tasks.count(task) for task in tasks}, {
             ('Split the submission', 'low'): 3, ('LEMMA: proved', 'max'): 3 + 2 + 3, ('STEP: complete', 'max'): 9,
-            ('ANSWER: complete', 'max'): 9})
+            ('ANSWER: complete', 'max'): 9, ('improve', 'max'): 1})
         # A reader of one lemma sees neither the question nor the rest of the article.
         self.assertFalse(any('Question a.tex?' in prompt or 'proof.' in prompt.partition('<lemma>')[2]
                              for task, _, prompt in self.proofs if task == 'LEMMA: proved'))
+
+    def test_the_objections_of_single_readers_lead_to_a_better_version(self):
+        self.prepare(model=False)
+        self.questions.joinpath('b c.tex').unlink()
+        endpoint = self.chat(BLANK.replace('No solution claimed.', 'A proof.'), ['accept'] * 8 + ['accept'] * 8 + ['reject'])
+        # One reader of each article objects. The second version passes and takes the place of the first. The third fails.
+        self.unproved.extend([['Lemma 2.'], ['STEP'], []])
+        self.improves = True
+        self.env |= {'ONESHOT': '1'}
+        result = self.run_script(*endpoint, MODE='crash')
+        self.assertEqual((self.answers / 'a.tex').read_text(), BLANK.replace('No solution claimed.', 'A final proof.'))
+        self.assertIn('answered a.tex', result.stdout)
+        reports = [prompt.partition('<objections>')[2] for kind, _, prompt in self.proofs if kind == 'improve']
+        self.assertEqual([report.count('The proof stops here.') for report in reports], [1, 1])
+        log = (self.work / 'oneshot.log').read_text()
+        self.assertIn('a.tex 0 better version 1 accepted', log)
+        self.assertIn('a.tex 0 better version 2 turned down by referee 1', log)
+
+    def test_a_better_version_replaces_only_an_answer_in_plain_language(self):
+        self.prepare(model=False)
+        accepted = self.work / 'oneshot/accepted'
+        for step, (plain, answer, expected) in enumerate([
+                ('First.', None, 'First.'), ('Second.', 'First.', 'Second.'), ('Third.', 'With a Lean proof.', 'With a Lean proof.')]):
+            accepted.mkdir(parents=True, exist_ok=True)
+            (accepted / 'a.tex').write_text(plain)
+            if answer and answer not in ('First.',):
+                (self.answers / 'a.tex').write_text(answer)
+            self.run_script(*self.endpoint, MODE='crash')
+            self.assertEqual((self.answers / 'a.tex').read_text(), expected, step)
+
+    def test_an_article_cannot_leave_a_step_to_a_program(self):
+        self.prepare(model=False)
+        self.questions.joinpath('b c.tex').unlink()
+        endpoint = self.chat(BLANK.replace('No solution claimed.', r'A proof. \begin{verbatim}print(1)\end{verbatim}'), ['accept'] * 99)
+        self.env |= {'ONESHOT': '1', 'REVISIONS': '1'}
+        self.run_script(*endpoint, MODE='crash')
+        self.assertEqual((self.answers / 'a.tex').read_text(), BLANK)
+        self.assertEqual([kind for kind, _, _ in self.prompts], ['write', 'revise'])
+        self.assertIn('Nobody has run it', self.prompts[1][2])
+        self.assertIn('a.tex 0 turned down by the ban on programs', (self.work / 'oneshot.log').read_text())
 
     def test_an_article_has_to_give_what_the_question_asks_for(self):
         self.prepare(model=False)

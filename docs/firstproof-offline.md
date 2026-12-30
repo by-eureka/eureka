@@ -134,7 +134,7 @@ In a rehearsal of the [Batch 4 container](first-proof.md), question 5 of Batch 3
 
 More articles also mean more chances to fool the referees. So I sent 67 articles from these rounds through all checks of this page. They accepted all 9 right ones, none of 11 half right ones and 8 of 47 wrong ones. All 8 answer the same question with the same false step. The model believes that step, so none of these checks catches it, and the notes pass it on to every new article.
 
-Three rehearsals of the container with rounds showed the same. The rounds gave two right answers, one that is mostly right and three wrong ones, although a second model had read two of the wrong ones last, five times each. That is why the next two sections exist. After three articles that pass the referees and the critics and fail one of these last checks, the question gets no answer in plain language. Its proof search goes on.
+Rehearsals of the container with rounds showed the same. The rounds gave two right answers, one that is mostly right and four wrong ones, although a second model had read three of the wrong ones last, five times each. That is why the next two sections exist. After three articles that pass the referees and the critics and fail one of these last checks, the question gets no answer in plain language. Its proof search goes on.
 
 In four rehearsals of the container with 21 attempts per question, the attempts ran out after 9 to 13 hours, and then about 80 of 96 requests stood idle. All ten right answers in plain language to 22 questions outside First Proof came from the first three attempts. So the container makes eight attempts and then goes on in rounds.
 
@@ -144,9 +144,11 @@ The author of an article may cite only textbook results, because a model that re
 
 An article that passed all eight referees can still misquote a known theorem. In two rehearsals the same wrong article got through that way. So the model [lists the results that the article cites](../examples/firstproof/cited.md), looks each one up, [copies what the papers say about it](../examples/firstproof/trace.md) and [compares](../examples/firstproof/compare.md). If two of three comparisons find that the papers contradict the citation, the article goes back to its author with the correct statement. A result that nobody finds is no reason to reject.
 
-A paper can also state more than it proves. One wrong article rested on a proposition that its paper states for any two summands and proves only when one of them is a lens space. All referees accepted that step, because they saw the quote and not the proof. So three readers get [the whole source of each quoted paper](../examples/firstproof/proof.md) that the article names. They check whether its proof covers the case in which the article uses the result. If two of them say no, the article goes back to its author with their report.
+A paper can also state more than it proves. One wrong article rested on a proposition that its paper states for any two summands and proves only when one of them is a lens space. All referees accepted that step, because they saw the quote and not the proof. So three readers get [the whole source of each quoted paper](../examples/firstproof/proof.md) that the article names. They check whether its proof covers the case in which the article uses the result. If one of them says no, the article goes back to its author with that report.
 
 I tried this on 47 pairs of an article and a paper that it cites. Three drafts for that question misuse a result of that paper, and all nine readers found it. Of the other 44 pairs, 25 come from right articles and official solutions. One of these was turned down: an official solution that says "arguing exactly as in" where the readers wanted the argument. I had changed the prompt once after a first round on the same pairs.
+
+At first it took two of the three to turn an article down. Then a rehearsal published a wrong one: it applied a lemma about one curve in a paper to a case that the paper's proof does not reach. One reader had found that step and named the reason, and the two others had overlooked it. In 74 pairs from wrong articles that had passed the quick referees, 12 had at least one such vote. In five pairs from right answers of the last rehearsals nobody voted that way.
 
 ## Make readers prove the steps
 
@@ -194,6 +196,25 @@ The author does not get to revise an article that the second model turned down. 
 A correct article can still miss the question. In one rehearsal the question asked for a closed form, and the published answer was an infinite series that nobody had summed. The referees' instructions cover this case, and all eleven referees accepted it. So three readers at full effort look at nothing else. They list what the question asks for and quote the sentence that delivers each item.
 
 On the 102 articles and answers from the test of the proofs above and on four more published answers, two of the three turned down none of 64 right articles and five of 40 wrong ones, among them that answer. At low effort, two of five turned down two right articles.
+
+## Go over an accepted article once more
+
+Some published answers have the right result and most of a proof, but one step is only sketched. Often a single reader had objected to that step, and one vote was not enough. So the author of an accepted article [gets these objections](../examples/firstproof/improve.md), checks each one and writes a final version. It goes through all of the checks again and takes the place of the first one only if it passes. If single readers still object to it, there is one more turn. An objection of a critic is left out if a checker calls it mistaken, because critics are told to find an error and sometimes invent one.
+
+The accepted article is the answer from the start, so nothing is lost if the run ends before the better version. A plain-language version never replaces an article with a Lean proof.
+
+I tried this on twelve published answers with four new versions each, and three gradings by a model for each version, before any check:
+
+| | New versions | Better | Same | Worse |
+| --- | ---: | ---: | ---: | ---: |
+| 7 right answers | 28 | 0 | 28 | 0 |
+| 5 half right answers | 20 | 11 | 8 | 1 |
+
+The gain comes from the objections: 9 of the 24 versions that had some are better, and 2 of the 24 that had none. An earlier prompt had made one right answer worse, because the author believed a critic who remembered a theorem wrongly. I changed the prompt after that, and all twelve answers were in that first test too.
+
+## Leave no step to a program
+
+The model cannot run programs, and neither can its readers. One rehearsal published a wrong answer whose decisive step was a script for a computer algebra system that ends in an assertion. Nobody had run it, and every reader accepted it. So the prompts say that every calculation has to stand in the article, and an article that rests on a program goes back to its author. Of 460 earlier articles this concerns one.
 
 ## Limits of the readers
 

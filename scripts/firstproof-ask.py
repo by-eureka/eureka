@@ -14,28 +14,30 @@ searches, the papers and the passages. A passage that is not word for word in th
 With --before YYYYMMDD it finds only what was on arXiv by that day. --arxiv-index names the output of arxiv-index.py.
 
 "answer" is for questions the swarm cannot prove. Each sample is one reply that has to hold a whole article. It is
-accepted only if it compiles offline, has at most 20 pages, and eight separate referee sessions in a row accept it. One
-vote against it is enough. With --papers DIR the results that it cites are then looked up on arXiv, and a published
-statement that contradicts the cited one turns it down. Three readers of each paper that it quotes check whether the
-paper proves the result in the case where the article uses it, and two of them can turn it down. Then up to three
-referees read it at full effort, and two of them have to accept it. Three more ignore the proofs and compare the result
-with what the question asks for, and two of them can turn it down. Then two critics are told that it contains a fatal
-error and look for it. They see neither notes nor papers, because readers trust a quote even where the paper words a
-definition loosely. Three checkers judge what a critic reports, and two of them are enough to turn the article down.
-Then three readers have to write out the proof of the hardest step, and others get one lemma each and see nothing else.
-The article is turned down if two cannot prove the hardest step, or two cannot prove the same lemma. With --second-
-model ID that model, at the same endpoint, reads the article last, five times, and two votes against it are enough. A
-model often believes its own false step, and another one may not. Its author gets no second try with that article. If
-the second model does not reply for an hour, the article counts without it. Once three articles have failed these last
-two checks, the question gets no answer in plain language. With --revisions N the author gets the report on a rejected
-article and writes a better article, up to N times, and each version goes through all of these checks. With --rounds N
-the work on a question goes on after all of its samples have failed: two teams write notes on what the failed articles
-establish and what is missing, eight new articles per team start from the notes, and the next notes from those
-articles. No referee sees these notes. Lean checks none of this. OUT/accepted gets the first accepted article of each
-question, which also ends the work on it. With --notes DIR and --papers DIR the author and the readers also get the
-definitions and the published results. The referees at full effort wait for the search for papers to end, at most
---papers-wait seconds after the start, because a paper can show that a note is wrong. At most --jobs samples run at
-once. After two hours a local server that has fewer than 64 requests gets more of them.
+accepted only if it compiles offline, has at most 20 pages, leaves no step to a program, and eight separate referee
+sessions in a row accept it. One vote against it is enough. With --papers DIR the results that it cites are then looked
+up on arXiv, and a published statement that contradicts the cited one turns it down. Three readers of each paper that
+it quotes check whether the paper proves the result in the case where the article uses it, and one of them can turn it
+down. Then up to three referees read it at full effort, and two of them have to accept it. Three more ignore the proofs
+and compare the result with what the question asks for, and two of them can turn it down. Then two critics are told
+that it contains a fatal error and look for it. They see neither notes nor papers, because readers trust a quote even
+where the paper words a definition loosely. Three checkers judge what a critic reports, and two of them are enough to
+turn the article down. Then three readers have to write out the proof of the hardest step, and others get one lemma
+each and see nothing else. The article is turned down if two cannot prove the hardest step, or two cannot prove the
+same lemma. With --second-model ID that model, at the same endpoint, reads the article last, five times, and two votes
+against it are enough. A model often believes its own false step, and another one may not. Its author gets no second
+try with that article. If the second model does not reply for an hour, the article counts without it. Once three
+articles have failed these last two checks, the question gets no answer in plain language. After an article is
+accepted, its author gets the objections of single readers and goes over it once more. A better version takes its place
+if it passes all of these checks. With --revisions N the author gets the report on a rejected article and writes a
+better article, up to N times, and each version goes through all of these checks. With --rounds N the work on a
+question goes on after all of its samples have failed: two teams write notes on what the failed articles establish and
+what is missing, eight new articles per team start from the notes, and the next notes from those articles. No referee
+sees these notes. Lean checks none of this. OUT/accepted gets the first accepted article of each question, which also
+ends the work on it. With --notes DIR and --papers DIR the author and the readers also get the definitions and the
+published results. The referees at full effort wait for the search for papers to end, at most --papers-wait seconds
+after the start, because a paper can show that a note is wrong. At most --jobs samples run at once. After two hours a
+local server that has fewer than 64 requests gets more of them.
 
 "lean" watches FILE, the results.json of the swarm, until it is stopped. Lean can prove a statement that leaves out a
 condition, and then the proof is worthless. For each article with a Lean proof, N readers at full effort compare the
@@ -72,6 +74,12 @@ ASKED, LEMMAS, ALONE, STEPS = 3, 8, 2, 3
 SECOND, AGAINST, DOUBTS, PATIENCE = 5, 2, 3, 3600
 SECOND_EFFORT = 'high'
 PROVERS, LAST = 'readers who had to prove a step', 'the second model'
+BETTER, SHOWN_OBJECTIONS = 2, 5
+NO_OBJECTION = 'No reader objects. Do steps 2 and 3.'
+CODE = r'\\begin\{(verbatim|lstlisting|minted)|\b(Sage(Math)?|Magma|Macaulay ?2|SymPy|Mathematica) (code|script|program|computation)'
+RUN_BY_NOBODY = '''The article leaves a step to a program. Nobody has run it, and no reader can, so the step is unproved. Do the \
+calculation in the article, with every intermediate result that a reader needs to follow it by hand, or find a proof that \
+needs no such calculation.'''
 TEAMS, AUTHORS, SHOWN, LATE = 2, 8, 6, 2  # the next round does not wait for the last LATE articles
 TEAM_NOTES = '''% Notes of the group that works on this question. They are not part of the question. All earlier attempts failed. \
 What the notes call established was checked by one reader. Check it again, and prove in the article whatever you use.
@@ -536,7 +544,8 @@ def unproved(args, model, work, parts, question):
         with ThreadPoolExecutor(CHECKERS) as pool:
             votes = pool.map(lambda k: model.reply(folder / f'{k}.md', prompt, args.effort, args.max_output_tokens), range(CHECKERS))
         against = [vote for vote in votes if says(vote, 'USE', 'beyond')]
-        return against[0] if len(against) * 2 > CHECKERS else ''
+        # Who finds the restriction names it. The others overlooked it.
+        return against[0] if against else ''
 
     quoted = re.findall(r'^## arXiv:(\S+),', parts['question'], re.M)
     with ThreadPoolExecutor(ROUNDS * PICKS) as pool:
@@ -555,18 +564,55 @@ def version(args, model, name, label, work, template='oneshot.md', extra='', **p
     if not tex:
         return say(name, label, reason)
     shown = {'article': tex.strip(), 'question': with_notes(args, name, question)}
-    reader, report = objection(args, model, work, shown, name, question.strip())
+    reader, report = (('the ban on programs', RUN_BY_NOBODY) if re.search(CODE, tex) else
+                      objection(args, model, work, shown, name, question.strip()))
     if settled(args, name):
         return None
     if not reader:
         save(args.out / 'accepted' / name, tex)
-        return say(name, label, 'accepted')
+        say(name, label, 'accepted')
+        return None if template == 'improve.md' else better(args, model, name, label, work, tex)
     say(name, label, f'turned down by {reader}')
     if reader in (PROVERS, LAST):
         save(args.out / 'doubted' / name / work.relative_to(args.out).as_posix().replace('/', ' '), report)
         if settled(args, name):
             return say(name, 'gets no answer in plain language, because the last checks have turned down', DOUBTS)
     return tex.strip(), report.strip() or 'No report.', reader
+
+
+def objections(work):
+    """What single readers hold against an article that was accepted all the same."""
+    marks = {'strict': ('VERDICT', 'partial', 'reject'), 'second': ('VERDICT', 'partial', 'reject'),
+             'asked': ('ANSWER', 'incomplete'), 'step': ('STEP', 'gap', 'false'), 'lemma': ('LEMMA', 'gap', 'false'),
+             'critic': ('ERROR', 'found')}
+    found = []
+    for path in sorted(work.glob('*.md')):
+        kind, _, number = path.stem.partition('-')
+        label, *words = marks.get(kind, ('',))
+        reply = path.read_text()
+        # A critic is told to find an error and may invent one.
+        invented = kind == 'critic' and any(says(check.read_text(), 'CLAIM', 'mistaken') for check in work.glob(f'check-{number}-*.md'))
+        if any(says(reply, label, word) for word in words) and not invented:
+            found.append(reply.strip())
+    return found
+
+
+def better(args, model, name, label, work, tex):
+    """Let the author go over an accepted article once more, with the objections of single readers. One vote is often wrong,
+    but a grader may see the same gap. The new version takes the place of the old one only if it passes every check."""
+    for number in range(1, BETTER + 1):
+        found = objections(work)
+        if number > 1 and not found:
+            break
+        # The question counts as settled in args.out, so the new version gets a folder of its own.
+        trial = argparse.Namespace(**{**vars(args), 'out': work / f'better-{number}'})
+        report = '\n\n'.join(f'Reader {k}:\n{text}' for k, text in enumerate(found[:SHOWN_OBJECTIONS], 1)) or NO_OBJECTION
+        work = trial.out / 'article'
+        version(trial, model, name, f'{label} better version {number}', work, 'improve.md', article=tex, report=report)
+        if not (trial.out / 'accepted' / name).exists():
+            break
+        tex = (trial.out / 'accepted' / name).read_text()
+        save(args.out / 'accepted' / name, tex)
 
 
 def answer(args, model, name, number):
