@@ -199,7 +199,7 @@ On the 102 articles and answers from the test of the proofs above and on four mo
 
 ## Go over an accepted article once more
 
-Some published answers have the right result and most of a proof, but one step is only sketched. Often a single reader had objected to that step, and one vote was not enough. So the author of an accepted article [gets these objections](../examples/firstproof/improve.md), checks each one and writes a final version. It goes through all of the checks again and takes the place of the first one only if it passes. If single readers still object to it, there is one more turn. An objection of a critic is left out if a checker calls it mistaken, because critics are told to find an error and sometimes invent one.
+Some published answers have the right result and most of a proof, but one step is only sketched. Often a single reader had objected to that step, and one vote was not enough. So the author of an accepted article [gets these objections](../examples/firstproof/improve.md), checks each one and writes a final version. It goes through all of the checks again and takes the place of the first one only if it passes. If single readers still object to it, there is one more turn. If nobody objected to the first version, the author corrects only slips and leftovers of a draft. An objection of a critic is left out if a checker calls it mistaken, because critics are told to find an error and sometimes invent one.
 
 The accepted article is the answer from the start, so nothing is lost if the run ends before the better version. A plain-language version never replaces an article with a Lean proof.
 
@@ -211,6 +211,8 @@ I tried this on twelve published answers with four new versions each, and three 
 | 5 half right answers | 20 | 11 | 8 | 1 |
 
 The gain comes from the objections: 9 of the 24 versions that had some are better, and 2 of the 24 that had none. An earlier prompt had made one right answer worse, because the author believed a critic who remembered a theorem wrongly. I changed the prompt after that, and all twelve answers were in that first test too.
+
+At first the author also had to write out every sketched step of an article without objections. That made one published answer worse: a right step got a false reason. So I compared both instructions on 17 published answers, without any objection, with 60 new versions each. Two of the 17 had slips that cost them marks. All 60 versions of the short instruction are right in full, and it repaired both answers every time. Of the 60 others, 59 are.
 
 ## Leave no step to a program
 

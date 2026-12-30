@@ -75,7 +75,10 @@ SECOND, AGAINST, DOUBTS, PATIENCE = 5, 2, 3, 3600
 SECOND_EFFORT = 'high'
 PROVERS, LAST = 'readers who had to prove a step', 'the second model'
 BETTER, SHOWN_OBJECTIONS = 2, 5
-NO_OBJECTION = 'No reader objects. Do steps 2 and 3.'
+# Asked for more detail, authors have put a false reason into a right article.
+NO_OBJECTION = '''No reader objects, so leave out steps 2 and 3. Read the article once more and correct only what is plainly \
+wrong on the page: a misprint, a symbol or formula that contradicts the lines around it, a garbled sentence, a leftover of \
+a draft. Do not add an argument, a reason or a detail. Repeat everything else word for word.'''
 CODE = r'\\begin\{(verbatim|lstlisting|minted)|\b(Sage(Math)?|Magma|Macaulay ?2|SymPy|Mathematica) (code|script|program|computation)'
 RUN_BY_NOBODY = '''The article leaves a step to a program. Nobody has run it, and no reader can, so the step is unproved. Do the \
 calculation in the article, with every intermediate result that a reader needs to follow it by hand, or find a proof that \
@@ -599,7 +602,8 @@ def objections(work):
 
 def better(args, model, name, label, work, tex):
     """Let the author go over an accepted article once more, with the objections of single readers. One vote is often wrong,
-    but a grader may see the same gap. The new version takes the place of the old one only if it passes every check."""
+    but a grader may see the same gap. Without objections the author corrects only slips. The new version takes the place
+    of the old one only if it passes every check."""
     for number in range(1, BETTER + 1):
         found = objections(work)
         if number > 1 and not found:
