@@ -60,7 +60,7 @@ fn profile(work: &Path, log: TokenLog, questions: usize) -> Result<Batch> {
         "--model", MODEL, "--effort", "high", "--logprobs=false",
         "--math-planner", path(&planner)?, "--decompose", "48", "--review-lemmas",
         "--challenge-stalled", "--review-proof", "--max-turns", "400", "--max-output-tokens", "131072",
-        "--rounds", "1", "--seeds", "1", "--attempts", "8", "--seconds", "84600",
+        "--rounds", "1000", "--seeds", "1", "--attempts", "8", "--seconds", "84600",
         "--jobs", &jobs, "--helper-budget", "0", "--memory-mib", "8192",
     ])?;
     batch.workers.runtime.tokens = Some(log);

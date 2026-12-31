@@ -35,7 +35,7 @@ Use a fresh output directory. The same command accepts a shorter preflight set o
 ## What gets submitted
 
 1. The controller assigns each question a private workspace. A translator proposes a Lean statement. Separate readers compare the question with the elaborated definitions, hypotheses and conclusion.
-2. After a faithful assessment, a strategist and critic can explore the argument. Lean checks any proposed reduction before workers take on its premises. Workers share results, correct drafts and repair failed steps within the same proof graph. There is one seed, one round and no restart from an earlier run.
+2. After a faithful assessment, a strategist and critic can explore the argument. Lean checks any proposed reduction before workers take on its premises. Each question has one seed. If a phase uses its eight attempts, the swarm can continue from its saved drafts, reviews and proof graph within the same run. The search ends on verification, after three consecutive rounds of less than ten minutes each, at the shared deadline or after 1,000 rounds, whichever comes first.
 3. Lean's Comparator checks the proof in a clean project. The release audit checks the assembled proof and a reviewer reconsiders the original question in light of that proof. The allowed axioms are `propext`, `Classical.choice` and `Quot.sound`.
 4. An author writes the solution. Tectonic compiles it offline and Poppler checks the page count. Separate readers assess the argument and its advertised claims. The template uses 10-point Latin Modern on A4. If a reviewed paper exceeds 20 pages, the controller saves its complete PDF before requesting a shorter exposition. A revision must pass the same checks.
 

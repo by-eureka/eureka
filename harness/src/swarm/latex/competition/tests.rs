@@ -15,8 +15,10 @@ fn one_flash_workflow_per_question() -> Result<()> {
     assert_eq!(single.workers.jobs, 3);
     assert_eq!(single.slots(1).spare.available_permits(), 2);
     let batch = profile(work.path(), tokens, 10)?;
-    assert_eq!((batch.seeds, batch.rounds), (1, 1));
-    assert!(batch.seconds < 24 * 3600);
+    for setup in [&single, &batch] {
+        assert_eq!((setup.seeds, setup.rounds, setup.attempts), (1, 1000, 8));
+        assert_eq!(setup.seconds, 23 * 3600 + 30 * 60);
+    }
     assert!(batch.writeups.is_some() && batch.review_proof && !batch.review_only);
     assert!(batch.plan.is_none() && batch.references.is_none() && batch.decision.is_none());
     assert_eq!(batch.library, Library::TauCeti);
