@@ -121,7 +121,7 @@ Some questions never get a Lean proof in time. Set `ONESHOT` to also ask the mod
 DEFINITIONS=3 ONESHOT=8 scripts/firstproof-run.sh questions answers
 ~~~
 
-These requests run next to the proof search. [One prompt](../examples/firstproof/oneshot.md) asks for the article. It has to compile offline within 20 pages, and the model gets up to five chances to repair it. Then eight separate sessions [referee it](../examples/firstproof/referee.md). One vote against it ends that attempt. These sessions are quick (low effort). An article with eight votes goes to three referees at full effort, and [all of them](#take-one-careful-referee-seriously) have to accept it. Three more ignore the proofs and check that the article [gives what the question asks for](../examples/firstproof/answered.md). Two of them can turn it down. Then come two [critics](../examples/firstproof/critic.md). Each is told that an expert found a fatal error in the article and looks for it at full effort. If one reports an error, three more sessions [judge the claim](../examples/firstproof/claim.md), and two of them are enough to turn the article down. Then other readers have to [prove its steps](#make-readers-prove-the-steps) themselves. With `DEFINITIONS=3` the author and the referees also see the definition notes. The critics see only the question. The first article that survives becomes the answer, and the swarm keeps working on the question. A Lean proof replaces it.
+These requests run next to the proof search. [One prompt](../examples/firstproof/oneshot.md) asks for the article. It has to compile offline within 20 pages, and the model gets up to five chances to repair it. Then eight separate sessions [referee it](../examples/firstproof/referee.md). One vote against it ends that attempt. These sessions are quick (low effort). An article with eight votes goes to three referees at full effort, and [all of them](#take-one-careful-referee-seriously) have to accept it. Three more ignore the proofs and check that the article [gives what the question asks for](../examples/firstproof/answered.md). Two of them can turn it down. Another three only [compare the known theorems](#compare-the-known-theorems) with what the article makes of them. Then come two [critics](../examples/firstproof/critic.md). Each is told that an expert found a fatal error in the article and looks for it at full effort. If one reports an error, three more sessions [judge the claim](../examples/firstproof/claim.md), and two of them are enough to turn the article down. Then other readers have to [prove its steps](#make-readers-prove-the-steps) themselves. With `DEFINITIONS=3` the author and the referees also see the definition notes. The critics see only the question. The first article that survives becomes the answer, and the swarm keeps working on the question. A Lean proof replaces it.
 
 Set `REVISIONS=2` to give a rejected article a second and a third chance. Its author [gets the report](../examples/firstproof/revise.md) and writes a better article, which goes through all of the checks again.
 
@@ -238,6 +238,21 @@ At first two of the three referees at full effort were enough. Then a rehearsal 
 | 1 | 67 | 3 |
 
 Now one of the three can turn an article down. The report goes to the author, and a right article can come back with that step repaired. The other six wrong answers had no such vote.
+
+## Compare the known theorems
+
+The next rehearsal published the same wrong answer again, and this time all three referees at full effort accepted it. The model remembers the theorem in a form that it does not have, and so do its readers. The papers on arXiv did not help either: three of three readers said that they support the wrong form.
+
+A narrow question works better. Three readers at full effort [look for this mistake and nothing else](../examples/firstproof/known.md). They write down what each known theorem says, only as strongly as they can be sure of, and try to derive the form that the article uses. Then they ask why the question was still open if that form were known. One of the three can turn the article down. I tried it on articles that had all passed the quick referees:
+
+| | Articles | No reader finds this mistake |
+| --- | ---: | ---: |
+| right | 64 | 61 |
+| half right | 10 | 9 |
+| wrong, on the question that these two rehearsals got wrong | 25 | 3 |
+| wrong, on other questions | 7 | 6 |
+
+For the two published articles, all three readers find it. The other wrong articles make other mistakes. My first version of the prompt had two examples that come close to this one theorem. Without them it does as well, so I left them out.
 
 ## Leave no step to a program
 

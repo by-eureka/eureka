@@ -19,7 +19,8 @@ sessions in a row accept it. One vote against it is enough. With --papers DIR th
 up on arXiv, and a published statement that contradicts the cited one turns it down. Three readers of each paper that
 it quotes check whether the paper proves the result in the case where the article uses it, and one of them can turn it
 down. Then three referees read it at full effort, and one of them can turn it down. Three more ignore the proofs
-and compare the result with what the question asks for, and two of them can turn it down. Then two critics are told
+and compare the result with what the question asks for, and two of them can turn it down. Another three look only for a
+known theorem in a stronger form than it has, and one of them is enough. Then two critics are told
 that it contains a fatal error and look for it. They see neither notes nor papers, because readers trust a quote even
 where the paper words a definition loosely. Three checkers judge what a critic reports, and two of them are enough to
 turn the article down. Then three readers have to write out the proof of the hardest step, and others get one lemma
@@ -72,7 +73,7 @@ BLANK = (PROMPTS / 'blank.tex').read_text()
 PREAMBLE = BLANK[:BLANK.index('No solution claimed.')].strip()
 REPAIRS = 5
 STRICT, CRITICS, CHECKERS = 3, 2, 3
-ASKED, LEMMAS, ALONE, STEPS = 3, 8, 2, 3
+ASKED, KNOWN, LEMMAS, ALONE, STEPS = 3, 3, 8, 2, 3
 SECOND, AGAINST, DOUBTS, PATIENCE = 5, 2, 3, 3600
 SECOND_EFFORT = 'high'
 PROVERS, LAST = 'readers who had to prove a step', 'the second model'
@@ -452,6 +453,13 @@ def objection(args, model, work, parts, name, question):
         against = [reply for reply in replies if says(reply, 'ANSWER', 'incomplete')]
         if len(against) * 2 > ASKED:
             return 'readers who compared it with the question', against[0]
+    if not settled(args, name):
+        with ThreadPoolExecutor(KNOWN) as pool:
+            replies = [*pool.map(lambda k: full(f'known-{k}', 'known.md', parts['question']), range(KNOWN))]
+        # Those who remember the theorem in the same wrong form do not object, so one is enough.
+        against = [reply for reply in replies if says(reply, 'KNOWN', 'stronger')]
+        if against:
+            return 'a reader who checked the known theorems', against[0]
     if not settled(args, name):
         with ThreadPoolExecutor(CRITICS) as pool:
             for number, claim in enumerate(pool.map(attack, range(CRITICS)), 1):

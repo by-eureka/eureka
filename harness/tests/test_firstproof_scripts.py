@@ -309,14 +309,14 @@ class Run(Scripts):
                 if body['model'] == 'gone':
                     return self.send_error(404)
                 prompt = body['messages'][0]['content']
-                task = next((task for task in ('Split the submission', 'LEMMA: proved', 'STEP: complete', 'ANSWER: complete') if task in prompt), '')
+                task = next((task for task in ('Split the submission', 'LEMMA: proved', 'STEP: complete', 'ANSWER: complete', 'KNOWN: right') if task in prompt), '')
                 if task:
                     test.proofs.append((task, body['reasoning_effort'], prompt))
                     label, _, passes = task.partition(': ')
                     number = sum(kind in ('write', 'revise', 'improve') for kind, _, _ in test.prompts + test.proofs) - 1
                     with lock:
                         words = test.unproved[number] if number < len(test.unproved) else []
-                        verdict = next((words.remove(word) or ('incomplete' if label == 'ANSWER' else 'gap') for word in words if word in prompt), passes)
+                        verdict = next((words.remove(word) or {'ANSWER': 'incomplete', 'KNOWN': 'stronger'}.get(label, 'gap') for word in words if word in prompt), passes)
                     return self.answer(f'{label}: {verdict}\nThe proof stops here.' if passes else '\n'.join(
                         f'<lemma name="Lemma {k}">\n<statement>\nLemma {k}.\n</statement>\n<proof>\nClear.\n</proof>\n</lemma>' for k in (1, 2)))
                 if 'TEXT: complete' in prompt:
@@ -473,7 +473,7 @@ class Run(Scripts):
         tasks = [(task, effort) for task, effort, _ in self.proofs]
         self.assertEqual({task: tasks.count(task) for task in tasks}, {
             ('Split the submission', 'low'): 3, ('LEMMA: proved', 'max'): 3 + 2 + 3, ('STEP: complete', 'max'): 9,
-            ('ANSWER: complete', 'max'): 9, ('improve', 'max'): 1})
+            ('ANSWER: complete', 'max'): 9, ('KNOWN: right', 'max'): 9, ('improve', 'max'): 1})
         # A reader of one lemma sees neither the question nor the rest of the article.
         self.assertFalse(any('Question a.tex?' in prompt or 'proof.' in prompt.partition('<lemma>')[2]
                              for task, _, prompt in self.proofs if task == 'LEMMA: proved'))
@@ -527,6 +527,18 @@ class Run(Scripts):
         self.run_script(*endpoint, MODE='crash')
         log = (self.work / 'oneshot.log').read_text()
         self.assertIn('a.tex 0 turned down by readers who compared it with the question', log)
+        self.assertIn('a.tex 0 revision 1 accepted', log)
+        self.assertEqual([kind for kind, _, _ in self.prompts].count('critic'), 2)  # none for the first article
+
+    def test_one_reader_can_say_that_a_known_theorem_is_weaker(self):
+        self.prepare(model=False)
+        self.questions.joinpath('b c.tex').unlink()
+        endpoint = self.chat(BLANK.replace('No solution claimed.', 'A proof.'), ['accept'] * 16)
+        self.unproved.extend([['KNOWN']])
+        self.env |= {'ONESHOT': '1', 'REVISIONS': '1'}
+        self.run_script(*endpoint, MODE='crash')
+        log = (self.work / 'oneshot.log').read_text()
+        self.assertIn('a.tex 0 turned down by a reader who checked the known theorems', log)
         self.assertIn('a.tex 0 revision 1 accepted', log)
         self.assertEqual([kind for kind, _, _ in self.prompts].count('critic'), 2)  # none for the first article
 
