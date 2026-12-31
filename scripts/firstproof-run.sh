@@ -30,7 +30,8 @@
 #   PAPERS            1 also looks for published results on arXiv, which the articles of ONESHOT may cite (default 0).
 #                     It searches STATE/arxiv.db if scripts/arxiv-index.py has written that
 #   LEAN_READERS      sessions that compare a proved Lean theorem with its question before the article counts (default 0).
-#                     If most of them find a gap, they hold the article back
+#                     If most of them find a gap, they hold the article back. As many others read the article alone.
+#                     If most of those miss a step, it does not replace an answer in plain language
 #   PAPERS_BEFORE     YYYYMMDD hides newer papers, for a fair test on questions whose answers are out by now
 #   GPUS, PORT        for the local server (default 8 and 30000)
 #   SGLANG_ARGS       replaces the model flags in firstproof-env.sh, split on spaces
@@ -139,9 +140,12 @@ collect() {
            | [.value.writeup.tex_sha256, .key] | @tsv' "$run/results.json" |
         while IFS=$'\t' read -r digest name; do
             cleared "$digest" || continue
+            # An article that leaves a step to Lean only fills an empty place, and an article in plain language may replace it.
+            [ ! -e "$work/lean/$digest.thin" ] || cmp -s "$blank" "$answers/$name" || continue
             for file in "$run"/p*/translation-*/writeup/*/build-*/main.tex; do
                 if [ "$(sha256sum < "$file")" = "$digest  -" ]; then
                     cmp -s "$file" "$answers/$name" || { put "$file" "$name" && say "answered $name"; }
+                    [ ! -e "$work/lean/$digest.thin" ] || { mkdir -p "$work/plain" && cp "$file" "$work/plain/$name"; }
                     break
                 fi
             done

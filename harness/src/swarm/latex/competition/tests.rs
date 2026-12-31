@@ -199,6 +199,81 @@ fn publish_only_the_reviewed_bytes_and_keep_unfinished_answers_blank() -> Result
 }
 
 #[test]
+fn a_thin_writeup_yields_to_an_accepted_article_in_either_order() -> Result<()> {
+    for article_first in [true, false] {
+        let work = tempfile::tempdir()?;
+        let output = tempfile::tempdir()?;
+        let input = br#"{"problems":[{"id":"A","latex":"first"}]}"#;
+        let batch = Submission::prepare(input, work.path(), output.path())?;
+        let plain = Document {
+            tex: "full".into(),
+            pages: 2,
+            pdf: b"full pdf".to_vec(),
+        };
+        let hash = digest(b"brief");
+        let folder = batch.articles.join("p001/lean");
+        fs::create_dir_all(&folder)?;
+        fs::write(folder.join(format!("{hash}.thin")), "case analysis missing")?;
+        let audit = work.path().join("audit.json");
+        fs::write(&audit, "{}")?;
+        batch
+            .results
+            .lock()
+            .unwrap()
+            .get_mut("p001")
+            .unwrap()
+            .correspondence = Some("cleared");
+        if article_first {
+            batch.article("p001", &plain)?;
+        }
+        let outcome = Outcome::Verified {
+            review: ReviewFiles {
+                decision: PathBuf::new(),
+                translator_findings: None,
+                strategy_findings: vec![],
+            },
+            proof_review: Some(PathBuf::new()),
+            audit,
+            project: PathBuf::new(),
+            candidate: PathBuf::new(),
+            sha256: digest(b"proof"),
+            writeup: Some(Writeup::Draft {
+                review: PathBuf::new(),
+                claims_review: PathBuf::new(),
+                tex_sha256: hash,
+                pages: 1,
+                document: Document {
+                    tex: "brief".into(),
+                    pages: 1,
+                    pdf: b"brief pdf".to_vec(),
+                },
+            }),
+        };
+        batch.record("p001.tex", &outcome)?;
+        assert!(
+            !batch.results.lock().unwrap()["p001"]
+                .stop_article
+                .is_cancelled()
+        );
+        let progress = || -> Result<Value> {
+            Ok(serde_json::from_slice(&fs::read(
+                output.path().join("progress.json"),
+            )?)?)
+        };
+        if !article_first {
+            assert_eq!(fs::read(output.path().join("A.tex"))?, b"brief");
+            assert_eq!(progress()?["lean_backed"], 1);
+            batch.article("p001", &plain)?;
+        }
+        assert_eq!(fs::read(output.path().join("A.tex"))?, b"full");
+        assert_eq!(fs::read(output.path().join("A.pdf"))?, b"full pdf");
+        assert_eq!(progress()?["lean_backed"], 0);
+        assert_eq!(progress()?["informal_only"], 1);
+    }
+    Ok(())
+}
+
+#[test]
 fn a_proof_with_a_gap_or_no_correspondence_report_cannot_displace_an_article() -> Result<()> {
     let work = tempfile::tempdir()?;
     let output = tempfile::tempdir()?;

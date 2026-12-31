@@ -18,8 +18,9 @@ accepted only if it compiles offline, has at most 20 pages, leaves no step to a 
 sessions in a row accept it. One vote against it is enough. With --papers DIR the results that it cites are then looked
 up on arXiv, and a published statement that contradicts the cited one turns it down. Three readers of each paper that
 it quotes check whether the paper proves the result in the case where the article uses it, and one of them can turn it
-down. Then up to three referees read it at full effort, and two of them have to accept it. Three more ignore the proofs
-and compare the result with what the question asks for, and two of them can turn it down. Then two critics are told
+down. Then three referees read it at full effort, and one of them can turn it down. Three more ignore the proofs
+and compare the result with what the question asks for, and two of them can turn it down. Another three look only for a
+known theorem in a stronger form than it has, and one of them is enough. Then two critics are told
 that it contains a fatal error and look for it. They see neither notes nor papers, because readers trust a quote even
 where the paper words a definition loosely. Three checkers judge what a critic reports, and two of them are enough to
 turn the article down. Then three readers have to write out the proof of the hardest step, and others get one lemma
@@ -42,7 +43,8 @@ local server that has fewer than 64 requests gets more of them.
 "lean" watches FILE, the results.json of the swarm, until it is stopped. Lean can prove a statement that leaves out a
 condition, and then the proof is worthless. For each article with a Lean proof, N readers at full effort compare the
 theorem with the question, the notes and the published results. OUT gets <sha256 of the article>.gap with a report if
-most of them find a gap, otherwise <sha256 of the article>.ok.
+most of them find a gap, otherwise <sha256 of the article>.ok. The article can be thinner than the proof. So N more
+readers see only the question and the article, and <sha256 of the article>.thin says what most of them miss in it.
 
 Repeat the command to resume. It keeps every finished reply and vote.
 """
@@ -71,7 +73,7 @@ BLANK = (PROMPTS / 'blank.tex').read_text()
 PREAMBLE = BLANK[:BLANK.index('No solution claimed.')].strip()
 REPAIRS = 5
 STRICT, CRITICS, CHECKERS = 3, 2, 3
-ASKED, LEMMAS, ALONE, STEPS = 3, 8, 2, 3
+ASKED, KNOWN, LEMMAS, ALONE, STEPS = 3, 3, 8, 2, 3
 SECOND, AGAINST, DOUBTS, PATIENCE = 5, 2, 3, 3600
 SECOND_EFFORT = 'high'
 PROVERS, LAST = 'readers who had to prove a step', 'the second model'
@@ -477,14 +479,22 @@ def objection(args, model, work, parts, name, question):
     with ThreadPoolExecutor(STRICT) as pool:
         replies = [*pool.map(lambda k: full(f'strict-{k}', 'referee.md', parts['question']), range(STRICT))]
     against = [reply for reply in replies if not says(reply, 'VERDICT', 'accept')]
-    if len(against) * 2 > STRICT:
-        return 'the referees at full effort', against[0]
+    # One against two was right more often than not. An empty reply is no objection.
+    if any(reply.strip() for reply in against) or len(against) * 2 > STRICT:
+        return 'a referee at full effort', max(against, key=len)
     if not settled(args, name):
         with ThreadPoolExecutor(ASKED) as pool:
             replies = [*pool.map(lambda k: full(f'asked-{k}', 'answered.md', parts['question']), range(ASKED))]
         against = [reply for reply in replies if says(reply, 'ANSWER', 'incomplete')]
         if len(against) * 2 > ASKED:
             return 'readers who compared it with the question', against[0]
+    if not settled(args, name):
+        with ThreadPoolExecutor(KNOWN) as pool:
+            replies = [*pool.map(lambda k: full(f'known-{k}', 'known.md', parts['question']), range(KNOWN))]
+        # Those who remember the theorem in the same wrong form do not object, so one is enough.
+        against = [reply for reply in replies if says(reply, 'KNOWN', 'stronger')]
+        if against:
+            return 'a reader who checked the known theorems', against[0]
     if not settled(args, name):
         with ThreadPoolExecutor(CRITICS) as pool:
             for number, claim in enumerate(pool.map(attack, range(CRITICS)), 1):
@@ -627,9 +637,8 @@ def version(args, model, name, label, work, template='oneshot.md', extra='', **p
 
 def objections(work):
     """What single readers hold against an article that was accepted all the same."""
-    marks = {'strict': ('VERDICT', 'partial', 'reject'), 'second': ('VERDICT', 'partial', 'reject'),
-             'asked': ('ANSWER', 'incomplete'), 'step': ('STEP', 'gap', 'false'), 'lemma': ('LEMMA', 'gap', 'false'),
-             'critic': ('ERROR', 'found')}
+    marks = {'second': ('VERDICT', 'partial', 'reject'), 'asked': ('ANSWER', 'incomplete'), 'step': ('STEP', 'gap', 'false'),
+             'lemma': ('LEMMA', 'gap', 'false'), 'critic': ('ERROR', 'found')}
     found = []
     for path in sorted(work.glob('*.md')):
         kind, _, number = path.stem.partition('-')
@@ -732,15 +741,30 @@ def lean(args, model):
         wait_for_papers(args, name)
         prompt = fill((PROMPTS / 'lean.md').read_text(), theorem=json.dumps(theorem, ensure_ascii=False),
                       question=with_notes(args, name, (args.questions / name).read_text()))
-        with ThreadPoolExecutor(args.samples) as pool:
-            votes = [*pool.map(lambda k: model.reply(args.out / 'replies' / digest / f'{k}.md', prompt, args.effort,
-                                                     args.max_output_tokens), range(args.samples))]
+        # A grader sees only the article, and Lean does not check that.
+        text = next((path.read_text() for path in Path(result['writeup'].get('review', '')).parent.glob('build-*/main.tex')
+                     if hashlib.sha256(path.read_bytes()).hexdigest() == digest), '')
+        written = fill((PROMPTS / 'written.md').read_text(), article=text.strip(), question=(args.questions / name).read_text().strip())
+
+        def ask(prefix, prompt):
+            with ThreadPoolExecutor(args.samples) as pool:
+                return [*pool.map(lambda k: model.reply(args.out / 'replies' / digest / f'{prefix}{k}.md', prompt, args.effort,
+                                                        args.max_output_tokens), range(args.samples))]
+
+        with ThreadPoolExecutor(2) as pool:
+            readers = pool.submit(ask, 'written-', written) if text else None
+            votes = ask('', prompt)
+            missing = [vote for vote in readers.result() if says(vote, 'TEXT', 'missing')] if readers else []
+        # This mark comes first, because the other one releases the article.
+        if len(missing) * 2 > args.samples:
+            save(args.out / f'{digest}.thin', missing[0])
         gaps = [vote for vote in votes if says(vote, 'VERDICT', 'gap')]
         if isinstance(model, Harness) and not any(says(vote, 'VERDICT', word)
                                                   for vote in votes for word in ('gap', 'faithful', 'inconclusive')):
             raise ValueError('no correspondence verdict')
         save(args.out / f"{digest}.{'gap' if len(gaps) * 2 > len(votes) else 'ok'}", (gaps or votes)[0])
-        say(name, f'{len(gaps)} of {len(votes)} readers say that the Lean theorem does not answer the question')
+        say(name, f'{len(gaps)} of {len(votes)} readers say that the Lean theorem does not answer the question,',
+            f'{len(missing)} that the article leaves out a step')
 
     seen = {}
     with ThreadPoolExecutor(EXTRA) as pool:

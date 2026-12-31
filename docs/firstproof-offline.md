@@ -100,6 +100,19 @@ So set `LEAN_READERS=3` as well. When a theorem has a proof and an article, thre
 
 The false statements all concern one question, so this says little about other mistakes. Eight of the 24 have proofs. I read those, and they match their questions.
 
+### Read its article alone
+
+Lean checks the theorem and not the article about it, but a grader sees only the article. In a rehearsal, a plain-language answer was right and complete. Then a Lean proof of the same question finished, and its article took over. For the hardest lemma it gave "a short case check" and a table of the outcome, and all three grades went down.
+
+So as many readers again see only the question and the article. [They are told](../examples/firstproof/written.md) that the theorem is right and look for a step that the text announces instead of proving. If two of three miss a step, the article does not replace a plain-language answer. Without one it still counts, and a plain-language answer that is accepted later takes its place.
+
+| Graded articles with a Lean proof | Articles | At least two of three readers miss a step |
+| --- | ---: | ---: |
+| all grades full | 28 | 2 |
+| some grade lower | 2 | 2 |
+
+One of the last two is the article above, for which I wrote the prompt. In the other 26 articles with full grades no reader misses anything. The two that they turn down rest on long lists of numbers "verified directly". Turning down a good article costs little, because the answer that stays has passed all checks for plain-language articles.
+
 ## Answer in plain language too
 
 Some questions never get a Lean proof in time. Set `ONESHOT` to also ask the model for whole articles, for example eight per question.
@@ -108,7 +121,7 @@ Some questions never get a Lean proof in time. Set `ONESHOT` to also ask the mod
 DEFINITIONS=3 ONESHOT=8 scripts/firstproof-run.sh questions answers
 ~~~
 
-These requests run next to the proof search. [One prompt](../examples/firstproof/oneshot.md) asks for the article. It has to compile offline within 20 pages, and the model gets up to five chances to repair it. Then eight separate sessions [referee it](../examples/firstproof/referee.md). One vote against it ends that attempt. These sessions are quick (low effort). An article with eight votes goes to three referees at full effort, and two of them have to accept it. Three more ignore the proofs and check that the article [gives what the question asks for](../examples/firstproof/answered.md). Two of them can turn it down. Then come two [critics](../examples/firstproof/critic.md). Each is told that an expert found a fatal error in the article and looks for it at full effort. If one reports an error, three more sessions [judge the claim](../examples/firstproof/claim.md), and two of them are enough to turn the article down. Then other readers have to [prove its steps](#make-readers-prove-the-steps) themselves. With `DEFINITIONS=3` the author and the referees also see the definition notes. The critics see only the question. The first article that survives becomes the answer, and the swarm keeps working on the question. A Lean proof replaces it.
+These requests run next to the proof search. [One prompt](../examples/firstproof/oneshot.md) asks for the article. It has to compile offline within 20 pages, and the model gets up to five chances to repair it. Then eight separate sessions [referee it](../examples/firstproof/referee.md). One vote against it ends that attempt. These sessions are quick (low effort). An article with eight votes goes to three referees at full effort, and [all of them](#take-one-careful-referee-seriously) have to accept it. Three more ignore the proofs and check that the article [gives what the question asks for](../examples/firstproof/answered.md). Two of them can turn it down. Another three only [compare the known theorems](#compare-the-known-theorems) with what the article makes of them. Then come two [critics](../examples/firstproof/critic.md). Each is told that an expert found a fatal error in the article and looks for it at full effort. If one reports an error, three more sessions [judge the claim](../examples/firstproof/claim.md), and two of them are enough to turn the article down. Then other readers have to [prove its steps](#make-readers-prove-the-steps) themselves. With `DEFINITIONS=3` the author and the referees also see the definition notes. The critics see only the question. The first article that survives becomes the answer, and the swarm keeps working on the question. A Lean proof replaces it.
 
 Set `REVISIONS=2` to give a rejected article a second and a third chance. Its author [gets the report](../examples/firstproof/revise.md) and writes a better article, which goes through all of the checks again.
 
@@ -201,7 +214,7 @@ On the 102 articles and answers from the test of the proofs above and on four mo
 
 Some published answers have the right result and most of a proof, but one step is only sketched. Often a single reader had objected to that step, and one vote was not enough. So the author of an accepted article [gets these objections](../examples/firstproof/improve.md), checks each one and writes a final version. It goes through all of the checks again and takes the place of the first one only if it passes. If single readers still object to it, there is one more turn. If nobody objected to the first version, the author corrects only slips and leftovers of a draft. An objection of a critic is left out if a checker calls it mistaken, because critics are told to find an error and sometimes invent one.
 
-The accepted article is the answer from the start, so nothing is lost if the run ends before the better version. A plain-language version never replaces an article with a Lean proof.
+The accepted article is the answer from the start, so nothing is lost if the run ends before the better version. A plain-language version replaces an article with a Lean proof only if [readers miss a step in it](#read-its-article-alone).
 
 I tried this on twelve published answers with four new versions each, and three gradings by a model for each version, before any check:
 
@@ -213,6 +226,33 @@ I tried this on twelve published answers with four new versions each, and three 
 The gain comes from the objections: 9 of the 24 versions that had some are better, and 2 of the 24 that had none. An earlier prompt had made one right answer worse, because the author believed a critic who remembered a theorem wrongly. I changed the prompt after that, and all twelve answers were in that first test too.
 
 At first the author also had to write out every sketched step of an article without objections. That made one published answer worse: a right step got a false reason. So I compared both instructions on 17 published answers, without any objection, with 60 new versions each. Two of the 17 had slips that cost them marks. All 60 versions of the short instruction are right in full, and it repaired both answers every time. Of the 60 others, 59 are.
+
+## Take one careful referee seriously
+
+At first two of the three referees at full effort were enough. Then a rehearsal published a wrong answer that quotes a known theorem in a stronger form than it has. That form is as hard as the question. One of the three referees said exactly this, and the two others let it pass. So I looked at the votes behind the 86 plain-language answers from my rehearsals that a model has graded:
+
+| Grade | Answers | One of the three referees was against it |
+| --- | ---: | ---: |
+| below 0 | 10 | 4 |
+| between 0 and 1 | 9 | 0 |
+| 1 | 67 | 3 |
+
+Now one of the three can turn an article down. The report goes to the author, and a right article can come back with that step repaired. The other six wrong answers had no such vote.
+
+## Compare the known theorems
+
+The next rehearsal published the same wrong answer again, and this time all three referees at full effort accepted it. The model remembers the theorem in a form that it does not have, and so do its readers. The papers on arXiv did not help either: three of three readers said that they support the wrong form.
+
+A narrow question works better. Three readers at full effort [look for this mistake and nothing else](../examples/firstproof/known.md). They write down what each known theorem says, only as strongly as they can be sure of, and try to derive the form that the article uses. Then they ask why the question was still open if that form were known. One of the three can turn the article down. I tried it on articles that had all passed the quick referees:
+
+| | Articles | No reader finds this mistake |
+| --- | ---: | ---: |
+| right | 64 | 61 |
+| half right | 10 | 9 |
+| wrong, on the question that these two rehearsals got wrong | 25 | 3 |
+| wrong, on other questions | 7 | 6 |
+
+For the two published articles, all three readers find it. The other wrong articles make other mistakes. My first version of the prompt had two examples that come close to this one theorem. Without them it does as well, so I left them out.
 
 ## Leave no step to a program
 

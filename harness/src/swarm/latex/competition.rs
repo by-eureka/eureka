@@ -219,7 +219,7 @@ impl Submission {
     }
 
     // The same lock covers the priority check, both atomic replacements and
-    // the digests. A late informal revision cannot displace a checked proof.
+    // the digests. Only complete Lean write-ups take priority over articles.
     fn deliver(
         &self,
         entry: &mut ResultEntry,
@@ -291,16 +291,29 @@ impl Submission {
                     (1..=MAX_PAGES).contains(&document.pages) && &digest(tex) == tex_sha256,
                     "invalid reviewed document"
                 );
-                self.deliver(
-                    entry,
-                    document,
-                    Evidence::Lean {
-                        proof_sha256: sha256.clone(),
-                        audit_sha256: digest(&fs::read(audit)?),
-                    },
-                )?;
-                entry.stop_article.cancel();
-                "submitted"
+                // A missing exposition step affects publication priority, not correspondence.
+                let thin = self
+                    .articles
+                    .join(name.trim_end_matches(".tex"))
+                    .join("lean")
+                    .join(format!("{tex_sha256}.thin"))
+                    .try_exists()?;
+                if !thin || entry.paper.is_none() {
+                    self.deliver(
+                        entry,
+                        document,
+                        Evidence::Lean {
+                            proof_sha256: sha256.clone(),
+                            audit_sha256: digest(&fs::read(audit)?),
+                        },
+                    )?;
+                }
+                if thin {
+                    "thin_writeup"
+                } else {
+                    entry.stop_article.cancel();
+                    "submitted"
+                }
             }
             Outcome::Verified { .. } if entry.full_pdf_route == Some("lean") => "full_pdf_only",
             Outcome::Verified { .. } => "abstained_after_proof",
@@ -322,7 +335,7 @@ impl Submission {
             "timestamp_utc": chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
             "status": status,
             "submitted": results.values().filter(|p| p.paper.is_some()).count(),
-            "lean_backed": results.values().filter(|p| p.status == "submitted").count(),
+            "lean_backed": results.values().filter(|p| matches!(&p.paper, Some(Paper { evidence: Evidence::Lean { .. }, .. }))).count(),
             "informal_only": results.values().filter(|p| matches!(&p.paper, Some(Paper { evidence: Evidence::Informal, .. }))).count(),
             "calls": counts, "problems": *results
         });

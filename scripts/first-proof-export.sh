@@ -24,7 +24,7 @@ sources=(
 )
 articles=(
     scripts/{firstproof-ask.py,firstproof_papers.py}
-    examples/firstproof/{definitions,oneshot,revise,improve,referee,answered,step,split,lemma,claim,critic,lean}.md
+    examples/firstproof/{definitions,oneshot,revise,improve,referee,answered,known,written,step,split,lemma,claim,critic,lean}.md
     examples/firstproof/{search,pick,quote,cited,proof,compare,trace,team}.md
 )
 git diff --quiet "$revision" -- "$deploy" "${sources[@]}" "${articles[@]}" || {

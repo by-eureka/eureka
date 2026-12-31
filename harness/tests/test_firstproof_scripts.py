@@ -288,11 +288,12 @@ class Run(Scripts):
         Referees at full effort accept unless self.strict says otherwise. A critic finds nothing unless self.claims holds
         what the checkers make of its report. Readers who have to prove a step succeed, unless self.unproved has a word of
         their prompt in its list for this article. Their prompts go to self.proofs. An author asked for a better version of an
-        accepted article has none, unless self.improves is set."""
+        accepted article has none, unless self.improves is set. A reader who sees only the article about a Lean proof misses
+        nothing, unless self.written says otherwise."""
         reported = {}
         test, self.notes, self.theorems = self, [], []
         self.prompts, self.verdicts, self.strict, self.claims, self.running, self.peak = [], verdicts, [], [], None, 0
-        self.second, self.proofs, self.unproved, self.improves = [], [], [], False
+        self.second, self.proofs, self.unproved, self.improves, self.written = [], [], [], False, []
         open_requests, lock = set(), threading.Lock()
 
         class Chat(http.server.BaseHTTPRequestHandler):
@@ -308,16 +309,19 @@ class Run(Scripts):
                 if body['model'] == 'gone':
                     return self.send_error(404)
                 prompt = body['messages'][0]['content']
-                task = next((task for task in ('Split the submission', 'LEMMA: proved', 'STEP: complete', 'ANSWER: complete') if task in prompt), '')
+                task = next((task for task in ('Split the submission', 'LEMMA: proved', 'STEP: complete', 'ANSWER: complete', 'KNOWN: right') if task in prompt), '')
                 if task:
                     test.proofs.append((task, body['reasoning_effort'], prompt))
                     label, _, passes = task.partition(': ')
                     number = sum(kind in ('write', 'revise', 'improve') for kind, _, _ in test.prompts + test.proofs) - 1
                     with lock:
                         words = test.unproved[number] if number < len(test.unproved) else []
-                        verdict = next((words.remove(word) or ('incomplete' if label == 'ANSWER' else 'gap') for word in words if word in prompt), passes)
+                        verdict = next((words.remove(word) or {'ANSWER': 'incomplete', 'KNOWN': 'stronger'}.get(label, 'gap') for word in words if word in prompt), passes)
                     return self.answer(f'{label}: {verdict}\nThe proof stops here.' if passes else '\n'.join(
                         f'<lemma name="Lemma {k}">\n<statement>\nLemma {k}.\n</statement>\n<proof>\nClear.\n</proof>\n</lemma>' for k in (1, 2)))
+                if 'TEXT: complete' in prompt:
+                    test.proofs.append(('written', body['reasoning_effort'], prompt))
+                    return self.answer(f'TEXT: {test.written.pop() if test.written else "complete"}\nThe case check is only announced.')
                 if '<objections>' in prompt:
                     test.proofs.append(('improve', body['reasoning_effort'], prompt))
                     return self.answer(article.replace('A proof', 'A final proof') if test.improves else 'Nothing to improve.')
@@ -432,9 +436,9 @@ class Run(Scripts):
         self.prepare(model=False)
         self.questions.joinpath('b c.tex').unlink()
         plain = BLANK.replace('No solution claimed.', 'A proof.')
-        # A referee turns down the first version and two at full effort the second. The third has only one against it.
+        # A quick referee turns down the first version and one at full effort the second.
         endpoint = self.chat(plain, ['accept', 'reject', *['accept'] * 16])
-        self.strict.extend(['accept', 'reject', 'partial', 'reject'])
+        self.strict.extend(['accept', 'accept', 'reject'])
         self.env |= {'ONESHOT': '1', 'REVISIONS': '2'}
         result = self.run_script(*endpoint, MODE='crash')
         better = plain.replace('A proof.', 'A better proof.')
@@ -448,7 +452,7 @@ class Run(Scripts):
         self.assertIn('Lemma 1 has a gap.', second)
         self.assertIn('A better proof.', second)
         log = (self.work / 'oneshot.log').read_text()
-        for line in ['a.tex 0 turned down by referee 2', 'a.tex 0 revision 1 turned down by the referees at full effort', 'a.tex 0 revision 2 accepted']:
+        for line in ['a.tex 0 turned down by referee 2', 'a.tex 0 revision 1 turned down by a referee at full effort', 'a.tex 0 revision 2 accepted']:
             self.assertIn(line, log)
         self.assertIn('answered a.tex in plain language', result.stdout)
 
@@ -469,7 +473,7 @@ class Run(Scripts):
         tasks = [(task, effort) for task, effort, _ in self.proofs]
         self.assertEqual({task: tasks.count(task) for task in tasks}, {
             ('Split the submission', 'low'): 3, ('LEMMA: proved', 'max'): 3 + 2 + 3, ('STEP: complete', 'max'): 9,
-            ('ANSWER: complete', 'max'): 9, ('improve', 'max'): 1})
+            ('ANSWER: complete', 'max'): 9, ('KNOWN: right', 'max'): 9, ('improve', 'max'): 1})
         # A reader of one lemma sees neither the question nor the rest of the article.
         self.assertFalse(any('Question a.tex?' in prompt or 'proof.' in prompt.partition('<lemma>')[2]
                              for task, _, prompt in self.proofs if task == 'LEMMA: proved'))
@@ -523,6 +527,18 @@ class Run(Scripts):
         self.run_script(*endpoint, MODE='crash')
         log = (self.work / 'oneshot.log').read_text()
         self.assertIn('a.tex 0 turned down by readers who compared it with the question', log)
+        self.assertIn('a.tex 0 revision 1 accepted', log)
+        self.assertEqual([kind for kind, _, _ in self.prompts].count('critic'), 2)  # none for the first article
+
+    def test_one_reader_can_say_that_a_known_theorem_is_weaker(self):
+        self.prepare(model=False)
+        self.questions.joinpath('b c.tex').unlink()
+        endpoint = self.chat(BLANK.replace('No solution claimed.', 'A proof.'), ['accept'] * 16)
+        self.unproved.extend([['KNOWN']])
+        self.env |= {'ONESHOT': '1', 'REVISIONS': '1'}
+        self.run_script(*endpoint, MODE='crash')
+        log = (self.work / 'oneshot.log').read_text()
+        self.assertIn('a.tex 0 turned down by a reader who checked the known theorems', log)
         self.assertIn('a.tex 0 revision 1 accepted', log)
         self.assertEqual([kind for kind, _, _ in self.prompts].count('critic'), 2)  # none for the first article
 
@@ -651,6 +667,29 @@ class Run(Scripts):
             self.run_script(*endpoint)
             self.assert_answers(a=answer)
 
+    def test_a_thin_article_with_a_lean_proof_yields_to_a_plain_one(self):
+        self.prepare(model=False)
+        endpoint = self.chat(BLANK, [])
+        self.env |= {'LEAN_READERS': '3', 'ONESHOT': '0', 'MODE': 'answer'}
+        digest = hashlib.sha256(b'An article.\n').hexdigest()
+        for case, (thin, before, after) in enumerate([(True, 'Plain.\n', 'Plain.\n'), (False, 'Plain.\n', 'An article.\n'),
+                                                      (True, None, 'An article.\n')]):
+            self.answers, self.work = self.root / f'thin-{case}', self.root / f'thin-{case}-work'
+            self.env['WORK'] = str(self.work)
+            for path in 'lean', 'oneshot/accepted':
+                (self.work / path).mkdir(parents=True)
+            for mark in ['ok'] + ['thin'] * thin:
+                (self.work / f'lean/{digest}.{mark}').touch()
+            plain = self.work / 'oneshot/accepted/a.tex'
+            if before:
+                plain.write_text(before)
+            self.run_script(*endpoint)
+            self.assert_answers(a=after)
+        # The question stays open, so an answer in plain language that comes later takes the place of the thin article.
+        plain.write_text('Plain.\n')
+        self.run_script(*endpoint)
+        self.assert_answers(a='Plain.\n')
+
     def test_most_readers_have_to_find_a_gap_in_a_theorem(self):
         endpoint = self.chat(BLANK, [])
         notes, out, review = self.root / 'notes', self.root / 'lean', self.root / 'review'
@@ -660,10 +699,17 @@ class Run(Scripts):
         (review / 'packet.json').write_text(json.dumps({'question': 'Q', 'background': ['old note'], 'targets': ['Swarm.proposal'],
                                                          'compact': ['theorem proposal : True'], 'proof': 'by trivial'}))
         entry = lambda digest: {'status': 'verified', 'proof_review': str(review / 'decision.json'),
-                                'writeup': {'status': 'draft', 'tex_sha256': digest}}
+                                'writeup': {'status': 'draft', 'tex_sha256': digest, 'review': str(self.root / f'{digest}/referee.json')}}
         results = self.root / 'results.json'
-        for digest, verdicts, mark in [('d1', ['faithful', 'gap', 'faithful'], 'ok'), ('d2', ['gap', 'faithful', 'gap'], 'gap')]:
+        for article, verdicts, written, mark in [('One.', ['faithful', 'gap', 'faithful'], ['missing', 'complete', 'complete'], ['ok']),
+                                                 ('Two.', ['gap', 'faithful', 'gap'], [], ['gap']),
+                                                 ('Three.', ['faithful'] * 3, ['missing', 'complete', 'missing'], ['ok', 'thin'])]:
+            digest = hashlib.sha256(article.encode()).hexdigest()
+            build = self.root / digest / 'build-a'
+            build.mkdir(parents=True)
+            (build / 'main.tex').write_text(article)
             self.theorems += verdicts
+            self.written += written
             results.write_text(json.dumps({'a.tex': entry(digest), 'b c.tex': {'status': 'error'}}))
             process = subprocess.Popen([sys.executable, '-I', str(ASK), 'lean', '--questions', str(self.questions), '--out', str(out / digest),
                                         '--results', str(results), '--notes', str(notes), '--samples', '3', *map(str, endpoint)],
@@ -671,12 +717,18 @@ class Run(Scripts):
             self.addCleanup(process.stdout.close)
             try:
                 end = time.monotonic() + 30
-                while not (marks := [*out.glob(f'{digest}/{digest}.*')]) and time.monotonic() < end:
+                while not any((out / digest / f'{digest}.{last}').exists() for last in ('ok', 'gap')) and time.monotonic() < end:
                     time.sleep(0.05)
             finally:
                 process.kill()
                 process.wait()
-            self.assertEqual([m.name for m in marks], [f'{digest}.{mark}'])
+            self.assertEqual(sorted(path.name for path in (out / digest).glob(f'{digest}.*')), [f'{digest}.{m}' for m in mark])
+            alone = [prompt for kind, _, prompt in self.proofs if article in prompt]
+            self.assertEqual(len(alone), 3)
+            for prompt in alone:
+                self.assertIn('Question a.tex?', prompt)
+                self.assertNotIn('A widget is flat.', prompt)
+                self.assertNotIn('theorem proposal', prompt)
         for kind, effort, prompt in self.prompts:
             self.assertEqual((kind, effort), ('lean', 'max'))
             self.assertIn('Question a.tex?', prompt)
