@@ -1,41 +1,6 @@
-# Build products and dependency caches
-target/
-.lake/
-.beam/
-__pycache__/
-*.py[cod]
-.venv/
-node_modules/
-
-# Local reference checkout and proof-run artifacts
-/codex/
-/imo2026/
-/runs/
-/store/
-/pool-packages/
-/lean-packages/
-/lean-packages.staging.*/
-/lean-packages-dev/
-/lean-packages-dev.staging.*/
-/pool-packages-tapis/
-*.jsonl
-*.log
-request-*.json
-response-*.json
-
-# Credentials and machine-local configuration
-.env
-.env.*
-!.env.example
-*.token
-*.pem
+*.env
+.env*
 *.key
-credentials.json
-.secrets/
-secrets/
-
-# Editor and operating-system files
-.DS_Store
-*.swp
-*.swo
-*~
+input.json
+output/
+target/

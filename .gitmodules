@@ -1,3 +1,0 @@
-[submodule "lean-beam"]
-	path = lean-beam
-	url = https://github.com/leanprover/lean-beam.git
