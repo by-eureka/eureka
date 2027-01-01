@@ -56,6 +56,10 @@ The controller allows three concurrent model calls per input question, up to 32 
 | `full/<id>.pdf` | Optional supplementary copy of the first reviewed paper over 20 pages. It stays available even if no shorter version passes review. The only scoring entry for that question is the top-level TeX file. |
 | `progress.json` | UTC timestamp, run status, call counts and a map from internal task IDs to the organizers' IDs. Each entry records the source digest, Lean status, article status and published route. The paper includes page count and file digests. Only the Lean route includes proof and audit digests. Updated every minute and on each result. |
 | `tokens.jsonl` | One row per model request, including retries. Each records the step, agent, requested model, provider, returned model when available, time, HTTP status, input, cached input, output, hidden reasoning and total token counts. |
+| `p001-lean.tar.gz`, … | The latest audited Lean project for each internal task ID, saved immediately after the audit. Use `progress.json` to match IDs. The archive survives a later rejection during correspondence review or typesetting. |
+| `evidence.tar.gz` | At normal or controlled shutdown, the controller saves inputs, available Lean sources, plans, reviews, article drafts, logs and JSONL traces. It skips symlinks, build caches and large intermediate declaration exports. |
+
+Extract each proof archive in its own directory with `mkdir p001 && tar -xzf p001-lean.tar.gz -C p001`. The Lake project is in `p001/project/`, the proof sources are in `p001/project/Proofs/Accepted/` and the audit report is `p001/audit.json`. A successful audit alone does not establish correspondence with the question.
 
 When available, the service reports reasoning in `usage.completion_tokens_details.reasoning_tokens`. Reasoning is included in output, and cached input in input. Do not add those fields twice. Missing counts remain `null`, including for interrupted requests for which the service gave no final usage. The heartbeat counts completed calls with missing input, output or reasoning counts. The public logs omit prompts and response bodies.
 

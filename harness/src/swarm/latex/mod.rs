@@ -792,6 +792,9 @@ impl Batch {
                         &evidence.sha256,
                     )
                     .await?;
+                if let Some(submission) = &self.submission {
+                    submission.keep_proof(&target.id, &output);
+                }
                 let project = output.join("project");
                 let proof_review = reviewed
                     .reconsider(review::Trigger::Proof(&audit, &project), &stop)

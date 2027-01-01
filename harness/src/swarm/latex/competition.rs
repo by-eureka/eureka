@@ -25,6 +25,7 @@ const PROVIDER: &str = "https://firstproof.by-eureka.org/v1";
 const KEY: &str = "/run/first-proof.key";
 const HEARTBEAT: Duration = Duration::from_secs(60);
 
+mod archive;
 mod articles;
 #[cfg(test)]
 mod tests;
@@ -426,5 +427,6 @@ pub(in crate::swarm) async fn first_proof(stop: CancellationToken) -> Result<()>
         "finished"
     };
     submission.heartbeat(status)?;
+    submission.archive(work, "evidence.tar.gz");
     result
 }
