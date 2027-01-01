@@ -182,7 +182,11 @@ impl Submission {
         let tokens = TokenLog::create(
             &output.join("tokens.jsonl"),
             work.join("run"),
-            (3 * entries.len()).min(32),
+            // On a dedicated host, let article calls overlap all three Lean workers.
+            match entries.len() {
+                1 => 8,
+                n => (3 * n).min(32),
+            },
         )?;
         for entry in entries.values() {
             publish(

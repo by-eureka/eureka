@@ -4,11 +4,11 @@ Eureka makes one autonomous attempt per problem. Our [Lean swarm](src/harness/sr
 
 **Please run each of the ten problems on its own `r7i.2xlarge` or, if possible, a larger instance.**
 
-We rehearsed with one machine per problem. Inference runs remotely, but Lean loads Mathlib and TauCeti locally. The extra memory lets us check more proofs in parallel without raising the limit on concurrent model calls.
+We assume First Proof will approve the layout we rehearsed. Inference runs remotely, but ten concurrent Lean searches could exhaust one host’s 64 GiB of RAM.
 
 | Layout for ten problems | Lean worker slots | Concurrent model requests |
 |---|---|---|
-| One instance per problem (requested) | 3 per host, 30 total | 3 per host, 30 total |
+| One instance per problem (requested) | 3 per host, 30 total | 8 per host, 80 total |
 | One instance for the batch (default) | 12 total | 30 total |
 
 ## Running Eureka with First Proof’s `run.sh`
@@ -124,11 +124,11 @@ Tectonic typesets papers offline in 10-point Latin Modern on A4. Poppler checks 
 </details>
 
 <details>
-<summary>Why ten problems share 12 Lean slots and 30 model requests</summary>
+<summary>How each container limits Lean jobs and model requests</summary>
 
 Each problem adds three slots to the [Lean scheduler](src/harness/src/swarm/latex/mod.rs), up to 12 per container to limit memory use. A slot holds one active job, including time spent waiting for Flash. Ten questions can start together with two slots free for readers or independent lemmas. Finished questions release their slots.
 
-The controller lets proof search, writing and review overlap by allowing `min(3 × questions, 32)` simultaneous requests per container. Both workflows and both providers share this limit.
+The container allows 8 concurrent model requests for one problem and `min(3 × questions, 32)` for larger batches. Both workflows and both providers share this limit.
 
 </details>
 
