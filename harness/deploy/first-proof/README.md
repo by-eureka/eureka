@@ -11,7 +11,7 @@ Eureka starts with the LaTeX in the organizers' input file. It attempts each pro
 
 The [Eureka fine-tune](https://huggingface.co/By-Eureka/DeepSeek-V4.1-Flash-Eureka-v1) derives from [DeepSeek-V4.1-Flash-1214](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1214). Both models use Chat Completions with high reasoning effort. Flash calls go to `https://firstproof.by-eureka.org/v1`. The last readers of independent articles use `https://bedrock-runtime.us-east-1.amazonaws.com/openai/v1`. Both share the same request limit. A failed final review leaves the last accepted copy in place. There is no fallback provider.
 
-Library search uses a local SQLite index of Mathlib and TauCeti. The independent author can search arXiv via HTTPS and check cited results against the source. The cutoff is December 31, 2025. Only passages matched to the paper are passed on as quotations.
+Library search uses a local SQLite index of Mathlib and TauCeti. The independent author can search arXiv via HTTPS and check cited results against the source. The cutoff is December 31, 2026. Only passages matched to the paper are passed on as quotations.
 
 Provide `API_KEY` for Flash and `AWS_BEARER_TOKEN_BEDROCK` for Kimi in a separate `secrets.env` via the agreed secure channel. Keep it outside the repository. Both credentials must cover the full run. The entry point stores them in separate private files and removes them from the environment before any workers start. The Python workflow sends requests to Rust over private pipes.
 

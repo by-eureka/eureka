@@ -89,7 +89,7 @@ impl Desk<'_> {
             .arg(self.root.join("questions"))
             .arg("--out")
             .arg(self.root.join(role))
-            .args(["--jobs", "1", "--before", "20251231"])
+            .args(["--jobs", "1", "--before", "20261231"])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .kill_on_drop(true);
