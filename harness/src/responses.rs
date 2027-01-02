@@ -30,6 +30,7 @@ pub use tokens::TokenLog;
 /// A model server that crashed needs minutes to load its weights again.
 const RECONNECT: Duration = Duration::from_secs(20 * 60);
 const RECONNECT_PAUSE: Duration = Duration::from_secs(15);
+const FIRST_PROOF_OUTAGE: Duration = Duration::from_secs(6 * 60 * 60);
 
 pub const OPENAI_URL: &str = "https://api.openai.com/v1";
 
@@ -705,14 +706,27 @@ impl Client {
     ) -> Result<Completion> {
         let mut last = String::new();
         let mut lost = false;
-        for attempt in 0..self.config.max_attempts {
-            if attempt > 0 {
+        let mut attempt = 0;
+        let mut failures = 0;
+        let mut retry_until = None;
+        while failures < self.config.max_attempts {
+            let ready = async {
                 if lost {
                     self.wait_for_server(id, &last).await;
                 }
-                tokio::time::sleep(backoff(attempt)).await;
-            }
-            let _slot = self.request_slot().await;
+                if attempt > 0 {
+                    tokio::time::sleep(backoff(attempt, retry_until.is_some())).await;
+                }
+                self.request_slot().await
+            };
+            // Bound retries without cancelling a healthy stream after recovery.
+            let _slot = match retry_until {
+                None => ready.await,
+                Some(end) => match tokio::time::timeout_at(end, ready).await {
+                    Ok(slot) if Instant::now() < end => slot,
+                    _ => bail!("First Proof outage window elapsed: {last}"),
+                },
+            };
             let mut request = Cow::Borrowed(body);
             let permit = self.reserve(&mut request).await?;
             // Look up a rotated credential after waiting for a reservation.
@@ -743,6 +757,7 @@ impl Client {
             let response = self
                 .once(http, &request, capture, id, attempt + 1, call.as_mut())
                 .await;
+            let outage = call.as_ref().is_some_and(tokens::Call::primary_unavailable);
             if let Some(call) = call {
                 call.finish(&response);
             }
@@ -763,13 +778,16 @@ impl Client {
                         serde_json::json!({"try": attempt + 1, "reason": reason}),
                     );
                     last = reason;
+                    attempt += 1;
+                    if outage {
+                        retry_until.get_or_insert_with(|| Instant::now() + FIRST_PROOF_OUTAGE);
+                    } else {
+                        failures += 1;
+                    }
                 }
             }
         }
-        bail!(
-            "model request failed after {} attempts: {last}",
-            self.config.max_attempts
-        )
+        bail!("model request failed after {attempt} attempts: {last}")
     }
 
     /// Wait until the server answers anything at all. This sends no prompt and no
@@ -1020,10 +1038,16 @@ fn parse_usage(usage: &Value) -> Usage {
     }
 }
 
-/// 2s, 4s, 8s, ... capped at 30s, plus up to 200ms of per-process jitter.
-fn backoff(attempt: u32) -> Duration {
+/// 2s, 4s, 8s, ... capped at 30s, plus jitter.
+fn backoff(attempt: u32, outage: bool) -> Duration {
+    use std::hash::{BuildHasher, RandomState};
     let base = 1000u64.saturating_mul(1u64 << attempt.min(5));
-    let jitter = (std::process::id() as u64 ^ attempt as u64) % 200;
+    let jitter = if outage {
+        // Different containers often have identical process IDs.
+        RandomState::new().hash_one(attempt) % base.min(15_000)
+    } else {
+        (std::process::id() as u64 ^ attempt as u64) % 200
+    };
     Duration::from_millis(base.min(30_000) + jitter)
 }
 

@@ -141,6 +141,10 @@ pub(super) struct Call<'a> {
 }
 
 impl Call<'_> {
+    pub(super) fn primary_unavailable(&self) -> bool {
+        self.log.primary && matches!(self.http, None | Some(502..=504))
+    }
+
     pub(super) fn finish(mut self, result: &Result<Attempt>) {
         self.status = match result {
             Ok(Attempt::Done(_)) => "completed",
